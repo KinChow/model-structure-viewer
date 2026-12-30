@@ -77,11 +77,11 @@ node scripts/gen-operators-reference.mjs --check   # 只比对，diff 非空退�
 node scripts/gen-operators-reference.mjs --json    # 探针原始数据打到 stdout（不落文件、不进 golden）
 ```
 
-`--json` 的结构：`overview`（按当前 catalog 全量模型的触发面 + 三分量非零面 + 占比原始值）·
+`--json` 的结构：`overview`（按当前 catalog 全部模板条目的触发面 + 三分量非零面 + 占比原始值）·
 `classes`（16 结构类 × 逐算子 × 两相位的三分量 / bytes 三分量 / AI / bound / 模块恒等式结果）·
 `chip`（bound 判定用的参考芯片）· `overviewPhases` / `classPhases`（两段各自的工作点）。
 
-管线（与生成器同源）：`models/catalog.json` 当前全量模型：config → `normalizeConfig`
+管线（与生成器同源）：`models/catalog.json` 中的模板条目：config → `normalizeConfig`
 → `resolveArchitecture` → `buildNetwork` → `createStructureIr` → `materializeModelStructure`
 → 逐叶 `countsForNode(node, { config, options, path, bytesPerElement: 2 })`，
 逐叶收集 `attributes.operator_id`（`type==='embedding'` 记为结构节点 `embedding`）。
@@ -136,7 +136,7 @@ node scripts/gen-operators-reference.mjs --json    # 探针原始数据打到 st
 
 > **口径分工**：本节是**带注解的人工视图** —— 提供 §4 正文的锚链接、attention kind 归类和
 > 阅读顺序。覆盖面（哪个算子出现在哪些槽位、槽位里的算子序列）以文末**生成段的双向表 A/B**
-> 为准，那两张表由 `node scripts/gen-operators-reference.mjs` 从当前 catalog 全量模型实跑得出，
+> 为准，那两张表由 `node scripts/gen-operators-reference.mjs` 从当前 catalog 的全部模板条目实跑得出，
 > `npm run docs:check` 会守住它不漂移。两处冲突时改本节，不改生成段。
 
 ### 表 A · 算子 → 结构槽位
@@ -1669,115 +1669,115 @@ kvWrite（`extractor.js:453-455`）已按验证结论修复，golden 基线同�
 <!-- BEGIN GENERATED: operators -->
 
 > **本节由 `node scripts/gen-operators-reference.mjs` 生成，请勿手改。**
-> 触发面按 `models/catalog.json` 全量模型实跑（prefill T=128 / decode T=1,S=4096 两相位）；
+> 触发面按 `models/catalog.json` 中的全部模板条目实跑（prefill T=128 / decode T=1,S=4096 两相位）；
 > `matrix|vector|sfu|bytes` 列的 ✓/0 表示该分量在任一相位是否非零（0 = 精确零，principles §3.3）。
 > `来源` = principles §3.5 的三级体系（一 aten 锚点 / 二 modeling 对照 / 三 分解声明）。
 > `group` = SGLang `kernels/ops/` 功能域（`FORMULAS[id].group`）；`ple` 暂不归组。
 
-## 总览表（生成物：54 个算子 / 60 个模型）
+## 总览表（生成物：54 个算子 / 65 个模板条目）
 
 | 算子 | group | matrix | vector | sfu | bytes | 来源 | 触发模型 | 节点 | 实例 | 出现槽位 |
 |---|---|---|---|---|---|---|---|---|---|---|
-| `embedding` | embeddings | 0 | 0 | 0 | ✓ | — | 60/60 | 81 | 64 | engram · markov_head · mtp · ple_embedding 等 5 |
-| `linear` | gemm | ✓ | ✓ | 0 | ✓ | 一 | 60/60 | 10836 | 29326 | aligner · attn · block_sparse_moe · blocks 等 20 |
-| `residual_add` | elementwise | 0 | ✓ | 0 | ✓ | 一 | 60/60 | 2792 | 8536 | blocks · decoder · encoder · layer 等 6 |
-| `rope` | attention | 0 | ✓ | 0 | ✓ | 三 | 60/60 | 1235 | 3474 | attn · blocks · self_attn |
-| `rmsnorm` | layernorm | 0 | ✓ | ✓ | ✓ | 三 | 58/60 | 2038 | 8421 | attn · block_sparse_moe · blocks · encoder 等 19 |
-| `swiglu` | activation | 0 | ✓ | ✓ | ✓ | 一 | 58/60 | 1324 | 3301 | merger · mlp · shared_experts |
-| `identity` | elementwise | 0 | 0 | 0 | 0 | 一 | 56/60 | 1512 | 6403 | attn · blocks · encoder · layer 等 10 |
-| `sdpa_attention` | attention | ✓ | ✓ | ✓ | ✓ | 一 | 49/60 | 474 | 2113 | attn · blocks · self_attn |
-| `fused_moe_mlp` | moe | ✓ | ✓ | ✓ | ✓ | 一 | 45/60 | 1036 | 2620 | block_sparse_moe · mlp |
-| `moe_combine` | moe | 0 | ✓ | 0 | ✓ | 三 | 45/60 | 1036 | 2620 | block_sparse_moe · mlp |
-| `moe_dispatch` | moe | 0 | 0 | 0 | ✓ | 一 | 45/60 | 1036 | 2620 | block_sparse_moe · mlp |
-| `topk` | moe | 0 | ✓ | ✓ | ✓ | 一 | 45/60 | 1026 | 2605 | block_sparse_moe · mlp |
-| `moe_add` | moe | 0 | ✓ | 0 | ✓ | 一 | 44/60 | 1034 | 2558 | block_sparse_moe · mlp |
-| `multimodal_fusion` | memory | 0 | 0 | 0 | ✓ | 二 | 39/60 | 39 | 39 | root |
-| `split` | memory | 0 | 0 | 0 | 0 | 一 | 39/60 | 695 | 790 | self_attn |
-| `vision_activation` | activation | 0 | ✓ | ✓ | ✓ | 一 | 39/60 | 76 | 954 | aligner · merger · mlp · multi_modal_projector 等 6 |
-| `attention_qkv_split` | memory | 0 | 0 | 0 | 0 | 二 | 37/60 | 37 | 961 | attn · blocks |
-| `causal_conv1d` | mamba | ✓ | 0 | 0 | ✓ | 一 | 34/60 | 476 | 1274 | linear_attn · self_attn |
-| `gated_delta_attention` | mamba | ✓ | ✓ | ✓ | ✓ | 二 | 34/60 | 476 | 1274 | linear_attn · self_attn |
-| `gated_rmsnorm` | layernorm | 0 | ✓ | ✓ | ✓ | 二 | 34/60 | 476 | 1274 | linear_attn · self_attn |
-| `gemma_rmsnorm` | layernorm | 0 | ✓ | ✓ | ✓ | 三 | 33/60 | 2456 | 4337 | enorm · hnorm · input_layernorm · norm 等 8 |
-| `vision_position` | embeddings | 0 | ✓ | 0 | ✓ | 三 | 33/60 | 33 | 33 | patch_embed · visual |
-| `attention_output_gate` | attention | 0 | ✓ | ✓ | ✓ | 二 | 31/60 | 410 | 379 | self_attn |
-| `qwen_qkvz_split` | memory | 0 | 0 | 0 | 0 | 二 | 31/60 | 383 | 1137 | linear_attn |
-| `vision_merge` | memory | 0 | 0 | 0 | ✓ | 三 | 29/60 | 29 | 29 | merger |
-| `mla_kv_compress` | gemm | ✓ | 0 | 0 | ✓ | 三 | 25/60 | 485 | 1373 | self_attn |
-| `mla_kv_split` | memory | 0 | 0 | 0 | 0 | 一 | 19/60 | 237 | 1124 | self_attn |
-| `mla_query_compress` | gemm | ✓ | 0 | 0 | ✓ | 三 | 19/60 | 237 | 1124 | self_attn |
-| `shared_expert_gate` | moe | 0 | ✓ | ✓ | ✓ | 二 | 16/60 | 442 | 844 | shared_expert_gate |
-| `dsa_sparse_mla` | attention | ✓ | 0 | 0 | ✓ | 二 | 9/60 | 193 | 551 | self_attn |
-| `mhc_contract` | elementwise | 0 | ✓ | 0 | ✓ | 三 | 8/60 | 14 | 8 | mhc_contract |
-| `mhc_fused_post_pre` | elementwise | ✓ | ✓ | ✓ | ✓ | 三 | 8/60 | 325 | 381 | mhc_ffn_pre |
-| `mhc_post` | elementwise | ✓ | ✓ | 0 | ✓ | 三 | 8/60 | 14 | 8 | mhc_final_post |
-| `mhc_pre` | elementwise | ✓ | ✓ | ✓ | ✓ | 三 | 8/60 | 325 | 381 | mhc_attn_pre |
-| `dsa_indexer` | attention | ✓ | ✓ | 0 | ✓ | 二 | 7/60 | 93 | 301 | self_attn |
-| `dsv4_sparse_mla` | attention | ✓ | 0 | 0 | ✓ | 二 | 6/60 | 140 | 161 | self_attn |
-| `dsv4_swa_attention` | attention | ✓ | 0 | 0 | ✓ | 二 | 6/60 | 19 | 8 | self_attn |
-| `dsv4_compressed_attention` | attention | ✓ | 0 | 0 | ✓ | 二 | 5/60 | 120 | 122 | self_attn |
-| `dsv4_hash_route` | moe | 0 | 0 | 0 | ✓ | 二 | 5/60 | 10 | 15 | mlp |
-| `index_reuse` | elementwise | 0 | 0 | 0 | 0 | ? | 4/60 | 76 | 228 | self_attn |
-| `dsa_kpool_indexer` | attention | ✓ | ✓ | 0 | ✓ | 二 | 2/60 | 24 | 22 | self_attn |
-| `hyper_connection` | elementwise | ✓ | ✓ | ✓ | ✓ | 二 | 2/60 | 220 | 386 | layer · layers · mtp · root |
-| `minimax_sparse_attention` | attention | ✓ | 0 | 0 | ✓ | 二 | 2/60 | 4 | 114 | self_attn |
-| `minimax_sparse_indexer` | attention | ✓ | ✓ | 0 | ✓ | 二 | 2/60 | 4 | 114 | self_attn |
-| `ple` | — | ✓ | ✓ | ✓ | ✓ | 二 | 2/60 | 2 | 2 | ple |
-| `qsa_indexer` | attention | ✓ | ✓ | ✓ | ✓ | 二 | 2/60 | 26 | 24 | self_attn |
-| `qsa_sparse_attention` | attention | ✓ | ✓ | ✓ | ✓ | 二 | 2/60 | 26 | 24 | self_attn |
-| `vision_downsample` | gemm | ✓ | ✓ | 0 | ✓ | ? | 2/60 | 2 | 2 | visual |
-| `attention_residual` | elementwise | ✓ | ✓ | ✓ | ✓ | ? | 1/60 | 187 | 187 | layers · root |
-| `attn_res_snapshot` | memory | 0 | 0 | 0 | ✓ | ? | 1/60 | 8 | 8 | layers |
-| `dsv4_indexer` | attention | ✓ | ✓ | 0 | ✓ | 二 | 1/60 | 9 | 8 | self_attn |
-| `engram_gate` | elementwise | 0 | ✓ | ✓ | ✓ | 二 | 1/60 | 2 | 2 | engram |
-| `mla_output_gate` | attention | 0 | ✓ | ✓ | ✓ | 二 | 1/60 | 24 | 24 | self_attn |
-| `situ_glu` | activation | 0 | ✓ | ✓ | ✓ | ? | 1/60 | 93 | 93 | mlp · shared_experts |
+| `embedding` | embeddings | 0 | 0 | 0 | ✓ | — | 65/65 | 94 | 75 | engram · markov_head · mtp · ple_embedding 等 5 |
+| `linear` | gemm | ✓ | ✓ | 0 | ✓ | 一 | 65/65 | 11663 | 31685 | aligner · attn · block_sparse_moe · blocks 等 20 |
+| `residual_add` | elementwise | 0 | ✓ | 0 | ✓ | 一 | 65/65 | 2898 | 9118 | blocks · decoder · encoder · layer 等 6 |
+| `rope` | attention | 0 | ✓ | 0 | ✓ | 三 | 65/65 | 1354 | 3924 | attn · blocks · self_attn |
+| `rmsnorm` | layernorm | 0 | ✓ | ✓ | ✓ | 三 | 63/65 | 2149 | 8888 | attn · block_sparse_moe · blocks · encoder 等 19 |
+| `swiglu` | activation | 0 | ✓ | ✓ | ✓ | 一 | 63/65 | 1418 | 3585 | merger · mlp · shared_experts |
+| `identity` | elementwise | 0 | 0 | 0 | 0 | 一 | 61/65 | 1592 | 7008 | attn · blocks · encoder · layer 等 10 |
+| `sdpa_attention` | attention | ✓ | ✓ | ✓ | ✓ | 一 | 54/65 | 479 | 2263 | attn · blocks · self_attn |
+| `fused_moe_mlp` | moe | ✓ | ✓ | ✓ | ✓ | 一 | 50/65 | 1127 | 2837 | block_sparse_moe · mlp |
+| `moe_combine` | moe | 0 | ✓ | 0 | ✓ | 三 | 50/65 | 1127 | 2837 | block_sparse_moe · mlp |
+| `moe_dispatch` | moe | 0 | 0 | 0 | ✓ | 一 | 50/65 | 1127 | 2837 | block_sparse_moe · mlp |
+| `topk` | moe | 0 | ✓ | ✓ | ✓ | 一 | 50/65 | 1117 | 2822 | block_sparse_moe · mlp |
+| `moe_add` | moe | 0 | ✓ | 0 | ✓ | 一 | 49/65 | 1125 | 2775 | block_sparse_moe · mlp |
+| `multimodal_fusion` | memory | 0 | 0 | 0 | ✓ | 二 | 44/65 | 44 | 44 | root |
+| `split` | memory | 0 | 0 | 0 | 0 | 一 | 44/65 | 763 | 950 | self_attn |
+| `vision_activation` | activation | 0 | ✓ | ✓ | ✓ | 一 | 44/65 | 85 | 1046 | aligner · merger · mlp · multi_modal_projector 等 6 |
+| `attention_qkv_split` | memory | 0 | 0 | 0 | 0 | 二 | 41/65 | 41 | 1079 | attn · blocks |
+| `causal_conv1d` | mamba | ✓ | 0 | 0 | ✓ | 一 | 36/65 | 500 | 1334 | linear_attn · self_attn |
+| `gated_delta_attention` | mamba | ✓ | ✓ | ✓ | ✓ | 二 | 36/65 | 500 | 1334 | linear_attn · self_attn |
+| `gated_rmsnorm` | layernorm | 0 | ✓ | ✓ | ✓ | 二 | 36/65 | 500 | 1334 | linear_attn · self_attn |
+| `gemma_rmsnorm` | layernorm | 0 | ✓ | ✓ | ✓ | 三 | 36/65 | 2515 | 4738 | enorm · hnorm · input_layernorm · norm 等 8 |
+| `vision_position` | embeddings | 0 | ✓ | 0 | ✓ | 三 | 35/65 | 35 | 35 | patch_embed · visual |
+| `attention_output_gate` | attention | 0 | ✓ | ✓ | ✓ | 二 | 33/65 | 432 | 399 | self_attn |
+| `qwen_qkvz_split` | memory | 0 | 0 | 0 | 0 | 二 | 33/65 | 407 | 1197 | linear_attn |
+| `vision_merge` | memory | 0 | 0 | 0 | ✓ | 三 | 31/65 | 31 | 31 | merger |
+| `mla_kv_compress` | gemm | ✓ | 0 | 0 | ✓ | 三 | 27/65 | 495 | 1381 | self_attn |
+| `mla_kv_split` | memory | 0 | 0 | 0 | 0 | 一 | 19/65 | 237 | 1124 | self_attn |
+| `mla_query_compress` | gemm | ✓ | 0 | 0 | ✓ | 三 | 19/65 | 237 | 1124 | self_attn |
+| `shared_expert_gate` | moe | 0 | ✓ | ✓ | ✓ | 二 | 18/65 | 488 | 924 | shared_expert_gate |
+| `mhc_contract` | elementwise | 0 | ✓ | 0 | ✓ | 三 | 10/65 | 18 | 10 | mhc_contract |
+| `mhc_fused_post_pre` | elementwise | ✓ | ✓ | ✓ | ✓ | 三 | 10/65 | 369 | 461 | mhc_ffn_pre |
+| `mhc_post` | elementwise | ✓ | ✓ | 0 | ✓ | 三 | 10/65 | 18 | 10 | mhc_final_post |
+| `mhc_pre` | elementwise | ✓ | ✓ | ✓ | ✓ | 三 | 10/65 | 369 | 461 | mhc_attn_pre |
+| `dsa_sparse_mla` | attention | ✓ | 0 | 0 | ✓ | 二 | 9/65 | 193 | 551 | self_attn |
+| `dsv4_sparse_mla` | attention | ✓ | 0 | 0 | ✓ | 二 | 8/65 | 174 | 237 | self_attn |
+| `dsv4_swa_attention` | attention | ✓ | 0 | 0 | ✓ | 二 | 8/65 | 29 | 12 | self_attn |
+| `dsa_indexer` | attention | ✓ | ✓ | 0 | ✓ | 二 | 7/65 | 93 | 301 | self_attn |
+| `dsv4_compressed_attention` | attention | ✓ | 0 | 0 | ✓ | 二 | 5/65 | 120 | 122 | self_attn |
+| `dsv4_hash_route` | moe | 0 | 0 | 0 | ✓ | 二 | 5/65 | 10 | 15 | mlp |
+| `hyper_connection` | elementwise | ✓ | ✓ | ✓ | ✓ | 二 | 4/65 | 408 | 708 | layer · layers · mtp · root |
+| `index_reuse` | elementwise | 0 | 0 | 0 | 0 | ? | 4/65 | 76 | 228 | self_attn |
+| `ple` | — | ✓ | ✓ | ✓ | ✓ | 二 | 4/65 | 4 | 4 | ple |
+| `qsa_indexer` | attention | ✓ | ✓ | ✓ | ✓ | 二 | 4/65 | 48 | 44 | self_attn |
+| `qsa_sparse_attention` | attention | ✓ | ✓ | ✓ | ✓ | 二 | 4/65 | 48 | 44 | self_attn |
+| `dsv4_indexer` | attention | ✓ | ✓ | 0 | ✓ | 二 | 3/65 | 27 | 24 | self_attn |
+| `engram_gate` | elementwise | 0 | ✓ | ✓ | ✓ | 二 | 3/65 | 6 | 6 | engram |
+| `minimax_sparse_attention` | attention | ✓ | 0 | 0 | ✓ | 二 | 3/65 | 6 | 174 | self_attn |
+| `minimax_sparse_indexer` | attention | ✓ | ✓ | 0 | ✓ | 二 | 3/65 | 6 | 174 | self_attn |
+| `dsa_kpool_indexer` | attention | ✓ | ✓ | 0 | ✓ | 二 | 2/65 | 24 | 22 | self_attn |
+| `vision_downsample` | gemm | ✓ | ✓ | 0 | ✓ | ? | 2/65 | 2 | 2 | visual |
+| `attention_residual` | elementwise | ✓ | ✓ | ✓ | ✓ | ? | 1/65 | 187 | 187 | layers · root |
+| `attn_res_snapshot` | memory | 0 | 0 | 0 | ✓ | ? | 1/65 | 8 | 8 | layers |
+| `mla_output_gate` | attention | 0 | ✓ | ✓ | ✓ | 二 | 1/65 | 24 | 24 | self_attn |
+| `situ_glu` | activation | 0 | ✓ | ✓ | ✓ | ? | 1/65 | 93 | 93 | mlp · shared_experts |
 
 未识别叶子（无 operator_id 且非 embedding）：**0**
 
-## 算力/访存占比（prefill，T=128，60 模型实例加权求和）
+## 算力/访存占比（prefill，T=128，65 模型实例加权求和）
 
 | 算子 | matrix (MACs) | matrix 占比 | bytes | bytes 占比 |
 |---|---|---|---|---|
-| `linear` | 1.607e+14 | 48.03% | 1.788e+12 | 2.93% |
-| `fused_moe_mlp` | 8.622e+13 | 25.77% | 5.860e+13 | 96.13% |
-| `sdpa_attention` | 8.417e+13 | 25.16% | 5.751e+10 | 0.09% |
-| `mla_query_compress` | 1.665e+12 | 0.50% | 2.844e+10 | 0.05% |
-| `mla_kv_compress` | 8.285e+11 | 0.25% | 1.549e+10 | 0.03% |
-| `gated_delta_attention` | 4.641e+11 | 0.14% | 1.008e+10 | 0.02% |
-| `hyper_connection` | 1.637e+11 | 0.05% | 4.331e+9 | 0.01% |
+| `linear` | 1.691e+14 | 48.53% | 1.870e+12 | 2.91% |
+| `fused_moe_mlp` | 9.030e+13 | 25.91% | 6.173e+13 | 96.14% |
+| `sdpa_attention` | 8.541e+13 | 24.51% | 6.117e+10 | 0.10% |
+| `mla_query_compress` | 1.665e+12 | 0.48% | 2.844e+10 | 0.04% |
+| `mla_kv_compress` | 8.379e+11 | 0.24% | 1.565e+10 | 0.02% |
+| `gated_delta_attention` | 4.761e+11 | 0.14% | 1.034e+10 | 0.02% |
+| `hyper_connection` | 2.514e+11 | 0.07% | 6.883e+9 | 0.01% |
+| `dsv4_sparse_mla` | 1.607e+11 | 0.05% | 6.370e+9 | 0.01% |
 | `dsa_sparse_mla` | 1.268e+11 | 0.04% | 6.618e+9 | 0.01% |
-| `dsv4_sparse_mla` | 1.196e+11 | 0.04% | 4.732e+9 | 0.01% |
-| `vision_activation` | 0.000e+0 | 0.00% | 9.683e+10 | 0.16% |
-| `rope` | 0.000e+0 | 0.00% | 7.949e+10 | 0.13% |
-| `residual_add` | 0.000e+0 | 0.00% | 7.709e+10 | 0.13% |
-| `rmsnorm` | 0.000e+0 | 0.00% | 4.601e+10 | 0.08% |
-| `moe_combine` | 0.000e+0 | 0.00% | 3.284e+10 | 0.05% |
-| `moe_dispatch` | 0.000e+0 | 0.00% | 3.284e+10 | 0.05% |
+| `vision_activation` | 0.000e+0 | 0.00% | 1.024e+11 | 0.16% |
+| `rope` | 0.000e+0 | 0.00% | 8.637e+10 | 0.13% |
+| `residual_add` | 0.000e+0 | 0.00% | 8.196e+10 | 0.13% |
+| `rmsnorm` | 0.000e+0 | 0.00% | 4.856e+10 | 0.08% |
+| `mhc_fused_post_pre` | 2.932e+10 | 0.01% | 9.298e+9 | 0.01% |
+| `mhc_pre` | 2.932e+10 | 0.01% | 8.077e+9 | 0.01% |
 
-合计：matrix 3.3454e+14 MACs · bytes 6.0960e+13（仅列前 15 名）
+合计：matrix 3.4851e+14 MACs · bytes 6.4212e+13（仅列前 15 名）
 
-## 算力/访存占比（decode，T=1 S=4096，60 模型实例加权求和）
+## 算力/访存占比（decode，T=1 S=4096，65 模型实例加权求和）
 
 | 算子 | matrix (MACs) | matrix 占比 | bytes | bytes 占比 |
 |---|---|---|---|---|
-| `linear` | 7.653e+11 | 47.52% | 1.531e+12 | 52.02% |
-| `fused_moe_mlp` | 6.736e+11 | 41.82% | 1.347e+12 | 45.77% |
-| `sdpa_attention` | 9.283e+10 | 5.76% | 9.957e+9 | 0.34% |
-| `mla_query_compress` | 1.301e+10 | 0.81% | 2.603e+10 | 0.88% |
-| `dsa_sparse_mla` | 3.146e+10 | 1.95% | 1.969e+9 | 0.07% |
-| `mla_kv_compress` | 6.473e+9 | 0.40% | 1.297e+10 | 0.44% |
-| `dsv4_sparse_mla` | 1.144e+10 | 0.71% | 3.925e+8 | 0.01% |
-| `gated_delta_attention` | 3.625e+9 | 0.23% | 5.043e+9 | 0.17% |
-| `dsa_indexer` | 6.073e+9 | 0.38% | 1.188e+9 | 0.04% |
-| `minimax_sparse_attention` | 3.825e+9 | 0.24% | 6.017e+8 | 0.02% |
-| `hyper_connection` | 1.279e+9 | 0.08% | 2.576e+9 | 0.09% |
-| `mhc_fused_post_pre` | 1.897e+8 | 0.01% | 8.171e+8 | 0.03% |
-| `mhc_pre` | 1.897e+8 | 0.01% | 8.092e+8 | 0.03% |
-| `qsa_sparse_attention` | 6.040e+8 | 0.04% | 1.109e+8 | 0.00% |
-| `causal_conv1d` | 6.763e+7 | 0.00% | 4.058e+8 | 0.01% |
+| `linear` | 7.962e+11 | 47.40% | 1.593e+12 | 51.85% |
+| `fused_moe_mlp` | 7.055e+11 | 42.00% | 1.411e+12 | 45.93% |
+| `sdpa_attention` | 9.283e+10 | 5.53% | 9.957e+9 | 0.32% |
+| `mla_query_compress` | 1.301e+10 | 0.77% | 2.603e+10 | 0.85% |
+| `dsa_sparse_mla` | 3.146e+10 | 1.87% | 1.969e+9 | 0.06% |
+| `mla_kv_compress` | 6.546e+9 | 0.39% | 1.311e+10 | 0.43% |
+| `dsv4_sparse_mla` | 1.399e+10 | 0.83% | 5.221e+8 | 0.02% |
+| `gated_delta_attention` | 3.720e+9 | 0.22% | 5.175e+9 | 0.17% |
+| `dsa_indexer` | 6.073e+9 | 0.36% | 1.188e+9 | 0.04% |
+| `minimax_sparse_attention` | 5.838e+9 | 0.35% | 9.183e+8 | 0.03% |
+| `hyper_connection` | 1.964e+9 | 0.12% | 3.958e+9 | 0.13% |
+| `mhc_fused_post_pre` | 2.290e+8 | 0.01% | 9.865e+8 | 0.03% |
+| `mhc_pre` | 2.290e+8 | 0.01% | 9.769e+8 | 0.03% |
+| `qsa_sparse_attention` | 9.395e+8 | 0.06% | 2.006e+8 | 0.01% |
+| `minimax_sparse_indexer` | 3.649e+8 | 0.02% | 2.000e+8 | 0.01% |
 
-合计：matrix 1.6106e+12 MACs · bytes 2.9436e+12（仅列前 15 名）
+合计：matrix 1.6797e+12 MACs · bytes 3.0723e+12（仅列前 15 名）
 
 ## 注册表 ↔ 触发面对账（生成物）
 
@@ -1806,64 +1806,64 @@ kvWrite（`extractor.js:453-455`）已按验证结论修复，golden 基线同�
 
 | 算子 | 槽位（节点数） |
 |---|---|
-| `embedding` | `root`(60) · `mtp`(13) · `mtp.markov_head`(4) · `layers.encoder.engram`(2) · `layers.ple.ple_embedding`(2) |
-| `linear` | `layers.self_attn`(2807) · `layers.mlp.shared_experts`(2631) · `layers.mlp`(1947) · `layers.linear_attn`(1532) · `layers.self_attn.indexer`(324) · `layers.block_sparse_moe`(277) · `layers.block_sparse_moe.shared_experts`(276) · `mtp.layer.self_attn`(119) · `mtp.layer.mlp.shared_experts`(96) · `mtp.layer.mlp`(77) · `mtp`(66) · `visual.merger`(66) · `visual.blocks.mlp`(64) · `visual.blocks.attn`(62) · `lm_head`(60) · `mtp.self_attn`(48) · `layers.decoder.self_attn`(44) · `mtp.mlp.shared_experts`(36) · `layers.decoder.mlp.shared_experts`(33) · `layers.encoder.self_attn`(32) · `visual.patch_embed`(31) · `mtp.layer.self_attn.indexer`(27) · `layers.encoder.mlp.shared_experts`(24) · `mtp.shared_head`(15) · `mtp.mlp`(12) · `layers.decoder.mlp`(11) · `layers.decoder.self_attn.indexer`(10) · `language_model.layers.mlp`(8) · `language_model.layers.self_attn`(8) · `layers.encoder.mlp`(8) · `mm_projector.proj`(8) · `vision_tower.encoder.blocks`(8) · `vision_tower.encoder.blocks.mlp`(8) · `vision_tower.layers.self_attn`(8) · `language_model.layers.mlp.shared_experts`(6) · `layers.encoder.self_attn.indexer`(6) · `aligner`(4) · `mtp.markov_head`(4) · `multi_modal_projector`(4) · `patch_merge_mlp`(4) · `vision_tower.layers.mlp`(4) · `vision_tower.patch_embed`(4) · `vision.blocks.attn`(4) · `vision.blocks.mlp`(4) · `layers.encoder.engram`(2) · `mtp.self_attn.indexer`(2) · `vision_tower.embeddings`(2) · `vision.patch_embed`(2) · `mtp.layer.block_sparse_moe`(1) |
-| `residual_add` | `layers`(2550) · `mtp.layer`(92) · `visual.blocks`(62) · `mtp`(26) · `layers.decoder`(22) · `layers.encoder`(16) · `language_model.layers`(8) · `vision_tower.encoder.blocks`(8) · `vision_tower.layers`(4) · `vision.blocks`(4) |
-| `rope` | `layers.self_attn`(1076) · `mtp.layer.self_attn`(52) · `visual.blocks.attn`(31) · `mtp.self_attn`(24) · `layers.decoder.self_attn`(22) · `layers.encoder.self_attn`(16) · `language_model.layers.self_attn`(6) · `vision_tower.encoder.blocks`(4) · `vision_tower.layers.self_attn`(2) · `vision.blocks.attn`(2) |
-| `rmsnorm` | `layers.self_attn`(950) · `layers.input_layernorm`(276) · `layers.post_attention_layernorm`(276) · `layers.self_attn.indexer`(108) · `layers.block_sparse_moe`(92) · `visual.blocks`(62) · `visual.merger`(31) · `mtp.layer.self_attn`(30) · `norm`(27) · `mtp.self_attn`(24) · `layers.decoder.self_attn`(22) · `layers.encoder.self_attn`(16) · `mtp.enorm`(15) · `mtp.hnorm`(15) · `mtp.shared_head.norm`(15) · `mtp.layer.input_layernorm`(13) · `mtp.layer.post_attention_layernorm`(13) · `mtp.layer.self_attn.indexer`(9) · `vision_tower.encoder.blocks`(8) · `mm_projector`(4) · `mtp.main_norm`(4) · `mtp.norm`(4) · `vision_tower.encoder`(4) · `vision_tower.layers`(4) · `vision.blocks`(4) · `visual.blocks.attn`(4) · `mtp.pre_fc_norm_embedding`(2) · `vision`(2) · `vision_tower`(2) · `visual`(2) |
-| `swiglu` | `layers.mlp.shared_experts`(877) · `layers.mlp`(359) · `mtp.layer.mlp.shared_experts`(32) · `mtp.layer.mlp`(15) · `mtp.mlp.shared_experts`(12) · `layers.decoder.mlp.shared_experts`(11) · `layers.encoder.mlp.shared_experts`(8) · `language_model.layers.mlp`(2) · `language_model.layers.mlp.shared_experts`(2) · `vision.blocks.mlp`(2) · `visual.blocks.mlp`(2) · `visual.merger`(2) |
-| `identity` | `layers`(1224) · `root`(80) · `visual.blocks.attn`(62) · `mtp.layer`(46) · `visual`(31) · `visual.blocks`(31) · `vision_tower.encoder.blocks`(12) · `vision_tower.layers.self_attn`(8) · `language_model.layers`(4) · `vision_tower.encoder`(4) · `mtp`(2) · `vision_tower`(2) · `vision_tower.layers`(2) · `vision.blocks`(2) · `vision.blocks.attn`(2) |
-| `sdpa_attention` | `layers.self_attn`(400) · `mtp.layer.self_attn`(33) · `visual.blocks`(29) · `vision_tower.encoder.blocks`(4) · `language_model.layers.self_attn`(2) · `vision_tower.layers.self_attn`(2) · `vision.blocks.attn`(2) · `visual.blocks.attn`(2) |
-| `fused_moe_mlp` | `layers.mlp`(877) · `layers.block_sparse_moe`(93) · `mtp.layer.mlp`(32) · `mtp.mlp`(12) · `layers.decoder.mlp`(11) · `layers.encoder.mlp`(8) · `language_model.layers.mlp`(2) · `mtp.layer.block_sparse_moe`(1) |
-| `moe_combine` | `layers.mlp`(877) · `layers.block_sparse_moe`(93) · `mtp.layer.mlp`(32) · `mtp.mlp`(12) · `layers.decoder.mlp`(11) · `layers.encoder.mlp`(8) · `language_model.layers.mlp`(2) · `mtp.layer.block_sparse_moe`(1) |
-| `moe_dispatch` | `layers.mlp`(877) · `layers.block_sparse_moe`(93) · `mtp.layer.mlp`(32) · `mtp.mlp`(12) · `layers.decoder.mlp`(11) · `layers.encoder.mlp`(8) · `language_model.layers.mlp`(2) · `mtp.layer.block_sparse_moe`(1) |
-| `topk` | `layers.mlp`(867) · `layers.block_sparse_moe`(93) · `mtp.layer.mlp`(32) · `mtp.mlp`(12) · `layers.decoder.mlp`(11) · `layers.encoder.mlp`(8) · `language_model.layers.mlp`(2) · `mtp.layer.block_sparse_moe`(1) |
-| `moe_add` | `layers.mlp`(877) · `layers.block_sparse_moe`(92) · `mtp.layer.mlp`(32) · `mtp.mlp`(12) · `layers.decoder.mlp`(11) · `layers.encoder.mlp`(8) · `language_model.layers.mlp`(2) |
-| `multimodal_fusion` | `root`(39) |
-| `split` | `layers.self_attn`(625) · `mtp.layer.self_attn`(35) · `mtp.self_attn`(12) · `layers.decoder.self_attn`(11) · `layers.encoder.self_attn`(8) · `language_model.layers.self_attn`(4) |
-| `vision_activation` | `visual.merger`(31) · `visual.blocks.mlp`(29) · `mm_projector.proj`(4) · `vision_tower.encoder.blocks.mlp`(4) · `aligner`(2) · `multi_modal_projector`(2) · `patch_merge_mlp`(2) · `vision_tower.layers.mlp`(2) |
-| `attention_qkv_split` | `visual.blocks.attn`(31) · `vision_tower.encoder.blocks`(4) · `vision.blocks.attn`(2) |
-| `causal_conv1d` | `layers.linear_attn`(383) · `layers.self_attn`(93) |
-| `gated_delta_attention` | `layers.linear_attn`(383) · `layers.self_attn`(93) |
-| `gated_rmsnorm` | `layers.linear_attn`(383) · `layers.self_attn`(93) |
-| `gemma_rmsnorm` | `layers.self_attn`(758) · `layers.input_layernorm`(710) · `layers.post_attention_layernorm`(710) · `mtp.layer.self_attn`(70) · `mtp.layer.input_layernorm`(31) · `mtp.layer.post_attention_layernorm`(31) · `mtp.pre_fc_norm_hidden`(31) · `norm`(31) · `mtp.norm`(29) · `mtp.pre_fc_norm_embedding`(29) · `language_model.layers.self_attn`(12) · `language_model.layers.input_layernorm`(4) · `language_model.layers.post_attention_layernorm`(4) · `mtp.enorm`(2) · `mtp.hnorm`(2) · `mtp.shared_head.norm`(2) |
-| `vision_position` | `visual`(29) · `vision_tower.patch_embed`(4) |
-| `attention_output_gate` | `layers.self_attn`(379) · `mtp.layer.self_attn`(31) |
-| `qwen_qkvz_split` | `layers.linear_attn`(383) |
-| `vision_merge` | `visual.merger`(29) |
-| `mla_kv_compress` | `layers.self_attn`(469) · `mtp.layer.self_attn`(11) · `layers.encoder.self_attn`(3) · `layers.decoder.self_attn`(1) · `mtp.self_attn`(1) |
+| `embedding` | `root`(65) · `mtp`(13) · `layers.encoder.engram`(6) · `mtp.markov_head`(6) · `layers.ple.ple_embedding`(4) |
+| `linear` | `layers.self_attn`(2887) · `layers.mlp.shared_experts`(2763) · `layers.mlp`(1991) · `layers.linear_attn`(1628) · `layers.self_attn.indexer`(324) · `layers.block_sparse_moe`(277) · `layers.block_sparse_moe.shared_experts`(276) · `layers.decoder.self_attn`(132) · `mtp.layer.self_attn`(119) · `layers.decoder.mlp.shared_experts`(99) · `layers.encoder.self_attn`(96) · `mtp.layer.mlp.shared_experts`(96) · `mtp.layer.mlp`(77) · `mtp`(76) · `layers.encoder.mlp.shared_experts`(72) · `mtp.self_attn`(72) · `visual.merger`(70) · `visual.blocks.mlp`(68) · `visual.blocks.attn`(66) · `lm_head`(65) · `mtp.mlp.shared_experts`(54) · `layers.decoder.mlp`(33) · `visual.patch_embed`(33) · `layers.decoder.self_attn.indexer`(30) · `mtp.layer.self_attn.indexer`(27) · `layers.encoder.mlp`(24) · `layers.encoder.self_attn.indexer`(18) · `mtp.mlp`(18) · `mtp.shared_head`(15) · `language_model.layers.mlp`(12) · `language_model.layers.self_attn`(12) · `vision_tower.layers.self_attn`(12) · `language_model.layers.mlp.shared_experts`(9) · `aligner`(8) · `mm_projector.proj`(8) · `mtp.layers.self_attn`(8) · `vision_tower.encoder.blocks`(8) · `vision_tower.encoder.blocks.mlp`(8) · `vision.blocks.attn`(8) · `vision.blocks.mlp`(8) · `layers.encoder.engram`(6) · `mtp.layers.mlp.shared_experts`(6) · `mtp.markov_head`(6) · `mtp.self_attn.indexer`(6) · `multi_modal_projector`(6) · `patch_merge_mlp`(6) · `vision_tower.layers.mlp`(6) · `vision_tower.patch_embed`(4) · `vision.patch_embed`(4) · `vision_tower.embeddings`(3) · `mtp.layers.mlp`(2) · `mtp.layer.block_sparse_moe`(1) |
+| `residual_add` | `layers`(2552) · `mtp.layer`(92) · `layers.decoder`(66) · `visual.blocks`(66) · `layers.encoder`(48) · `mtp`(40) · `language_model.layers`(12) · `vision_tower.encoder.blocks`(8) · `vision.blocks`(8) · `vision_tower.layers`(6) |
+| `rope` | `layers.self_attn`(1096) · `layers.decoder.self_attn`(66) · `mtp.layer.self_attn`(52) · `layers.encoder.self_attn`(48) · `mtp.self_attn`(36) · `visual.blocks.attn`(33) · `language_model.layers.self_attn`(10) · `vision_tower.encoder.blocks`(4) · `vision.blocks.attn`(4) · `vision_tower.layers.self_attn`(3) · `mtp.layers.self_attn`(2) |
+| `rmsnorm` | `layers.self_attn`(950) · `layers.input_layernorm`(276) · `layers.post_attention_layernorm`(276) · `layers.self_attn.indexer`(108) · `layers.block_sparse_moe`(92) · `layers.decoder.self_attn`(66) · `visual.blocks`(66) · `layers.encoder.self_attn`(48) · `mtp.self_attn`(36) · `visual.merger`(33) · `mtp.layer.self_attn`(30) · `norm`(29) · `mtp.enorm`(15) · `mtp.hnorm`(15) · `mtp.shared_head.norm`(15) · `mtp.layer.input_layernorm`(13) · `mtp.layer.post_attention_layernorm`(13) · `mtp.layer.self_attn.indexer`(9) · `vision_tower.encoder.blocks`(8) · `vision.blocks`(8) · `mtp.main_norm`(6) · `mtp.norm`(6) · `vision_tower.layers`(6) · `mm_projector`(4) · `mtp.pre_fc_norm_embedding`(4) · `vision`(4) · `vision_tower.encoder`(4) · `visual.blocks.attn`(4) · `vision_tower`(3) · `visual`(2) |
+| `swiglu` | `layers.mlp.shared_experts`(921) · `layers.mlp`(359) · `layers.decoder.mlp.shared_experts`(33) · `mtp.layer.mlp.shared_experts`(32) · `layers.encoder.mlp.shared_experts`(24) · `mtp.mlp.shared_experts`(18) · `mtp.layer.mlp`(15) · `vision.blocks.mlp`(4) · `language_model.layers.mlp`(3) · `language_model.layers.mlp.shared_experts`(3) · `mtp.layers.mlp.shared_experts`(2) · `visual.blocks.mlp`(2) · `visual.merger`(2) |
+| `identity` | `layers`(1268) · `root`(92) · `visual.blocks.attn`(66) · `mtp.layer`(46) · `visual`(33) · `visual.blocks`(33) · `vision_tower.encoder.blocks`(12) · `vision_tower.layers.self_attn`(12) · `language_model.layers`(6) · `mtp`(4) · `vision_tower.encoder`(4) · `vision.blocks`(4) · `vision.blocks.attn`(4) · `vision_tower`(3) · `vision_tower.layers`(3) · `mtp.layers`(2) |
+| `sdpa_attention` | `layers.self_attn`(400) · `mtp.layer.self_attn`(33) · `visual.blocks`(31) · `vision_tower.encoder.blocks`(4) · `vision.blocks.attn`(4) · `vision_tower.layers.self_attn`(3) · `language_model.layers.self_attn`(2) · `visual.blocks.attn`(2) |
+| `fused_moe_mlp` | `layers.mlp`(921) · `layers.block_sparse_moe`(93) · `layers.decoder.mlp`(33) · `mtp.layer.mlp`(32) · `layers.encoder.mlp`(24) · `mtp.mlp`(18) · `language_model.layers.mlp`(3) · `mtp.layers.mlp`(2) · `mtp.layer.block_sparse_moe`(1) |
+| `moe_combine` | `layers.mlp`(921) · `layers.block_sparse_moe`(93) · `layers.decoder.mlp`(33) · `mtp.layer.mlp`(32) · `layers.encoder.mlp`(24) · `mtp.mlp`(18) · `language_model.layers.mlp`(3) · `mtp.layers.mlp`(2) · `mtp.layer.block_sparse_moe`(1) |
+| `moe_dispatch` | `layers.mlp`(921) · `layers.block_sparse_moe`(93) · `layers.decoder.mlp`(33) · `mtp.layer.mlp`(32) · `layers.encoder.mlp`(24) · `mtp.mlp`(18) · `language_model.layers.mlp`(3) · `mtp.layers.mlp`(2) · `mtp.layer.block_sparse_moe`(1) |
+| `topk` | `layers.mlp`(911) · `layers.block_sparse_moe`(93) · `layers.decoder.mlp`(33) · `mtp.layer.mlp`(32) · `layers.encoder.mlp`(24) · `mtp.mlp`(18) · `language_model.layers.mlp`(3) · `mtp.layers.mlp`(2) · `mtp.layer.block_sparse_moe`(1) |
+| `moe_add` | `layers.mlp`(921) · `layers.block_sparse_moe`(92) · `layers.decoder.mlp`(33) · `mtp.layer.mlp`(32) · `layers.encoder.mlp`(24) · `mtp.mlp`(18) · `language_model.layers.mlp`(3) · `mtp.layers.mlp`(2) |
+| `multimodal_fusion` | `root`(44) |
+| `split` | `layers.self_attn`(645) · `mtp.layer.self_attn`(35) · `layers.decoder.self_attn`(33) · `layers.encoder.self_attn`(24) · `mtp.self_attn`(18) · `language_model.layers.self_attn`(6) · `mtp.layers.self_attn`(2) |
+| `vision_activation` | `visual.merger`(33) · `visual.blocks.mlp`(31) · `aligner`(4) · `mm_projector.proj`(4) · `vision_tower.encoder.blocks.mlp`(4) · `multi_modal_projector`(3) · `patch_merge_mlp`(3) · `vision_tower.layers.mlp`(3) |
+| `attention_qkv_split` | `visual.blocks.attn`(33) · `vision_tower.encoder.blocks`(4) · `vision.blocks.attn`(4) |
+| `causal_conv1d` | `layers.linear_attn`(407) · `layers.self_attn`(93) |
+| `gated_delta_attention` | `layers.linear_attn`(407) · `layers.self_attn`(93) |
+| `gated_rmsnorm` | `layers.linear_attn`(407) · `layers.self_attn`(93) |
+| `gemma_rmsnorm` | `layers.self_attn`(798) · `layers.input_layernorm`(710) · `layers.post_attention_layernorm`(710) · `mtp.layer.self_attn`(70) · `mtp.pre_fc_norm_hidden`(33) · `norm`(32) · `mtp.layer.input_layernorm`(31) · `mtp.layer.post_attention_layernorm`(31) · `mtp.norm`(29) · `mtp.pre_fc_norm_embedding`(29) · `language_model.layers.self_attn`(20) · `language_model.layers.input_layernorm`(6) · `language_model.layers.post_attention_layernorm`(6) · `mtp.layers.self_attn`(4) · `mtp.enorm`(2) · `mtp.hnorm`(2) · `mtp.shared_head.norm`(2) |
+| `vision_position` | `visual`(31) · `vision_tower.patch_embed`(4) |
+| `attention_output_gate` | `layers.self_attn`(399) · `mtp.layer.self_attn`(31) · `mtp.layers.self_attn`(2) |
+| `qwen_qkvz_split` | `layers.linear_attn`(407) |
+| `vision_merge` | `visual.merger`(31) |
+| `mla_kv_compress` | `layers.self_attn`(469) · `mtp.layer.self_attn`(11) · `layers.encoder.self_attn`(9) · `layers.decoder.self_attn`(3) · `mtp.self_attn`(3) |
 | `mla_kv_split` | `layers.self_attn`(226) · `mtp.layer.self_attn`(11) |
 | `mla_query_compress` | `layers.self_attn`(226) · `mtp.layer.self_attn`(11) |
-| `shared_expert_gate` | `layers.mlp.shared_expert_gate`(426) · `mtp.layer.mlp.shared_expert_gate`(16) |
+| `shared_expert_gate` | `layers.mlp.shared_expert_gate`(470) · `mtp.layer.mlp.shared_expert_gate`(16) · `mtp.layers.mlp.shared_expert_gate`(2) |
+| `mhc_contract` | `layers.mhc_contract`(7) · `mtp.mhc_contract`(6) · `layers.decoder.mhc_contract`(3) · `mtp.layer.mhc_contract`(2) |
+| `mhc_fused_post_pre` | `layers.mhc_ffn_pre`(292) · `layers.decoder.mhc_ffn_pre`(33) · `layers.encoder.mhc_ffn_pre`(24) · `mtp.mhc_ffn_pre`(18) · `mtp.layer.mhc_ffn_pre`(2) |
+| `mhc_post` | `layers.mhc_final_post`(7) · `mtp.mhc_final_post`(6) · `layers.decoder.mhc_final_post`(3) · `mtp.layer.mhc_final_post`(2) |
+| `mhc_pre` | `layers.mhc_attn_pre`(292) · `layers.decoder.mhc_attn_pre`(33) · `layers.encoder.mhc_attn_pre`(24) · `mtp.mhc_attn_pre`(18) · `mtp.layer.mhc_attn_pre`(2) |
 | `dsa_sparse_mla` | `layers.self_attn`(184) · `mtp.layer.self_attn`(9) |
-| `mhc_contract` | `layers.mhc_contract`(7) · `mtp.mhc_contract`(4) · `mtp.layer.mhc_contract`(2) · `layers.decoder.mhc_contract`(1) |
-| `mhc_fused_post_pre` | `layers.mhc_ffn_pre`(292) · `mtp.mhc_ffn_pre`(12) · `layers.decoder.mhc_ffn_pre`(11) · `layers.encoder.mhc_ffn_pre`(8) · `mtp.layer.mhc_ffn_pre`(2) |
-| `mhc_post` | `layers.mhc_final_post`(7) · `mtp.mhc_final_post`(4) · `mtp.layer.mhc_final_post`(2) · `layers.decoder.mhc_final_post`(1) |
-| `mhc_pre` | `layers.mhc_attn_pre`(292) · `mtp.mhc_attn_pre`(12) · `layers.decoder.mhc_attn_pre`(11) · `layers.encoder.mhc_attn_pre`(8) · `mtp.layer.mhc_attn_pre`(2) |
+| `dsv4_sparse_mla` | `layers.self_attn`(123) · `layers.decoder.self_attn`(33) · `layers.encoder.self_attn`(18) |
+| `dsv4_swa_attention` | `mtp.self_attn`(18) · `layers.encoder.self_attn`(6) · `layers.self_attn`(3) · `mtp.layer.self_attn`(2) |
 | `dsa_indexer` | `layers.self_attn`(86) · `mtp.layer.self_attn`(7) |
-| `dsv4_sparse_mla` | `layers.self_attn`(123) · `layers.decoder.self_attn`(11) · `layers.encoder.self_attn`(6) |
-| `dsv4_swa_attention` | `mtp.self_attn`(12) · `layers.self_attn`(3) · `layers.encoder.self_attn`(2) · `mtp.layer.self_attn`(2) |
 | `dsv4_compressed_attention` | `layers.self_attn`(120) |
 | `dsv4_hash_route` | `layers.mlp`(10) |
+| `hyper_connection` | `layers`(384) · `mtp.layer`(8) · `mtp.layers`(8) · `mtp`(4) · `root`(4) |
 | `index_reuse` | `layers.self_attn`(76) |
+| `ple` | `layers.ple`(4) |
+| `qsa_indexer` | `layers.self_attn`(44) · `mtp.layer.self_attn`(2) · `mtp.layers.self_attn`(2) |
+| `qsa_sparse_attention` | `layers.self_attn`(44) · `mtp.layer.self_attn`(2) · `mtp.layers.self_attn`(2) |
+| `dsv4_indexer` | `layers.decoder.self_attn`(15) · `layers.encoder.self_attn`(9) · `mtp.self_attn`(3) |
+| `engram_gate` | `layers.encoder.engram`(6) |
+| `minimax_sparse_attention` | `language_model.layers.self_attn`(4) · `mtp.layer.self_attn`(2) |
+| `minimax_sparse_indexer` | `language_model.layers.self_attn`(4) · `mtp.layer.self_attn`(2) |
 | `dsa_kpool_indexer` | `layers.self_attn`(22) · `mtp.layer.self_attn`(2) |
-| `hyper_connection` | `layers`(208) · `mtp.layer`(8) · `mtp`(2) · `root`(2) |
-| `minimax_sparse_attention` | `language_model.layers.self_attn`(2) · `mtp.layer.self_attn`(2) |
-| `minimax_sparse_indexer` | `language_model.layers.self_attn`(2) · `mtp.layer.self_attn`(2) |
-| `ple` | `layers.ple`(2) |
-| `qsa_indexer` | `layers.self_attn`(24) · `mtp.layer.self_attn`(2) |
-| `qsa_sparse_attention` | `layers.self_attn`(24) · `mtp.layer.self_attn`(2) |
 | `vision_downsample` | `visual`(2) |
 | `attention_residual` | `layers`(186) · `root`(1) |
 | `attn_res_snapshot` | `layers`(8) |
-| `dsv4_indexer` | `layers.decoder.self_attn`(5) · `layers.encoder.self_attn`(3) · `mtp.self_attn`(1) |
-| `engram_gate` | `layers.encoder.engram`(2) |
 | `mla_output_gate` | `layers.self_attn`(24) |
 | `situ_glu` | `layers.block_sparse_moe.shared_experts`(92) · `layers.mlp`(1) |
 
 ## 双向表 B（生成物）· 结构槽位 → 算子序列（数据流顺序）
 
-> 序列按子节点声明顺序取，跨 60 模型做「首次出现即追加」的并集 —— 同一槽位不同结构类的算子会依次排在后面。
+> 序列按子节点声明顺序取，跨 65 模型做「首次出现即追加」的并集 —— 同一槽位不同结构类的算子会依次排在后面。
 
 | 结构槽位 | 算子序列 |
 |---|---|
@@ -1876,10 +1876,12 @@ kvWrite（`extractor.js:453-455`）已按验证结论修复，golden 基线同�
 | `layers.block_sparse_moe` | `linear` → `topk` → `moe_dispatch` → `fused_moe_mlp` → `moe_combine` → `rmsnorm` → `moe_add` |
 | `layers.decoder.self_attn` | `linear` → `split` → `rmsnorm` → `rope` → `mla_kv_compress` → `dsv4_indexer` → `dsv4_sparse_mla` |
 | `mtp.layer.mlp` | `linear` → `topk` → `moe_dispatch` → `fused_moe_mlp` → `moe_combine` → `moe_add` → `swiglu` |
+| `mtp.layers.self_attn` | `linear` → `split` → `gemma_rmsnorm` → `rope` → `qsa_indexer` → `qsa_sparse_attention` → `attention_output_gate` |
 | `mtp.self_attn` | `linear` → `split` → `rmsnorm` → `rope` → `dsv4_swa_attention` → `mla_kv_compress` → `dsv4_indexer` |
 | `vision_tower.encoder.blocks` | `identity` → `rmsnorm` → `linear` → `attention_qkv_split` → `rope` → `sdpa_attention` → `residual_add` |
 | `layers.decoder.mlp` | `linear` → `topk` → `moe_dispatch` → `fused_moe_mlp` → `moe_combine` → `moe_add` |
 | `layers.encoder.mlp` | `linear` → `topk` → `moe_dispatch` → `fused_moe_mlp` → `moe_combine` → `moe_add` |
+| `mtp.layers.mlp` | `linear` → `topk` → `moe_dispatch` → `fused_moe_mlp` → `moe_combine` → `moe_add` |
 | `mtp.mlp` | `linear` → `topk` → `moe_dispatch` → `fused_moe_mlp` → `moe_combine` → `moe_add` |
 | `visual.blocks.attn` | `linear` → `attention_qkv_split` → `identity` → `rope` → `rmsnorm` → `sdpa_attention` |
 | `layers` | `identity` → `residual_add` → `hyper_connection` → `attention_residual` → `attn_res_snapshot` |
@@ -1914,6 +1916,8 @@ kvWrite（`extractor.js:453-455`）已按验证结论修复，golden 基线同�
 | `mtp.layer.mlp.shared_experts` | `linear` → `swiglu` |
 | `mtp.layer.post_attention_layernorm` | `rmsnorm` → `gemma_rmsnorm` |
 | `mtp.layer.self_attn.indexer` | `linear` → `rmsnorm` |
+| `mtp.layers` | `identity` → `hyper_connection` |
+| `mtp.layers.mlp.shared_experts` | `linear` → `swiglu` |
 | `mtp.markov_head` | `embedding` → `linear` |
 | `mtp.mlp.shared_experts` | `linear` → `swiglu` |
 | `mtp.norm` | `gemma_rmsnorm` → `rmsnorm` |
@@ -1954,6 +1958,7 @@ kvWrite（`extractor.js:453-455`）已按验证结论修复，golden 基线同�
 | `mtp.layer.mhc_ffn_pre` | `mhc_fused_post_pre` |
 | `mtp.layer.mhc_final_post` | `mhc_post` |
 | `mtp.layer.mlp.shared_expert_gate` | `shared_expert_gate` |
+| `mtp.layers.mlp.shared_expert_gate` | `shared_expert_gate` |
 | `mtp.main_norm` | `rmsnorm` |
 | `mtp.mhc_attn_pre` | `mhc_pre` |
 | `mtp.mhc_contract` | `mhc_contract` |

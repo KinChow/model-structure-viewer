@@ -334,3 +334,28 @@ test("子树与模型合计保留 kvRead/indexRead（Accelergy action 名不丢�
   const cost = aggregateCost({ graph, config: { hiddenSize: 8, attentionHeads: 2, headDim: 4, numKeyValueHeads: 2 }, batch: 1, sequence: 4, phase: "prefill"});
   assert.equal(cost.actions.kvRead, leaf.actions.bytes.kvRead);
 });
+
+test("billed compound skips descendant formulas and still reports their resident weights", () => {
+  const graph = toGraph({
+    id: "fused",
+    type: "operator",
+    attributes: { operator_id: "linear" },
+    input_shape: [-1, -1, 2],
+    output_shape: [-1, -1, 4],
+    children: [{
+      id: "fused.child",
+      type: "operator",
+      attributes: { operator_id: "linear", weightMatrices: [{ out: 4, in: 2 }] },
+    }],
+  });
+  let descendantFormulaReads = 0;
+  Object.defineProperty(graph.nodes[1].attributes, "operator_id", {
+    get() { descendantFormulaReads += 1; return "linear"; },
+  });
+  const rows = computeNodeCosts(graph, {}, { sequence: 3 });
+  assert.equal(rows[0].compute_macs, 24);
+  assert.equal(rows[1].compute_macs, 0);
+  assert.equal(rows[1].macs_source, "aggregate");
+  assert.equal(rows[1].weightBytes, 16);
+  assert.equal(descendantFormulaReads, 0);
+});

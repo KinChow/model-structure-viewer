@@ -1,20 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
-import { normalizeConfig } from "../structure/config/normalize.js";
-import { aggregateCost } from "../cost/aggregate.js";
-import { walkStructure } from "../cost/traverse.js";
+import { useMemo, useState } from "react";
 import { bytesPerDtype } from "../cost/memory.js";
-import { resolveFrameworkPlan } from "../cost/sharding.js";
-import { maxContextForStages, planFitsCard, projectPdFit, projectPlan } from "../cost/parallel.js";
-import { communicationBytesByFormulaGroup, pdKvTransferBytes, planCommunicationBytes } from "../cost/comm.js";
+import { maxContextForStages } from "../cost/parallel.js";
 import { PUBLIC_CHIPS } from "../cost/chips/public.js";
 import ManualChipForm from "./ManualChipForm.jsx";
 import NumberInput from "./NumberInput.jsx";
 import { DEFAULT_COMPARE_PLAN, DEFAULT_LOADS, DEFAULT_NODES, DEFAULT_PLAN } from "../cost/defaults.js";
 import { DEFAULT_EFFICIENCY } from "../cost/efficiency.js";
-import { classifyRoofline } from "../cost/roofline.js";
 import { chipRates } from "../cost/chips/rates.js";
 import { formatBytes, formatMacs, formatRate, formatSeconds } from "../formatters.js";
-import { actionsByFormulaGroup, costByFormulaGroup, costSummaryModel, etaDisclosureModel, stageTimingSummary } from "../cost/ui.js";
+import { costByFormulaGroup, costSummaryModel, etaDisclosureModel } from "../cost/ui.js";
 import { formatIssues, t } from "../i18n/format.js";
 
 const FLOPS_ORDER = ["fp32", "fp16", "bf16", "fp8", "int8"];
@@ -130,7 +124,7 @@ function AssumptionsSection({ language, kvElementBytes, setKvElementBytes, inter
   return (<><div className="cost-config-grid"><label title={t(language, "cost.kvBytesPerElementHelp")}>{t(language, "cost.defaultKvBytesPerElement")}<select value={kvElementBytes} onChange={(event) => setKvElementBytes(Number(event.target.value))}><option value="2">2</option><option value="1">1</option><option value="0.5">0.5</option></select></label><label className="cost-check"><input type="checkbox" checked={interNode} onChange={(event) => setInterNode(event.target.checked)} /> {t(language, "cost.interNodeLink")}</label>{interNode && <label title={t(language, "cost.interNodeBandwidthHelp")}>{t(language, "cost.interNodeBandwidth")}<NumberInput min={0} fallback={0} value={interNodeBandwidth} onCommit={setInterNodeBandwidth} /></label>}<label title={t(language, "cost.commLatencyHelp")}>{t(language, "cost.commLatency")}<NumberInput min={0} fallback={0} value={commLatencyUs} onCommit={setCommLatencyUs} /></label><label>{t(language, "cost.weightWhatIf")}<select value={weightMode} onChange={(event) => setWeightMode(event.target.value)}><option value="actual">actual / derived</option><option value="2">BF16 / FP16</option><option value="1">FP8 / INT8</option><option value="0.5">INT4</option></select></label>{frameworkProfile === "sglang" && <><label title={t(language, "cost.speculativeHelp")}>{t(language, "cost.speculativeDraftTokens")}<NumberInput min={0} fallback={0} value={speculativeDraftTokens} onCommit={setSpeculativeDraftTokens} /></label><label title={t(language, "cost.speculativeHelp")}>{t(language, "cost.speculativeMaxRequests")}<NumberInput min={0} fallback={0} value={speculativeMaxRequests} onCommit={setSpeculativeMaxRequests} /></label></>}</div><p className="cost-config-note">{t(language, "cost.kvBytesPerElementHelp")}</p>{frameworkProfile === "sglang" && <p className="cost-config-note">{t(language, "cost.speculativeHelp")}</p>}</>);
 }
 
-export default function CostSummary({ structure, chips = PUBLIC_CHIPS, onAddChip, language = "zh", onFitStatusChange, lenses: controlledLenses, onLensesChange, phase: controlledPhase, onPhaseChange, mode: controlledMode, onModeChange, plans: controlledPlans, onPlansChange, nodes: controlledNodes, onNodesChange, gpusPerNode: controlledGpusPerNode, onGpusPerNodeChange, machineId: controlledMachineId, onMachineIdChange, loads: controlledLoads, onLoadsChange, comparisonMode = "off", onComparisonModeChange, compareChipId = "", onCompareChipIdChange, comparePlan = DEFAULT_COMPARE_PLAN, onComparePlanChange, efficiency = DEFAULT_EFFICIENCY, onEfficiencyChange, frameworkProfile = "neutral", deploymentRecommendation, deploymentManual = false, onResetDeployment }) {
+export default function CostSummary({ structure, chips = PUBLIC_CHIPS, onAddChip, language = "zh", analysis, visible, lenses: controlledLenses, onLensesChange, phase: controlledPhase, onPhaseChange, mode: controlledMode, onModeChange, plans: controlledPlans, onPlansChange, nodes: controlledNodes, onNodesChange, gpusPerNode: controlledGpusPerNode, onGpusPerNodeChange, machineId: controlledMachineId, onMachineIdChange, loads: controlledLoads, onLoadsChange, comparisonMode = "off", onComparisonModeChange, compareChipId = "", onCompareChipIdChange, comparePlan = DEFAULT_COMPARE_PLAN, onComparePlanChange, efficiency = DEFAULT_EFFICIENCY, onEfficiencyChange, frameworkProfile = "neutral", deploymentRecommendation, deploymentManual = false, onResetDeployment }) {
   const english = language === "en";
   const text = {
     estimate: t(language, "cost.estimate"),
@@ -187,19 +181,6 @@ export default function CostSummary({ structure, chips = PUBLIC_CHIPS, onAddChip
   const updateLoads = (next) => onLoadsChange?.(next);
   const plans = controlledPlans || { prefill: DEFAULT_PLAN, decode: DEFAULT_PLAN };
   const updatePlan = (next) => onPlansChange?.(next);
-  const [kvElementBytes, setKvElementBytes] = useState(2);
-  // P10（协议 Q7①）：interNode 显式开关，默认 false（保守取 intra-node 费率）。
-  // 开启后 roofline 的通信时间按 chips/rates.js 的 inter_node 行计。
-  const [interNode, setInterNode] = useState(false);
-  // N4-第4项：跨节点带宽用户可调覆盖（GB/s，仅在 interNode 开启时生效）。默认 0 = 不覆盖，
-  // 公开卡缺 inter_node 规格时保持 unknown。
-  const [interNodeBandwidth, setInterNodeBandwidth] = useState(0);
-  // N4-α（opt-in）：每次集合通信的固定延迟（µs）。默认 0 → comm 仍是纯带宽下界；
-  // >0 时按 Hockney T=α·次数 + n/β 计入，comm 变"含固定开销的估计"（UI 标注）。
-  const [commLatencyUs, setCommLatencyUs] = useState(0);
-  const [weightMode, setWeightMode] = useState("actual");
-  const [speculativeDraftTokens, setSpeculativeDraftTokens] = useState(0);
-  const [speculativeMaxRequests, setSpeculativeMaxRequests] = useState(0);
   const [expanded, setExpanded] = useState(false);
   const [openConfigSections, setOpenConfigSections] = useState({
     machine: true,
@@ -209,117 +190,29 @@ export default function CostSummary({ structure, chips = PUBLIC_CHIPS, onAddChip
     assumptions: false,
   });
   const toggleConfigSection = (section) => setOpenConfigSections((current) => ({ ...current, [section]: !current[section] }));
-  const config = useMemo(() => structure?.extra_config ? normalizeConfig(structure.extra_config) : null, [structure]);
-  // 数据驱动检测：图里存在亚字节(FP4)KV dtype 的叶 → 该模型 KV 走设计 fp4 口径。
-  // 不硬编码家族名（§8.1）：只看 cache_kv_dtype 的字节宽度。
-  const hasSubByteKv = useMemo(() => {
-    if (!structure?.graph) return false;
-    let found = false;
-    walkStructure(structure.graph, ({ node }) => {
-      const d = node?.attributes?.cache_kv_dtype;
-      if (d && bytesPerDtype(d, 2) < 1) found = true;
-    });
-    return found;
-  }, [structure]);
+  const {
+    config, plan, load, cost, projected, communication, roofline, pd, pdFit, stageRoofline,
+    currentNodes, requiredGpus, totalGpus, planFitsTopology, planInvalid, planFitsMemory, assumptions,
+  } = analysis;
+  const hasSubByteKv = useMemo(
+    () => visible && structure?.graph?.nodes.some((node) => {
+      const dtype = node.attributes?.cache_kv_dtype;
+      return dtype && bytesPerDtype(dtype, 2) < 1;
+    }),
+    [visible, structure?.graph],
+  );
   const machine = chips.find((chip) => chip.id === machineId) || chips[0];
-  const load = loads[phase];
-  // C3b：框架 profile 只选择已实现的公式语义，不注入实测常数。
-  const plan = resolveFrameworkPlan(plans[phase], frameworkProfile, config || {});
-  const costFor = (targetPhase) => {
-    const targetLoad = loads[targetPhase] || DEFAULT_LOADS[targetPhase];
-    if (!structure?.graph || !config) return null;
-    const speculative = frameworkProfile === "sglang"
-      ? {
-        enabled: speculativeDraftTokens > 0 || speculativeMaxRequests > 0,
-        draftTokens: speculativeDraftTokens,
-        stateSlots: speculativeMaxRequests,
-        disaggregationMode: mode === "pd" ? targetPhase : "null",
-      }
-      : {};
-    return aggregateCost({ graph: structure.graph, config, parameterCount: structure.summary?.parameters_by_dtype, logicalParameterTotal: structure.summary?.parameters_total, phase: targetPhase, batch: targetLoad.batch, sequence: targetLoad.sequence, kvBytes: kvElementBytes, visionTokens: targetLoad.visionTokens ?? 1024, weightBytesPerParameter: weightMode === "actual" ? undefined : Number(weightMode), frameworkProfile, speculative });
-  };
-  const phaseCosts = useMemo(() => ({ prefill: costFor("prefill"), decode: costFor("decode") }), [structure, config, loads, mode, kvElementBytes, weightMode, frameworkProfile, speculativeDraftTokens, speculativeMaxRequests]);
-  const cost = phaseCosts[phase];
-  // 草稿 KV 已由 framework profile 选择 cache pool ownership 后进入同一份
-  // accounting；这里不再把 UI 展示值额外加回总显存。
-  const draftKvBytes = cost?.memory?.draftKvBytes || 0;
   const accounting = cost?.memory.accounting;
   const draftWeight = accounting?.draft.weightBytes || 0;
+  const draftKvBytes = cost?.memory.draftKvBytes || 0;
   const available = machine?.memory_bytes || 0;
-  const projected = useMemo(() => cost && machine ? projectPlan({ graph: structure.graph, accounting, config, plan }) : null, [cost, machine, structure, accounting, config, plan]);
-  const communication = useMemo(() => cost ? planCommunicationBytes({ graph: structure.graph, config, plan, batch: load.batch, tokens: phase === "decode" ? 1 : (load.chunked ? Math.min(load.sequence, load.chunkSize) : load.sequence), frameworkProfile }) : null, [cost, structure, config, plan, load, phase, frameworkProfile]);
-  // 用户可调跨节点带宽：UI 取 GB/s，内部换算 bytes/s；仅在 interNode 开启且 > 0 时生效。
-  const interNodeOverrideBytesPerSecond = interNode && interNodeBandwidth > 0 ? interNodeBandwidth * 1e9 : undefined;
-  // µs → s；默认 0 时传 undefined（roofline 视为无 α，逐位等于旧下界口径）。
-  const commLatencySeconds = commLatencyUs > 0 ? commLatencyUs * 1e-6 : undefined;
-  const roofline = useMemo(() => cost && machine ? classifyRoofline({
-    // M11-P0-5：访存侧切到 counts.bytes 通道（逐算子一阶流量：actIn/actOut
-    // 为聚合 actions 的扁平字段）。weights 仍以 memory 侧为权威（what-if
-    // 覆盖生效）；counts.bytes.weights 与 natural weights 的统一留 M11.5。
-    actions: cost.actions && {
-      ...cost.actions,
-      matrixTf32: cost.actions.matrixTf32 ?? cost.actions.computeDtypes?.tf32 ?? 0,
-      bytes: {
-        weights: cost.memory.weightBytes,
-        actIn: cost.actions.actIn,
-        actOut: cost.actions.actOut,
-        kvRead: cost.actions.kvRead,
-        indexRead: cost.actions.indexRead,
-      },
-      commBytes: communication?.totalBytes || 0,
-      commOps: communication?.totalOps || 0,
-    },
-  }, machine, { dtype: "bf16", efficiency, interNode, interNodeBandwidth: interNodeOverrideBytesPerSecond, commLatencySeconds }) : null, [cost, machine, communication, efficiency, interNode, interNodeOverrideBytesPerSecond, commLatencySeconds]);
-  // P10：per-stage roofline（访存路）。stage 只有字节侧分解（weights/KV/state），
-  // 无逐 stage 动作向量 → 只输出 HBM 时间并保持口径标注；计算路 per-stage 待
-  // stage 级 actions 落地后再扩展（登记于 protocol §二点五）。
-  const stageRates = useMemo(() => machine ? chipRates(machine, { dtype: "bf16", efficiency }) : null, [machine, efficiency]);
-  const pd = useMemo(() => mode === "pd" && phaseCosts.prefill && machine ? pdKvTransferBytes({ totalKvBytes: phaseCosts.prefill.memory.kvBytes, totalStateBytes: phaseCosts.prefill.memory.stateBytes, config, pdPlan: { prefill_plan: resolveFrameworkPlan(plans.prefill, frameworkProfile, config), decode_plan: resolveFrameworkPlan(plans.decode, frameworkProfile, config) }, prefillChip: machine, decodeChip: machine }) : null, [mode, phaseCosts, machine, config, plans, frameworkProfile]);
-  const pdFit = useMemo(() => mode === "pd" && phaseCosts.prefill && phaseCosts.decode && machine ? projectPdFit({ graph: structure.graph, prefillAccounting: phaseCosts.prefill.memory.accounting, decodeAccounting: phaseCosts.decode.memory.accounting, config, pdPlan: { prefill_plan: plans.prefill, decode_plan: plans.decode }, prefillChip: machine, decodeChip: machine }) : null, [mode, phaseCosts, machine, structure, config, plans]);
-  const summary = useMemo(() => costSummaryModel(cost, roofline, { english }), [cost, roofline, english]);
-  // Cost Lens 按 FORMULAS.group 分栏：成本花在哪类算子（gemm/attention/moe/…）。
-  const domainBreakdown = useMemo(() => costByFormulaGroup(cost), [cost]);
-  // N4-逐 stage：每个功能域动作向量过 roofline，取五路 max 作为该 stage 理论时间下界。
-  // 通信按 role 归属到发起算子自身的功能域（TP all-reduce→gemm、EP all-to-all→moe）；
-  // PP P2P 是 stage 边界、不计入。标注为下界/估计。
-  const stageRoofline = useMemo(() => {
-    if (!cost?.computeComplete || !machine || !config) return [];
-    const opts = { dtype: "bf16", efficiency, interNode, interNodeBandwidth: interNodeOverrideBytesPerSecond, commLatencySeconds };
-    const commTokens = phase === "decode" ? 1 : (load.chunked ? Math.min(load.sequence, load.chunkSize) : load.sequence);
-    const commByGroup = communicationBytesByFormulaGroup({ graph: structure.graph, config, plan, batch: load.batch, tokens: commTokens, frameworkProfile });
-    const grouped = actionsByFormulaGroup(cost);
-    const seen = new Set(grouped.map((entry) => entry.group));
-    // 通信-only 域（无算力叶但发起通信）也要出现，据实呈现为通信瓶颈
-    const commOnly = Object.keys(commByGroup).filter((group) => !seen.has(group)).map((group) => ({
-      group,
-      actions: { matrix: 0, vector: 0, sfu: 0, bytes: { weights: 0, actIn: 0, actOut: 0, kvRead: 0, indexRead: 0 }, computeDtypes: {}, commBytes: commByGroup[group].bytes, commOps: commByGroup[group].ops },
-    }));
-    return [...grouped, ...commOnly].map(({ group, actions }) => {
-      const result = classifyRoofline({ actions: { ...actions, commBytes: commByGroup[group]?.bytes || 0, commOps: commByGroup[group]?.ops || 0 } }, machine, opts);
-      return { group, seconds: stageTimingSummary(result), bound: result.bound };
-    });
-  }, [cost, machine, config, structure, plan, load, phase, frameworkProfile, efficiency, interNode, interNodeOverrideBytesPerSecond, commLatencySeconds]);
-  // M11-P1-3：η 披露——vector/SFU 路固定 1.0，滑块不作用于它（见 ui.js 注释）
+  const stageRates = useMemo(() => visible && machine ? chipRates(machine, { dtype: "bf16", efficiency }) : null, [visible, machine, efficiency]);
+  const summary = useMemo(() => visible ? costSummaryModel(cost, roofline, { english }) : null, [visible, cost, roofline, english]);
+  const domainBreakdown = useMemo(() => visible ? costByFormulaGroup(cost) : [], [visible, cost]);
+  if (!visible || !cost || !machine) return null;
   const etaNote = etaDisclosureModel({ english });
-  const currentNodes = mode === "pd" ? nodes[phase] : nodes.centralized;
-  const totalGpus = currentNodes * gpusPerNode;
-  const requiredGpus = plan.tp * plan.pp * plan.dp;
-  const planFitsTopology = requiredGpus <= totalGpus;
-  // M11-P1-6：plan 无效时 fit 语义是"未知"而非"显存不足"——此前无效 plan
-  // 会把 planFitsMemory 压成 false 并谎报"显存不足"，且错误摘要从不上界面。
-  const planInvalid = projected != null && projected.ok === false;
-  const planFitsMemory = mode === "pd"
-    ? pdFit?.[phase]?.fit
-    : planFitsCard(projected, available);
-  const planStatus = !planFitsTopology ? text.needsGpus(requiredGpus) : planInvalid ? text.planInvalid : planFitsMemory === false ? text.memoryNoFit : text.planValid;
-  useEffect(() => {
-    if (!cost || !machine) {
-      onFitStatusChange?.(null);
-      return;
-    }
-    onFitStatusChange?.({ fit: planFitsTopology && planFitsMemory === true, known: planFitsMemory != null, status: planStatus, phaseFits: mode === "pd" ? { prefill: pdFit?.prefill?.fit, decode: pdFit?.decode?.fit } : null, totalVram: cost.memory.totalBytes, capacity: machine.memory_bytes, bound: roofline?.bound ?? null, boundLabel: summary?.boundLabel ?? null, boundCategoryLabel: summary?.boundCategoryLabel ?? null, requiredGpus, totalGpus });
-  }, [cost, machine, mode, onFitStatusChange, pdFit, planFitsTopology, planFitsMemory, planStatus, roofline, summary, requiredGpus, totalGpus]);
-  if (!cost || !machine) return null;
+  const planStatus = !planFitsTopology ? text.needsGpus(requiredGpus)
+    : planInvalid ? text.planInvalid : planFitsMemory === false ? text.memoryNoFit : text.planValid;
   const planMaxContext = projected?.ok ? maxContextForStages(projected.stages, { capacityBytes: available, sequence: load.sequence }) : null;
   const vramScale = Math.max(cost.memory.totalBytes || 0, available || 0) * 1.02 || 1;
   const vpct = (b) => `${Math.max(0, ((b || 0) / vramScale) * 100)}%`;
@@ -371,7 +264,7 @@ export default function CostSummary({ structure, chips = PUBLIC_CHIPS, onAddChip
         {deploymentManual && onResetDeployment && <button type="button" onClick={onResetDeployment}>{t(language, "cost.restoreDefault")}</button>}
       </div>}<PlanFields plan={plans[phase]} english={english} onChange={(next) => updatePlan({ ...plans, [phase]: next })} /><TopologyGrid nodes={currentNodes} gpusPerNode={gpusPerNode} tp={plan.tp} required={requiredGpus} total={totalGpus} english={english} />{frameworkProfile === "sglang" && config.sharedExperts > 0 && <label className="cost-check"><input type="checkbox" checked={(plans[phase].enforceSharedExpertsFusion ?? plans[phase].enforce_shared_experts_fusion ?? false) === true} onChange={(event) => updatePlan({ ...plans, [phase]: { ...plans[phase], enforceSharedExpertsFusion: event.target.checked } })} />{english ? "Shared-expert fusion (opt-in)" : "共享专家融合（显式启用）"}</label>}</ConfigSection>
       <ConfigSection id="analysis" open={openConfigSections.analysis} onToggle={() => toggleConfigSection("analysis")} summary={`${comparisonMode === "off" ? text.off : comparisonMode === "chip" ? text.chipCompare : text.planCompare} · ηF ${efficiency.flops}`} title={text.analysis}><AnalysisSection text={text} comparisonMode={comparisonMode} onComparisonModeChange={onComparisonModeChange} compareChipId={compareChipId} onCompareChipIdChange={onCompareChipIdChange} chips={chips} comparePlan={comparePlan} onComparePlanChange={onComparePlanChange} efficiency={efficiency} onEfficiencyChange={onEfficiencyChange} etaNote={etaNote} /></ConfigSection>
-      <ConfigSection id="assumptions" open={openConfigSections.assumptions} onToggle={() => toggleConfigSection("assumptions")} summary={`KV ${kvElementBytes} B/elem${interNode ? " · inter-node" : ""}`} title={t(language, "cost.assumptions")}><AssumptionsSection language={language} kvElementBytes={kvElementBytes} setKvElementBytes={setKvElementBytes} interNode={interNode} setInterNode={setInterNode} interNodeBandwidth={interNodeBandwidth} setInterNodeBandwidth={setInterNodeBandwidth} weightMode={weightMode} setWeightMode={setWeightMode} frameworkProfile={frameworkProfile} speculativeDraftTokens={speculativeDraftTokens} setSpeculativeDraftTokens={setSpeculativeDraftTokens} speculativeMaxRequests={speculativeMaxRequests} setSpeculativeMaxRequests={setSpeculativeMaxRequests} commLatencyUs={commLatencyUs} setCommLatencyUs={setCommLatencyUs} /></ConfigSection>
+      <ConfigSection id="assumptions" open={openConfigSections.assumptions} onToggle={() => toggleConfigSection("assumptions")} summary={`KV ${assumptions.kvElementBytes} B/elem${assumptions.interNode ? " · inter-node" : ""}`} title={t(language, "cost.assumptions")}><AssumptionsSection language={language} frameworkProfile={frameworkProfile} {...assumptions} /></ConfigSection>
     </div>}
     {projected && !projected.ok && <div className="cost-plan-error">{t(language, "cost.planInvalidProjection", { errors: formatIssues(language, projected.errors) })}</div>}
     {mode === "pd" && pd && !pd.ok && <div className="cost-plan-error">{t(language, "cost.pdPlanInvalid", { errors: formatIssues(language, pd.errors) })}</div>}

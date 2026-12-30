@@ -57,12 +57,23 @@ function normalizeActions(cost = {}) {
  * @param {{dtype?: string, efficiency?: object, interNode?: boolean, interNodeBandwidth?: number, commLatencySeconds?: number}} options
  */
 export function classifyRoofline(cost = {}, chip = {}, options = {}) {
+  return createRooflineClassifier(chip, options)(cost);
+}
+
+/** Share the hardware rates across a batch of operator estimates. */
+export function createRooflineClassifier(chip = {}, options = {}) {
   const dtype = String(options.dtype || "bf16").toLowerCase();
   const eta = resolveEfficiency(chip, options.efficiency);
-  const actions = normalizeActions(cost);
-  // N4-第4项：把用户可调的跨节点带宽透传给费率表（仅 inter-node 生效）。
   const rates = chipRates(chip, { dtype, efficiency: options.efficiency, interNodeBandwidth: options.interNodeBandwidth });
+  const commLatency = options.commLatencySeconds > 0 ? options.commLatencySeconds : 0;
+  const link = options.interNode ? rates.interNodeBytesPerSecond : rates.intraNodeBytesPerSecond;
+  const linkKey = options.interNode ? "interconnect.inter_node.bandwidth" : "interconnect.intra_node.bandwidth";
+  const context = { chip, dtype, eta, rates, commLatency, link, linkKey };
+  return (cost) => classifyAtRates(cost, context);
+}
 
+function classifyAtRates(cost, { chip, dtype, eta, rates, commLatency, link, linkKey }) {
+  const actions = normalizeActions(cost);
   // M11-P0-4：任一字节分量未知 → bytesMoved 未知（null），不得把未知当 0 计入访存。
   const b = actions.bytes || {};
   // `kvRead`/`indexRead` are diagnostic subsets of `actIn`, not additional
@@ -75,9 +86,6 @@ export function classifyRoofline(cost = {}, chip = {}, options = {}) {
     : b.weights + b.actIn + b.actOut;
   const commBytes = actions.commBytes || cost.commBytes || 0;
   const commOps = actions.commOps || cost.commOps || 0;
-  // N4-α（opt-in）：每次集合的固定延迟（秒）。默认 0 → 与旧口径逐位一致（纯下界）。
-  const commLatency = options.commLatencySeconds > 0 ? options.commLatencySeconds : 0;
-  const link = options.interNode ? rates.interNodeBytesPerSecond : rates.intraNodeBytesPerSecond;
 
   const missing = [];
   const time = (quantity, rate, keys) => {
@@ -127,7 +135,7 @@ export function classifyRoofline(cost = {}, chip = {}, options = {}) {
   const memoryTime = time(bytesMoved, rates.bytesPerSecond, { quantity: "bytes_moved", rate: "memory_bandwidth" });
   // Hockney：T_comm = α·steps + n/β。带宽项走 time()（缺 link 即 unknown）；α 项 opt-in 相加。
   // α>0 时 comm 从"字节/带宽下界"变为"含固定开销的估计"（非纯下界，UI 标注）。
-  const commBandwidthTime = time(positive(commBytes) ? commBytes : 0, link, { quantity: "comm", rate: options.interNode ? "interconnect.inter_node.bandwidth" : "interconnect.intra_node.bandwidth" });
+  const commBandwidthTime = time(positive(commBytes) ? commBytes : 0, link, { quantity: "comm", rate: linkKey });
   const commLatencyTime = commLatency > 0 && commOps > 0 ? commLatency * commOps : 0;
   const commTime = commBandwidthTime == null
     ? (!positive(commBytes) && commLatencyTime > 0 ? commLatencyTime : commBandwidthTime)

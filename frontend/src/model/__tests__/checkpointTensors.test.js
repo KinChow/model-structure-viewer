@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mtpTensorCount } from "../weights.js";
+import { mtpTensorCount } from "../checkpointTensors.js";
 
 test("mtpTensorCount：mtp.{i} 前缀（V4 / MiniMax / Qwen）", () => {
   const tensors = [

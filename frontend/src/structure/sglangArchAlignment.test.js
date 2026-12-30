@@ -14,6 +14,7 @@ const registry = JSON.parse(
 // 防止命名漂移/自造名。快照由 scripts/gen-sglang-arch-registry.mjs 从本地 SGLang 生成。
 // 例外表：MSV 领先于 SGLang 已注册的架构（附原因）。新增例外必须显式登记，否则测试红。
 const KNOWN_MSV_AHEAD = {
+  Qwen4MoeForConditionalGeneration: "Qwen4 正式 checkpoint 和 Transformers qwen4_moe 使用此类名，当前 SGLang EntryClass 快照只含预览架构。",
   // DeepSeek-V4.1-Flash 非 transformers-native、需 reference 栈；SGLang 尚无 deepseek_v41 EntryClass。
   DeepseekV41ForCausalLM: "SGLang 未注册 deepseek_v41（V4.1 需 remote reference 栈）；MSV 领先建模。",
 };

@@ -5,7 +5,7 @@ from typing import Any
 
 from ..schemas import ModelStructure, VerifyEvidence, VerifyEvidenceDiff, VerifyResponse
 from ..structure.recovery import MetaRecoveryError, MetaRecoveryOutcome, build_meta_model_with_recovery
-from .compare_structure import diff_module_evidence, load_reconciliation_rules
+from .compare_structure import ReconciliationRulesError, diff_module_evidence, load_reconciliation_rules
 from .summary import minimal_summary
 
 
@@ -35,6 +35,17 @@ def verify_transformers_structure(
             model_id=source_info.get("model_id"),
             summary=minimal_summary(config),
             diagnostics=exc.diagnostics,
+            error=str(exc),
+        )
+    except ReconciliationRulesError as exc:
+        return VerifyResponse(
+            ok=False,
+            status="failed",
+            strategy="transformers-meta",
+            source=source_info,
+            model_id=source_info.get("model_id"),
+            summary=minimal_summary(config),
+            diagnostics={"failure_kind": "reconciliation_rules_unavailable"},
             error=str(exc),
         )
     except Exception as exc:  # noqa: BLE001 - verification reports errors instead of raising

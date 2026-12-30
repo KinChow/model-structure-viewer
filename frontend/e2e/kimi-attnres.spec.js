@@ -1,4 +1,4 @@
-import { expect, test, waitForLayout } from "./fixtures.js";
+import { expect, test, waitForLayout, expectDiagramEdge, focusDiagramNode } from "./fixtures.js";
 import fs from "node:fs";
 import { buildStructureFromArtifacts } from "../src/structure/buildStructure.js";
 
@@ -33,15 +33,17 @@ test("K3 AttnRes depth states, block boundary and final output survive folding",
   ];
   for (const [from, to] of pairs) {
     expect(edgeOf(from, to)).toBeTruthy();
-    await expect(rendered(edgeOf(from, to))).toHaveAttribute("d", /^M/, { timeout: 60000 });
+    await expectDiagramEdge(page, graph, edgeOf(from, to));
   }
-  await expect(rendered(finalEdge)).toHaveAttribute("d", /^M/);
+  await expectDiagramEdge(page, graph, finalEdge);
+  await focusDiagramNode(page, byCanonical.get("layers.12.bank_out"));
   const bank = page.locator(`.react-flow__node[data-id="${byCanonical.get("layers.12.bank_out").id}"]`);
   // AttnRes snapshots use the reference dense token-major torch.cat path.
   // The node must expose a concrete resident snapshot size; the old `V -`
   // assertion described the pre-fusion-cost contract and is no longer valid.
   await expect(bank).toContainText(/V\s+(?!-)\d/);
   const target = byCanonical.get("layers.12.attn_res_mlp");
+  await focusDiagramNode(page, target);
   const node = page.locator(`.react-flow__node[data-id="frame-${target.id}"]`);
   await node.locator(".rf-group-frame").focus();
   await page.keyboard.press("Enter");
@@ -62,6 +64,7 @@ test("K3 AttnRes depth states, block boundary and final output survive folding",
   await expect(rendered(finalEdge)).toHaveAttribute("d", /^M/, { timeout: 30000 });
   await page.getByRole("button", { name: "展开全部", exact: true }).click();
   await waitForLayout(page);
+  await focusDiagramNode(page, target);
   await expect(node).toHaveCount(1, { timeout: 60000 });
   const search = page.getByPlaceholder("搜索节点名称 / 类型 / class...");
   await search.fill("Output Attention Residual");

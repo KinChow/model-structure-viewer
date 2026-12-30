@@ -2,9 +2,26 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildStructureForPayload } from "./useStructure.js";
 import { graphRoot } from "../structure/graph/selectors.js";
+import { loadModelArtifacts } from "../model/loadModelArtifacts.js";
 function findNode(structure, canonicalId) {
   return structure.graph.nodes.find(node => (node.canonical_id || node.id) === canonicalId) || null;
 }
+
+test("a pinned built-in config rejects a sidecar from a different commit", async () => {
+  const revision = "a".repeat(40);
+  const otherRevision = "b".repeat(40);
+  const artifacts = await loadModelArtifacts({ source: "builtin", model_id: "org/example" }, {
+    fetchBuiltinConfig: async () => ({ config: {}, revision }),
+    fetchBuiltinSkeletonTruth: async () => ({ revision: otherRevision, parameterTotal: 123 }),
+    fetchBuiltinSourceRef: async () => null,
+    deferCheckpointTruth: true,
+  });
+  assert.equal(artifacts.configCommit, revision);
+  assert.equal(artifacts.checkpointTruth, null);
+  assert.equal(artifacts.checkpointTruthCommit, null);
+  assert.ok(artifacts.deferredTruth);
+});
+
 test("buildStructureForPayload handles pasted config in the frontend without API", async () => {
   const payload = {
     source: "config",
@@ -117,7 +134,9 @@ test("built-in model enriches its config with remote safetensors truth", async (
       };
     }
   });
-  assert.deepEqual(truthRequest, {
+  const { signal, ...checkpointRequest } = truthRequest;
+  assert.equal(signal.aborted, false);
+  assert.deepEqual(checkpointRequest, {
     modelId: "Qwen/Qwen3.5-0.8B",
     revision: "main",
     hubUrl: "https://huggingface.co",
@@ -309,6 +328,41 @@ test("HF config failure falls back to ModelScope directly", async () => {
   assert.equal(structure.source.checkpoint_truth_endpoint, "modelscope");
   assert.equal(structure.summary.strategy, "template+truth");
 });
+test("checkpoint mirror requires a pinned config commit and preserves separate revisions", async () => {
+  const commit = "1234567890abcdef1234567890abcdef12345678";
+  for (const configCommit of [null, commit]) {
+    const truthRevisions = [];
+    const structure = await buildStructureForPayload({
+      source: "hf", model_id: "org/example", revision: "main",
+    }, {
+      fetchHfConfig: async ({ onCommit }) => {
+        onCommit(configCommit);
+        return {
+          model_type: "qwen3",
+          architectures: ["Qwen3ForCausalLM"],
+          num_hidden_layers: 1,
+          hidden_size: 1024,
+          num_attention_heads: 16,
+        };
+      },
+      fetchTruth: async ({ hubUrl, revision }) => {
+        truthRevisions.push(revision);
+        if (hubUrl.includes("huggingface")) throw new Error("HF checkpoint unavailable");
+        return { parameterTotal: 123 };
+      },
+    });
+    assert.equal(structure.source.revision, "main");
+    assert.equal(structure.source.config_revision, "main");
+    assert.equal(structure.source.config_commit, configCommit);
+    assert.equal(structure.source.checkpoint_truth_endpoint, "modelscope");
+    assert.equal(structure.source.checkpoint_truth_revision, configCommit || "master");
+    assert.equal(structure.source.checkpoint_truth_commit, configCommit);
+    assert.equal(structure.source.checkpoint_truth, configCommit ? "available" : "unverified");
+    assert.equal(structure.summary.parameters_total, configCommit ? 123 : null);
+    assert.deepEqual(truthRevisions, configCommit ? [commit, commit] : ["main"]);
+  }
+});
+
 test("buildStructureForPayload enriches HF tree with checkpoint truth when available", async () => {
   const structure = await buildStructureForPayload({
     source: "hf",
@@ -475,4 +529,53 @@ test("all remote failures report model and endpoints without server fallback", a
     return true;
   });
   assert.deepEqual(calls, ["huggingface", "modelscope"]);
+});
+
+
+test("aborting a config request stops fallback and prevents a stale build", async () => {
+  const controller = new AbortController();
+  const endpoints = [];
+  let fetchSignal;
+  const result = buildStructureForPayload({ source: "hf", model_id: "org/example" }, {
+    signal: controller.signal,
+    fetchHfConfig: ({ endpoint, signal }) => {
+      endpoints.push(endpoint);
+      fetchSignal = signal;
+      return new Promise(() => {});
+    },
+    fetchTruth: () => assert.fail("cancelled config must never fetch checkpoint metadata"),
+  });
+  const rejected = assert.rejects(result, { name: "AbortError" });
+  controller.abort();
+  await rejected;
+  assert.equal(fetchSignal.aborted, true);
+  assert.deepEqual(endpoints, ["huggingface"]);
+});
+
+test("aborting a deferred checkpoint read prevents a background update", async () => {
+  const controller = new AbortController();
+  let resolveTruth;
+  let fetchSignal;
+  const initial = await buildStructureForPayload({ source: "builtin", model_id: "org/example" }, {
+    signal: controller.signal,
+    fetchBuiltinConfig: async () => ({ config: {
+      model_type: "qwen3",
+      architectures: ["Qwen3ForCausalLM"],
+      num_hidden_layers: 1,
+      hidden_size: 1024,
+      num_attention_heads: 16,
+    } }),
+    fetchBuiltinSkeletonTruth: async () => null,
+    fetchTruth: ({ signal }) => {
+      fetchSignal = signal;
+      return new Promise((resolve) => { resolveTruth = resolve; });
+    },
+    onBackgroundUpdate: () => assert.fail("stale checkpoint update"),
+    onBackgroundError: () => assert.fail("aborting is not a checkpoint error"),
+  });
+  assert.equal(initial.source.checkpoint_truth, "not-requested");
+  controller.abort();
+  resolveTruth({ parameterTotal: 123 });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(fetchSignal.aborted, true);
 });

@@ -45,10 +45,18 @@ for (const org of await listDirectories(modelsRoot)) {
       || !Number.isFinite(Date.parse(previous.release_time))) {
       throw new Error(`${org}/${model}: missing/invalid release_time; add a build-time metadata snapshot before generating the catalog`);
     }
+    if (previous.revision && !/^[a-f0-9]{40}$/.test(previous.revision)) {
+      throw new Error(`${org}/${model}: catalog revision must be a commit SHA`);
+    }
+    if (previous.structure_mode && previous.structure_mode !== "checkpoint-skeleton") {
+      throw new Error(`${org}/${model}: invalid structure_mode`);
+    }
     models.push({
       model_id: `${org}/${model}`,
       ...(previous.display_name ? { display_name: previous.display_name } : {}),
-      ...(previous.release_time ? { release_time: previous.release_time } : {}),
+      release_time: previous.release_time,
+      ...(previous.revision ? { revision: previous.revision } : {}),
+      ...(previous.structure_mode ? { structure_mode: previous.structure_mode } : {}),
       config_path: `${org}/${model}/config.json`,
       model_type: config.model_type || null,
       architectures: Array.isArray(config.architectures) ? config.architectures : [],

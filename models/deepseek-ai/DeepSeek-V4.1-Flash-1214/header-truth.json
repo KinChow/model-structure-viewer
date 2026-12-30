@@ -1,0 +1,25 @@
+{
+  "generated": "Pinned safetensors headers verified against the published shard index",
+  "source": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/resolve/1589ebaad349c28fa53ee02584ff0b48c1728522/model.safetensors.index.json",
+  "revision": "1589ebaad349c28fa53ee02584ff0b48c1728522",
+  "method": "range-verified",
+  "tensor_count": 96085,
+  "shard_count": 48,
+  "mtp_tensor_count": 2401,
+  "parameterTotal": 508182659298,
+  "parameterCount": {
+    "BF16": 1976441856,
+    "F32": 42307282,
+    "F8_E8M0": 23563015184,
+    "F8_E4M3": 204015223296,
+    "I8": 278585671680
+  },
+  "logicalParameterTotal": 763205315794,
+  "logicalParameterCount": {
+    "BF16": 1976441856,
+    "F32": 42307282,
+    "F8_E4M3": 204015223296,
+    "PACKED_FP4": 557171343360
+  },
+  "parameterTotalKind": "storage-elements"
+}

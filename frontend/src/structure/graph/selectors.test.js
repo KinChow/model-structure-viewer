@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { graphChildren, graphNodeAt, graphViewNode } from "./selectors.js";
+import { graphChildren, graphCollapsiblePaths, graphNodeAt, graphViewNode } from "./selectors.js";
 
 const graph = {
   root_id: "root",
@@ -20,4 +20,15 @@ test("graph selectors preserve stable graph paths while exposing view children",
   assert.equal(root.path, "root");
   assert.equal(root.children[1].path, "root.1");
   assert.equal(root.children[1].children[0].path, "root.1.0");
+});
+
+
+test("graph index follows replacement nodes and collects expandable parents", () => {
+  const snapshot = { ...graph };
+  assert.deepEqual([...graphCollapsiblePaths(snapshot)], ["root", "root.1"]);
+  assert.equal(graphChildren(snapshot, "root").length, 2);
+  snapshot.nodes = snapshot.nodes.filter((node) => !node.id.startsWith("root.1"));
+  assert.equal(graphNodeAt(snapshot, "root.1"), null);
+  assert.deepEqual(graphChildren(snapshot, "root").map((node) => node.id), ["root.0"]);
+  assert.deepEqual([...graphCollapsiblePaths(snapshot)], ["root"]);
 });

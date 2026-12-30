@@ -159,6 +159,7 @@ export function logicalParameterSummaryFromTensors(tensors, quant) {
   if (!Array.isArray(tensors) || tensors.length === 0 || !quant) return null;
   const method = quant.quant_method;
   if (!["gptq", "compressed-tensors", "fp8", "mxfp8"].includes(method)) return null;
+  const mixedNvfp4 = method === "mxfp8" && quant.moe_quant_algo === "NVFP4";
   const bits = packedWeightBits(quant);
   const factor = 32 / bits;
   let total = 0;
@@ -194,6 +195,13 @@ export function logicalParameterSummaryFromTensors(tensors, quant) {
       else add(tensor.dtype, elements);
     } else {
       const dtype = String(tensor.dtype || "").toUpperCase();
+      if (mixedNvfp4) {
+        if (dtype === "U8" && suffix === "weight_packed") {
+          add("PACKED_FP4", elements * 2);
+          continue;
+        }
+        if (["weight_scale", "weight_global_scale", "input_global_scale"].includes(suffix)) continue;
+      }
       // FP8-family checkpoints store block scales either as E8M0/U8 tensors
       // or as `weight_scale_inv` tensors in BF16/F32. DeepSeek V4 FP8-family
       // checkpoints additionally use I8 `weight` tensors for packed FP4 experts.

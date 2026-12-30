@@ -9,7 +9,6 @@ from typing import Any
 from ..errors import IntrospectionError
 from ..schemas import ModelStructure
 from . import semantics
-from .fold import _weight_shapes_key
 from .graph import GraphDraft, collapse_graph
 from .keys import make_extra_config
 from .repair.runtime import ConfigNormalizer, RuntimePatch
@@ -167,26 +166,6 @@ def _apply_config_normalizer(
     return config_normalizer.normalize(hf_config)
 
 
-def _immediate_child_classes(module: Any) -> tuple[str, ...]:
-    children = getattr(module, "_modules", None)
-    if isinstance(children, dict):
-        return tuple(type(child).__name__ for child in children.values() if child is not None)
-    return tuple(type(child).__name__ for _, child in module.named_children())
-
-
-def _module_iso_key(module: Any) -> tuple:
-    """Own class + own weight shapes + immediate child classes.
-
-    DeepSeek-V3 remote MoE is 256 identical DeepseekV3MLP under one ModuleList:
-    experts share class and child layout, so one representative is enough.
-    Decoder layers that swap MLP for MoE differ in child class names
-    (DeepseekV3MLP vs DeepseekV3MoE). Read ``_modules`` so comparing a decoder
-    layer does not recursively enter the expert ModuleList.
-    """
-    metadata = _direct_parameter_metadata(module, "")
-    return (type(module).__name__, _weight_shapes_key(metadata.get("weight_shapes")), _immediate_child_classes(module))
-
-
 def _mark_repeated_group(draft: GraphDraft, node_id: str, *, repeat: int, range_label: str, group_index: int) -> None:
     """Match fold.collapse consecutive-group output so a second collapse is a no-op."""
     node = draft._nodes_by_id[node_id]
@@ -207,6 +186,30 @@ def _mark_repeated_group(draft: GraphDraft, node_id: str, *, repeat: int, range_
 
 def _build_graph_draft(module: Any, *, collapse_repeated: bool = True) -> GraphDraft:
     draft = GraphDraft()
+    signature_by_module: dict[int, int] = {}
+    signature_ids: dict[tuple, int] = {}
+
+    def module_signature(current: Any) -> int:
+        module_id = id(current)
+        if module_id in signature_by_module:
+            return signature_by_module[module_id]
+        children = getattr(current, "_modules", None)
+        named_children = children.items() if isinstance(children, dict) else current.named_children()
+        parameters = getattr(current, "named_parameters", None)
+        parameter_shapes = tuple(sorted(
+            (name, tuple(parameter.shape), parameter.dtype)
+            for name, parameter in parameters(recurse=False)
+        )) if callable(parameters) else ()
+        key = (
+            type(current),
+            parameter_shapes,
+            tuple((name, module_signature(child)) for name, child in named_children if child is not None),
+        )
+        # Intern bottom-up so equal expert subtrees share a small signature.
+        signature = signature_ids.setdefault(key, len(signature_ids))
+        signature_by_module[module_id] = signature
+        return signature
+
 
     def visit(current: Any, *, attribute_name: str, path: str, parent_id: str | None, order: int) -> None:
         class_name = type(current).__name__
@@ -237,9 +240,9 @@ def _build_graph_draft(module: Any, *, collapse_repeated: bool = True) -> GraphD
             emitted_order = 0
             while index < len(named):
                 name, child = named[index]
-                key = _module_iso_key(child)
+                key = module_signature(child)
                 end = index + 1
-                while end < len(named) and _module_iso_key(named[end][1]) == key:
+                while end < len(named) and module_signature(named[end][1]) == key:
                     end += 1
                 child_path = f"{path}.{name}" if name else path
                 child_paths.append(child_path)

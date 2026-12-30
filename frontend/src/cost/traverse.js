@@ -1,7 +1,10 @@
+import { graphChildren, graphNodeAt } from "../structure/graph/selectors.js";
+
 export function childRepeatMultiplier(node, inheritedMultiplier = 1, { repeatHandled = false } = {}) {
+  if (repeatHandled) return inheritedMultiplier;
   const repeat = Number.isFinite(node?.repeat) ? node.repeat : 1;
   const childHasExplicitRepeat = (node?.children || []).some((child) => Number.isFinite(child?.repeat));
-  return inheritedMultiplier * (repeatHandled || childHasExplicitRepeat ? 1 : repeat);
+  return inheritedMultiplier * (childHasExplicitRepeat ? 1 : repeat);
 }
 
 /** 驻留容量用的 repeat：`repeat=0` 仍占显存（原则 §3.8，对标 vLLM named_parameters）。
@@ -18,8 +21,9 @@ export function residentRepeat(node) {
 }
 
 export function childResidentRepeat(node, inheritedMultiplier = 1, { repeatHandled = false } = {}) {
+  if (repeatHandled) return inheritedMultiplier;
   const childHasExplicitRepeat = (node?.children || []).some((child) => Number.isFinite(child?.repeat));
-  return inheritedMultiplier * (repeatHandled || childHasExplicitRepeat ? 1 : residentRepeat(node));
+  return inheritedMultiplier * (childHasExplicitRepeat ? 1 : residentRepeat(node));
 }
 
 export function graphNodeToNode(graphNode) {
@@ -48,33 +52,20 @@ export function graphNodeToNode(graphNode) {
 // repeat）与旧图分支逐位一致。
 export function walkStructure(graph, visit) {
   if (!graph?.nodes?.length) return;
-  const byId = new Map(graph.nodes.map((node) => [node.id, node]));
-  const childrenByParent = new Map();
-  for (const node of graph.nodes) {
-    if (node.parent_id == null) continue;
-    const children = childrenByParent.get(node.parent_id) || [];
-    children.push(node);
-    childrenByParent.set(node.parent_id, children);
-  }
-  for (const children of childrenByParent.values()) {
-    children.sort((left, right) => (left.order || 0) - (right.order || 0) || left.id.localeCompare(right.id));
-  }
-  function walk(nodeId, multiplier = 1, resident = 1) {
-    const graphNode = byId.get(nodeId);
+  function walk(nodeId, multiplier = 1, resident = 1, parentContext) {
+    const graphNode = graphNodeAt(graph, nodeId);
     if (!graphNode) return;
-    const children = childrenByParent.get(nodeId) || [];
+    const children = graphChildren(graph, nodeId);
     // Keep the child index available to cost ownership decisions. Graph IR
     // remains the source of truth; this shallow projection is only the
     // traversal view used by the cost calculators.
-    const node = {
-      ...graphNodeToNode(graphNode),
-      children: children.map(graphNodeToNode),
-    };
-    visit({ node, path: graphNode.id, multiplier, resident });
+    const node = graphNodeToNode(graphNode);
+    if (children.length) node.children = children.map(graphNodeToNode);
+    const context = visit({ node, path: graphNode.id, multiplier, resident, parentContext });
     const childHasExplicitRepeat = children.some((child) => Number.isFinite(child.repeat));
     const childMultiplier = childRepeatMultiplier(node, multiplier, { repeatHandled: childHasExplicitRepeat });
     const childResident = childResidentRepeat(node, resident, { repeatHandled: childHasExplicitRepeat });
-    for (const child of children) walk(child.id, childMultiplier, childResident);
+    for (const child of children) walk(child.id, childMultiplier, childResident, context);
   }
   walk(graph.root_id || graph.nodes.find((node) => node.parent_id == null)?.id || "root");
 }

@@ -225,6 +225,24 @@ test("tensor-role summary decodes FP8-family scale roles and packed FP4 expert w
   });
 });
 
+test("mixed MXFP8 and NVFP4 headers count packed experts and exclude their scales", () => {
+  const tensors = [
+    { name: "experts.0.w1.weight_packed", dtype: "U8", shape: [8, 16] },
+    { name: "experts.0.w1.weight_scale", dtype: "F8_E4M3", shape: [8, 2] },
+    { name: "experts.0.w1.weight_global_scale", dtype: "F32", shape: [] },
+    { name: "experts.0.w1.input_global_scale", dtype: "F32", shape: [] },
+    { name: "attn.q_proj.weight", dtype: "F8_E4M3", shape: [4, 32] },
+    { name: "attn.q_proj.weight_scale_inv", dtype: "U8", shape: [4, 1] },
+  ];
+  assert.deepEqual(logicalParameterSummaryFromTensors(tensors, {
+    quant_method: "mxfp8",
+    moe_quant_algo: "NVFP4",
+  }), {
+    total: 384,
+    logicalParameterCount: { PACKED_FP4: 256, F8_E4M3: 128 },
+  });
+});
+
 test("quantizationConfigOf：顶层 / raw 嵌套 / text_config 嵌套（normalized 的 raw.text_config 同样命中）", () => {
   const q = { quant_method: "fp8" };
   assert.equal(quantizationConfigOf({ quantization_config: q }), q);

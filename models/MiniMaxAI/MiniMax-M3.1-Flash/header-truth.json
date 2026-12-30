@@ -1,0 +1,24 @@
+{
+  "generated": "Pinned safetensors headers verified against the published shard index",
+  "source": "https://huggingface.co/MiniMaxAI/MiniMax-M3.1-Flash/resolve/ce7f4df87d2e05262f5775f373dac4772f134041/model.safetensors.index.json",
+  "revision": "ce7f4df87d2e05262f5775f373dac4772f134041",
+  "method": "range-verified",
+  "tensor_count": 89632,
+  "shard_count": 48,
+  "mtp_tensor_count": 0,
+  "parameterTotal": 246641039744,
+  "parameterCount": {
+    "BF16": 3323222528,
+    "F8_E4M3": 36380344320,
+    "U8": 206891089920,
+    "F32": 46382976
+  },
+  "logicalParameterTotal": 427051937408,
+  "logicalParameterCount": {
+    "BF16": 3323222528,
+    "F8_E4M3": 10560208896,
+    "F32": 46339200,
+    "PACKED_FP4": 413122166784
+  },
+  "parameterTotalKind": "storage-elements"
+}

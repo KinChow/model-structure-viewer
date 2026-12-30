@@ -18,13 +18,19 @@ if (!orgId) {
   console.error("用法: node scripts/fetch-evidence.mjs <org>/<id> [--probe [file-list...]]");
   process.exit(1);
 }
-const HF = (file) => `https://huggingface.co/${orgId}/resolve/main/${file}`;
+const catalog = JSON.parse(fs.readFileSync(new URL("../models/catalog.json", import.meta.url), "utf8"));
+const revision = catalog.models.find((entry) => entry.model_id === orgId)?.revision;
+if (revision && process.argv.includes("--headers")) {
+  console.error(`使用固定版本取证入口：node scripts/fetch-header-truth.mjs --model=${orgId} --overwrite`);
+  process.exit(1);
+}
+const HF = (file) => `https://huggingface.co/${orgId}/resolve/${revision ?? "main"}/${file}`;
 const MIRROR = (file) => `https://hf-mirror.com/${orgId}/resolve/main/${file}`;
 const outDir = path.resolve("models", orgId); // HF hub 惯例：模型相关文件同仓（M8-V2 修正）
 fs.mkdirSync(outDir, { recursive: true });
 
 async function download(file, dest) {
-  for (const url of [HF(file), MIRROR(file)]) {
+  for (const url of revision ? [HF(file)] : [HF(file), MIRROR(file)]) {
     try {
       const res = await fetch(url, { redirect: "follow" });
       if (!res.ok) continue;

@@ -15,7 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildStructureFromArtifacts } from "../../../frontend/src/structure/buildStructure.js";
 import { normalizeConfig } from "../../../frontend/src/structure/config/normalize.js";
-import { fetchCheckpointTruth } from "../../../frontend/src/cost/weights.js";
+import { fetchCheckpointTruth } from "../../../frontend/src/model/checkpointTruth.js";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const readJson = file => JSON.parse(fs.readFileSync(file, "utf8"));

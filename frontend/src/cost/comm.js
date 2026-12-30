@@ -31,10 +31,7 @@ export function pipelineP2PBytes({ batch = 1, tokens = 1, hidden, bytesPerElemen
   return Math.max(0, pp - 1) * batch * tokens * hidden * bytesPerElement;
 }
 
-/** 从节点路径和计划推导该节点的通信字节数。 */
-export function nodeCommunicationBytes(node, config = {}, plan = {}, options = {}) {
-  const path = String(node?.id || "").toLowerCase();
-  const role = node?.attributes?.communication_role;
+export function communicationCounter(config, plan, options) {
   const tp = plan.tp ?? plan.TP ?? 1;
   const ep = plan.ep ?? plan.EP ?? 1;
   const attnMode = plan.attnMode ?? plan.attn_mode ?? "tp";
@@ -49,32 +46,41 @@ export function nodeCommunicationBytes(node, config = {}, plan = {}, options = {
   const sharedFused = profile.resolveCommunication(plan, options.enforceSharedExpertsFusion).sharedExpertsFusion
     && (config.sharedExperts ?? 0) > 0;
   const dispatchExpertsPerToken = (config.expertsPerToken ?? 0) + (sharedFused ? config.sharedExperts : 0);
-  if (role === "tp_attention_output") {
-    if (attnMode === "dp") return 0;
-    return ringAllReduceBytes({ batch, tokens, hidden: config.hiddenSize, bytesPerElement, tp, operations: 1 });
-  }
-  if (role === "tp_mlp_output") {
-    return ringAllReduceBytes({ batch, tokens, hidden: config.hiddenSize, bytesPerElement, tp, operations: 1 });
-  }
-  if (role === "ep_dispatch" || role === "ep_combine") {
-    if (ep <= 1 && (plan.dp ?? plan.DP ?? 1) <= 1) return 0;
-    return expertAllToAllBytes({ batch, tokens, hidden: config.hiddenSize, expertsPerToken: dispatchExpertsPerToken, bytesPerElement, operations: 1 });
-  }
-  const routedExpert = /(?:^|\.)(?:experts|expert_mlp)(?:\.|$)/.test(path);
-  if (/(o_proj|output projection|down_proj)/.test(path) && !routedExpert) {
-    if (attnMode === "dp" && /(self_attn|attention|o_proj)/.test(path) && !/down_proj/.test(path)) return 0;
-    return ringAllReduceBytes({ batch, tokens, hidden: config.hiddenSize, bytesPerElement, tp, operations: 1 });
-  }
-  // 来源：evolution_design.md F12；dispatch 与 combine 各归因一次，合计正好两次 all-to-all。
-  if (/(?:^|\.)(?:dispatch|combine)(?:\.|$)/.test(path)) {
-    // P10（协议 Q6 + Q4）：无 EP 时专家被 DP 切（DP-shards-experts），DP 副本间
-    // 仍需 all-to-all；EP 启用时走上面 ep 分支。attnMode=tp 时 token 已按
-    // DP 复制、专家域含 dp——同样触发。口径标注近似（Q3：无 moe_dp 轴，用 dp 近似）。
-    const dp = plan.dp ?? plan.DP ?? 1;
-    if (ep <= 1 && !(dp > 1)) return 0;
-    return expertAllToAllBytes({ batch, tokens, hidden: config.hiddenSize, expertsPerToken: dispatchExpertsPerToken, bytesPerElement, operations: 1 });
-  }
-  return 0;
+  const dp = plan.dp ?? plan.DP ?? 1;
+  return (node) => {
+    const path = String(node?.id || "").toLowerCase();
+    const role = node?.attributes?.communication_role;
+    if (role === "tp_attention_output") {
+      if (attnMode === "dp") return 0;
+      return ringAllReduceBytes({ batch, tokens, hidden: config.hiddenSize, bytesPerElement, tp, operations: 1 });
+    }
+    if (role === "tp_mlp_output") {
+      return ringAllReduceBytes({ batch, tokens, hidden: config.hiddenSize, bytesPerElement, tp, operations: 1 });
+    }
+    if (role === "ep_dispatch" || role === "ep_combine") {
+      if (ep <= 1 && dp <= 1) return 0;
+      return expertAllToAllBytes({ batch, tokens, hidden: config.hiddenSize, expertsPerToken: dispatchExpertsPerToken, bytesPerElement, operations: 1 });
+    }
+    const routedExpert = /(?:^|\.)(?:experts|expert_mlp)(?:\.|$)/.test(path);
+    if (/(o_proj|output projection|down_proj)/.test(path) && !routedExpert) {
+      if (attnMode === "dp" && /(self_attn|attention|o_proj)/.test(path) && !/down_proj/.test(path)) return 0;
+      return ringAllReduceBytes({ batch, tokens, hidden: config.hiddenSize, bytesPerElement, tp, operations: 1 });
+    }
+    // 来源：evolution_design.md F12；dispatch 与 combine 各归因一次，合计正好两次 all-to-all。
+    if (/(?:^|\.)(?:dispatch|combine)(?:\.|$)/.test(path)) {
+      // P10（协议 Q6 + Q4）：无 EP 时专家被 DP 切（DP-shards-experts），DP 副本间
+      // 仍需 all-to-all；EP 启用时走上面 ep 分支。attnMode=tp 时 token 已按
+      // DP 复制、专家域含 dp——同样触发。口径标注近似（Q3：无 moe_dp 轴，用 dp 近似）。
+      if (ep <= 1 && !(dp > 1)) return 0;
+      return expertAllToAllBytes({ batch, tokens, hidden: config.hiddenSize, expertsPerToken: dispatchExpertsPerToken, bytesPerElement, operations: 1 });
+    }
+    return 0;
+  };
+}
+
+/** 从节点路径和计划推导该节点的通信字节数。 */
+export function nodeCommunicationBytes(node, config = {}, plan = {}, options = {}) {
+  return communicationCounter(config, plan, options)(node);
 }
 
 /**
@@ -120,43 +126,42 @@ export function pdKvTransferBytes({ totalKvBytes = 0, totalStateBytes = 0, confi
   };
 }
 
-/** 汇总给定计划的节点级通信和 PP 边界通信，供摘要或对比视图使用。
- *  P7（步骤 7）：tree root 入参退役——Graph IR 是唯一遍历路径。 */
-export function planCommunicationBytes({ graph, config = {}, plan = {}, batch = 1, tokens = 1, bytesPerElement = 2, frameworkProfile, enforceSharedExpertsFusion } = {}) {
+/** Summarize collectives and PP boundary traffic. Optionally attribute collectives to formula groups. */
+export function planCommunicationBytes({
+  graph, config = {}, plan = {}, batch = 1, tokens = 1, bytesPerElement = 2,
+  frameworkProfile, enforceSharedExpertsFusion, includeGroups = false, nodeCosts,
+} = {}) {
   plan = getFrameworkRuntimeProfile(frameworkProfile).resolvePlan(plan, config);
   let nodeBytes = 0;
   let nodeOps = 0;
-  walkStructure(graph, ({ node, multiplier }) => {
-    const bytes = nodeCommunicationBytes(node, config, plan, { batch, tokens, bytesPerElement, frameworkProfile, enforceSharedExpertsFusion }) * multiplier;
+  const byGroup = includeGroups ? {} : null;
+  const bytesForNode = communicationCounter(config, plan, { batch, tokens, bytesPerElement, frameworkProfile, enforceSharedExpertsFusion });
+  const account = ({ node, multiplier }) => {
+    const bytes = bytesForNode(node) * multiplier;
     nodeBytes += bytes;
-    // N4-α：集合通信次数（每个发起 comm 的层实例算一次），供 Hockney α·steps 项。
-    if (bytes > 0) nodeOps += multiplier;
-  });
-  const ppBytes = pipelineP2PBytes({ batch, tokens, hidden: config.hiddenSize, bytesPerElement, pp: plan.pp ?? plan.PP ?? 1 });
-  const ppOps = Math.max(0, (plan.pp ?? plan.PP ?? 1) - 1);
-  return { nodeBytes, ppBytes, totalBytes: nodeBytes + ppBytes, nodeOps, ppOps, totalOps: nodeOps + ppOps };
+    if (!(bytes > 0)) return;
+    nodeOps += multiplier;
+    if (byGroup) {
+      const operatorId = String(node?.attributes?.operator_id || "").toLowerCase();
+      const group = FORMULAS[operatorId]?.group || "other";
+      const entry = byGroup[group] || (byGroup[group] = { bytes: 0, ops: 0 });
+      entry.bytes += bytes;
+      entry.ops += multiplier;
+    }
+  };
+  if (nodeCosts) nodeCosts.forEach(account);
+  else walkStructure(graph, account);
+  const pp = plan.pp ?? plan.PP ?? 1;
+  const ppBytes = pipelineP2PBytes({ batch, tokens, hidden: config.hiddenSize, bytesPerElement, pp });
+  const ppOps = Math.max(0, pp - 1);
+  return {
+    nodeBytes, ppBytes, totalBytes: nodeBytes + ppBytes,
+    nodeOps, ppOps, totalOps: nodeOps + ppOps,
+    ...(byGroup && { byGroup }),
+  };
 }
 
-/**
- * N4-逐 stage 通信归属：把每个节点的通信字节记到**发起该通信的算子自身的功能域**
- * （FORMULAS.group）。即 TP all-reduce 归到 o_proj/down_proj 所在的 gemm 域、
- * EP all-to-all 归到 moe_dispatch/moe_combine 所在的 moe 域——与算力/访存同一归组键，
- * 单源、无需另维护 role→域 映射表。
- * PP 的 P2P 是 **stage 边界**成本、不属于任何算子域，**刻意不计入**逐 stage 归属
- *（仍由 planCommunicationBytes 的 ppBytes 在模型级体现）。
- * @returns {Record<string, {bytes: number, ops: number}>} group → { 通信字节, 集合次数 }（bytes>0 才记）
- */
-export function communicationBytesByFormulaGroup({ graph, config = {}, plan = {}, batch = 1, tokens = 1, bytesPerElement = 2, frameworkProfile, enforceSharedExpertsFusion } = {}) {
-  plan = getFrameworkRuntimeProfile(frameworkProfile).resolvePlan(plan, config);
-  const byGroup = {};
-  walkStructure(graph, ({ node, multiplier }) => {
-    const bytes = nodeCommunicationBytes(node, config, plan, { batch, tokens, bytesPerElement, frameworkProfile, enforceSharedExpertsFusion }) * multiplier;
-    if (!(bytes > 0)) return;
-    const operatorId = String(node?.attributes?.operator_id || "").toLowerCase();
-    const group = FORMULAS[operatorId]?.group || "other";
-    const acc = byGroup[group] || (byGroup[group] = { bytes: 0, ops: 0 });
-    acc.bytes += bytes;
-    acc.ops += multiplier; // N4-α：该域集合通信次数
-  });
-  return byGroup;
+/** PP traffic belongs to pipeline boundaries, outside the operator formula groups. */
+export function communicationBytesByFormulaGroup(options) {
+  return planCommunicationBytes({ ...options, includeGroups: true }).byGroup;
 }

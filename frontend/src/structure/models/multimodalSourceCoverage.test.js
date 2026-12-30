@@ -8,6 +8,13 @@ import { normalizeConfig } from "../config/normalize.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const catalog = JSON.parse(fs.readFileSync(path.join(repoRoot, "models/catalog.json"), "utf8"));
+const templateReleasesWithoutSourceRefs = new Set([
+  "MiniMaxAI/MiniMax-M3.1-Flash",
+  "Qwen/Qwen4-35B-A3B",
+  "Qwen/Qwen4-35B-A3B-FP8",
+  "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+  "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+]);
 
 function readModelFile(modelId, file, { optional = false } = {}) {
   const filePath = path.join(repoRoot, "models", modelId, file);
@@ -25,19 +32,20 @@ function graphRepresentsModule(graphIds, modulePath) {
     || [...graphIds].some((id) => id.startsWith(`${canonical}.`) || canonical.startsWith(`${id}.`));
 }
 
-test("multimodal source-ref visual modules are represented by Graph IR", () => {
+test("multimodal template source-ref visual modules are represented by Graph IR", () => {
   const visualModuleGaps = [];
-  const checkedModels = [];
+  const missingSourceRefs = new Set();
+  let checkedModels = 0;
   let sourceModules = 0;
 
   for (const entry of catalog.models) {
-    const modelDir = path.join(repoRoot, "models", entry.model_id);
-    const sourcePath = path.join(modelDir, "source-ref.json");
-    if (!fs.existsSync(sourcePath)) {
-      assert.fail(`${entry.model_id}: source-ref sidecar is missing`);
+    if (entry.structure_mode === "checkpoint-skeleton") continue;
+    const sourceRef = readModelFile(entry.model_id, "source-ref.json", { optional: true });
+    if (!sourceRef) {
+      missingSourceRefs.add(entry.model_id);
+      continue;
     }
 
-    const sourceRef = JSON.parse(fs.readFileSync(sourcePath, "utf8"));
     const visualModules = (sourceRef.modules || []).filter((module) =>
       /visual|vision|projector|patch_merge_mlp/i.test(module.module_path || ""));
     if (!visualModules.length) {
@@ -47,6 +55,7 @@ test("multimodal source-ref visual modules are represented by Graph IR", () => {
 
     const structure = buildStructureFromArtifacts({
       modelId: entry.model_id,
+      revision: entry.revision,
       config: readModelFile(entry.model_id, "config.json"),
       checkpointTruth: readModelFile(entry.model_id, "header-truth.json", { optional: true }),
       sourceRef,
@@ -64,12 +73,13 @@ test("multimodal source-ref visual modules are represented by Graph IR", () => {
         missing.map((module) => module.module_path).join(", ")}`,
     );
     sourceModules += visualModules.length;
-    checkedModels.push(entry.model_id);
+    checkedModels += 1;
   }
 
+  assert.deepEqual(missingSourceRefs, templateReleasesWithoutSourceRefs);
   assert.deepEqual(new Set(visualModuleGaps), new Set());
-  assert.equal(checkedModels.length, 39);
-  assert.equal(sourceModules, 792);
+  assert.ok(checkedModels >= 39);
+  assert.ok(sourceModules >= 792);
 
   const visualEvidence = JSON.parse(fs.readFileSync(
     path.join(

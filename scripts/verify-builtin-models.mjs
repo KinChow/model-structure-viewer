@@ -1,8 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildStructureFromConfig } from "../frontend/src/structure/buildStructure.js";
+import { loadModelArtifacts } from "../frontend/src/model/loadModelArtifacts.js";
+import { buildStructureFromArtifacts, buildStructureFromConfig } from "../frontend/src/structure/buildStructure.js";
 import { normalizeConfig } from "../frontend/src/structure/config/normalize.js";
+import { isCheckpointSkeletonGraph } from "../frontend/src/structure/graph/selectors.js";
 import { formulaForOperator } from "../frontend/src/structure/operators/formulas/index.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -22,6 +24,31 @@ function topLevelNodes(graph) {
   return (graph?.nodes || [])
     .filter((node) => node.parent_id === graph.root_id)
     .sort((left, right) => (left.order || 0) - (right.order || 0) || left.id.localeCompare(right.id));
+}
+
+async function readOptionalJson(directory, filename) {
+  try {
+    return JSON.parse(await fs.readFile(path.join(directory, filename), "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+function validateCheckpointGraph(structure) {
+  const { graph, summary } = structure;
+  const errors = [];
+  if (summary.strategy !== "skeleton-truth-file" || !isCheckpointSkeletonGraph(graph)) {
+    errors.push("missing checkpoint structure");
+  }
+  if (!(summary.parameters_total > 0) || !graph.nodes.some((node) => node.weight_shapes)) {
+    errors.push("missing checkpoint parameter or shape evidence");
+  }
+  if (graph.nodes.some((node) => node.type === "operator" || node.input_shape || node.output_shape)
+    || graph.edges.some((edge) => edge.evidence !== "module-order")) {
+    errors.push("checkpoint structure includes inferred forward semantics");
+  }
+  return errors;
 }
 
 function collectValidationErrors(structure, normalized) {
@@ -53,16 +80,41 @@ function collectValidationErrors(structure, normalized) {
 
 for (const entry of catalog.models) {
   try {
-    const config = JSON.parse(await fs.readFile(path.join(repoRoot, "models", entry.config_path), "utf8"));
+    const directory = path.dirname(path.join(repoRoot, "models", entry.config_path));
+    const config = await readOptionalJson(directory, "config.json");
+    const [skeleton, header, sourceRef] = await Promise.all([
+      readOptionalJson(directory, "skeleton-truth.json"),
+      readOptionalJson(directory, "header-truth.json"),
+      readOptionalJson(directory, "source-ref.json"),
+    ]);
+    const checkpoint = skeleton ?? header;
+    const modelId = entry.model_id;
     const normalized = normalizeConfig(config);
-    const structure = buildStructureFromConfig(config, {
-      modelId: entry.model_id,
-      source: "built-in config verification",
-    });
-    const errors = collectValidationErrors(structure, normalized);
+    const artifacts = await loadModelArtifacts(
+      { source: "builtin", model_id: modelId },
+      {
+        fetchBuiltinConfig: async () => ({ model_id: modelId, revision: entry.revision, config }),
+        fetchBuiltinSkeletonTruth: async () => checkpoint,
+        fetchBuiltinSourceRef: async () => sourceRef,
+        deferCheckpointTruth: true,
+      },
+    );
+    const structure = buildStructureFromArtifacts(artifacts);
+    const checkpointOnly = entry.structure_mode === "checkpoint-skeleton";
+    const errors = checkpointOnly
+      ? validateCheckpointGraph(structure)
+      : collectValidationErrors(structure, normalized);
+    if (entry.revision && (
+      artifacts.configCommit !== entry.revision || artifacts.checkpointTruthCommit !== entry.revision
+    )) {
+      errors.push("missing or mismatched pinned checkpoint revision");
+    }
+    const template = checkpointOnly ? null
+      : buildStructureFromConfig(config, { modelId, source: "built-in config verification" });
+    if (template) errors.push(...collectValidationErrors(template, normalized).map((error) => `config-only: ${error}`));
     if (dumpDir && structure?.graph) {
       const file = path.join(dumpDir, `${entry.model_id.replace(/\//g, "__")}.graph.json`);
-      await fs.writeFile(file, JSON.stringify(structure.graph));
+      await fs.writeFile(file, JSON.stringify(template?.graph ?? structure.graph));
     }
     const ok = errors.length === 0;
     results.push({

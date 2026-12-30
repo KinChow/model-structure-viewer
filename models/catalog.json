@@ -28,6 +28,16 @@
       ]
     },
     {
+      "model_id": "MiniMaxAI/MiniMax-M3.1-Flash",
+      "release_time": "2026-10-17T06:37:50.000Z",
+      "revision": "ce7f4df87d2e05262f5775f373dac4772f134041",
+      "config_path": "MiniMaxAI/MiniMax-M3.1-Flash/config.json",
+      "model_type": "minimax_m3_vl",
+      "architectures": [
+        "MiniMaxM3SparseForConditionalGeneration"
+      ]
+    },
+    {
       "model_id": "Qwen/Qwen3.5-0.8B",
       "release_time": "2026-03-01T00:47:03.000Z",
       "config_path": "Qwen/Qwen3.5-0.8B/config.json",
@@ -307,6 +317,26 @@
       ]
     },
     {
+      "model_id": "Qwen/Qwen4-35B-A3B",
+      "release_time": "2026-12-03T02:45:46.000Z",
+      "revision": "c93e56b88723044caa5fb44d752795e41f7a0cc8",
+      "config_path": "Qwen/Qwen4-35B-A3B/config.json",
+      "model_type": "qwen4_moe",
+      "architectures": [
+        "Qwen4MoeForConditionalGeneration"
+      ]
+    },
+    {
+      "model_id": "Qwen/Qwen4-35B-A3B-FP8",
+      "release_time": "2026-12-03T02:46:44.000Z",
+      "revision": "96ea0a8503cae69ab63ba4710bce595e50d2998e",
+      "config_path": "Qwen/Qwen4-35B-A3B-FP8/config.json",
+      "model_type": "qwen4_moe",
+      "architectures": [
+        "Qwen4MoeForConditionalGeneration"
+      ]
+    },
+    {
       "model_id": "deepseek-ai/DeepSeek-R1",
       "release_time": "2025-01-20T05:48:55.000Z",
       "config_path": "deepseek-ai/DeepSeek-R1/config.json",
@@ -388,6 +418,26 @@
       ]
     },
     {
+      "model_id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "release_time": "2026-10-17T02:40:38.000Z",
+      "revision": "08c8657f02291e11b6f6b63e0e16014f8e748518",
+      "config_path": "deepseek-ai/DeepSeek-V4.1-Flash-1017/config.json",
+      "model_type": "deepseek_v41",
+      "architectures": [
+        "DeepseekV41ForCausalLM"
+      ]
+    },
+    {
+      "model_id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      "release_time": "2026-12-12T15:40:56.000Z",
+      "revision": "1589ebaad349c28fa53ee02584ff0b48c1728522",
+      "config_path": "deepseek-ai/DeepSeek-V4.1-Flash-1214/config.json",
+      "model_type": "deepseek_v41",
+      "architectures": [
+        "DeepseekV41ForCausalLM"
+      ]
+    },
+    {
       "model_id": "moonshotai/Kimi-K2-Base",
       "release_time": "2025-07-10T17:59:02.000Z",
       "config_path": "moonshotai/Kimi-K2-Base/config.json",
@@ -457,6 +507,17 @@
       "model_type": "kimi_k3",
       "architectures": [
         "KimiK3ForConditionalGeneration"
+      ]
+    },
+    {
+      "model_id": "moonshotai/Kimi-K3.1-Pro",
+      "release_time": "2026-11-02T04:13:51.000Z",
+      "revision": "c51ef0766d2cef8b78c972f97710245f9866c939",
+      "structure_mode": "checkpoint-skeleton",
+      "config_path": "moonshotai/Kimi-K3.1-Pro/config.json",
+      "model_type": "kimi_k31",
+      "architectures": [
+        "KimiK31ForConditionalGeneration"
       ]
     },
     {
@@ -538,6 +599,39 @@
       "model_type": "glm5_next",
       "architectures": [
         "Glm5NextForConditionalGeneration"
+      ]
+    },
+    {
+      "model_id": "zai-org/GLM-5.4",
+      "release_time": "2026-12-01T12:44:53.000Z",
+      "revision": "e123c583d8cea643b7fec941d9b4b925a4ca4c2b",
+      "structure_mode": "checkpoint-skeleton",
+      "config_path": "zai-org/GLM-5.4/config.json",
+      "model_type": "glm_loop",
+      "architectures": [
+        "GlmLoopForConditionalGeneration"
+      ]
+    },
+    {
+      "model_id": "zai-org/GLM-5.4-BF16",
+      "release_time": "2026-12-01T12:45:26.000Z",
+      "revision": "a546af7b525aac32187222e5fcff6a67ed960a08",
+      "structure_mode": "checkpoint-skeleton",
+      "config_path": "zai-org/GLM-5.4-BF16/config.json",
+      "model_type": "glm_loop",
+      "architectures": [
+        "GlmLoopForConditionalGeneration"
+      ]
+    },
+    {
+      "model_id": "zai-org/GLM-5.4-FP8",
+      "release_time": "2026-12-01T12:44:34.000Z",
+      "revision": "8821d1de13c36c09d7eb89c3b5c95dc6d24599cd",
+      "structure_mode": "checkpoint-skeleton",
+      "config_path": "zai-org/GLM-5.4-FP8/config.json",
+      "model_type": "glm_loop",
+      "architectures": [
+        "GlmLoopForConditionalGeneration"
       ]
     }
   ]

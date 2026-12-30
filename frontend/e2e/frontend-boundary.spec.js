@@ -1,8 +1,10 @@
 import { test, expect } from "./fixtures.js";
+import { readFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const forbiddenUi = /Backend unavailable|后端不可用|Verify with Transformers|用 Transformers 校验|Backend Local Models|后端本地模型|Model root|模型根目录|Save settings|保存设置|Open path|打开路径/;
+const catalog = JSON.parse(readFileSync(new URL("../../models/catalog.json", import.meta.url), "utf8")).models;
 
 for (const language of ["zh", "en"]) {
   test(`纯前端入口与模型选项 (${language})`, async ({ page }) => {
@@ -26,7 +28,7 @@ for (const language of ["zh", "en"]) {
     await options.getByLabel("Revision", { exact: true }).fill("test-revision");
     await expect(options.getByLabel("Revision", { exact: true })).toBeFocused();
     await expect(options.getByLabel(english ? "Hugging Face search" : "Hugging Face 搜索", { exact: true })).toBeVisible();
-    await expect(options.locator(".compact-list button")).toHaveCount(60);
+    await expect(options.locator(".compact-list button")).toHaveCount(catalog.length);
     await expect(options).not.toContainText(forbiddenUi);
     await options.getByRole("button", { name: english ? "Close" : "关闭", exact: true }).click();
     await expect(options).toBeHidden();
@@ -66,7 +68,10 @@ for (const language of ["zh", "en"]) {
       remoteRequests.push(url.href);
       if (url.pathname.endsWith("/config.json") && url.pathname.includes("/org/remote/")) return route.fulfill({ json: remoteConfig });
       if (url.origin === "https://huggingface.co" && url.pathname === "/api/models" && url.searchParams.get("search") === "remote") {
-        return route.fulfill({ json: [{ id: "org/remote", pipeline_tag: "text-generation" }] });
+        return route.fulfill({ json: [
+          { id: "org/remote", pipeline_tag: "text-generation" },
+          { id: "org/missing", pipeline_tag: "text-generation" },
+        ] });
       }
       if (url.pathname.endsWith("/config.json")) return route.fulfill({ status: 404, json: { error: "not found" } });
       return route.abort();
@@ -89,6 +94,11 @@ for (const language of ["zh", "en"]) {
     await options.getByRole("button", { name: "org/remote text-generation" }).click();
     await expect(options).toBeHidden();
     await expect(page.locator(".detail-page")).toBeVisible();
+    await page.getByRole("button", { name: optionsLabel, exact: true }).click();
+    await options.getByRole("button", { name: "org/missing text-generation" }).click();
+    await expect(page.locator(".detail-error")).toContainText("org/missing");
+    await expect(page.locator(".detail-model-id")).toHaveText("org/remote");
+    await expect(page.locator(".detail-answer-bar")).toBeVisible();
     await page.getByRole("button", { name: optionsLabel, exact: true }).click();
     await options.getByLabel(searchLabel, { exact: true }).fill("failed-search");
     await options.getByRole("button", { name: english ? "Search" : "搜索", exact: true }).click();

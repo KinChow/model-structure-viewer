@@ -75,6 +75,17 @@ jobs:
       - name: Build wheel + sdist
         run: python -m build --outdir dist
 
+      - name: Verify installed wheel
+        run: |
+          set -euo pipefail
+          python -m pip install --force-reinstall --no-deps dist/*.whl
+          scratch="$(mktemp -d)"
+          cd "$scratch"
+          printf '%s\n' '{"model_type":"bert","hidden_size":16,"num_hidden_layers":1,"num_attention_heads":2,"intermediate_size":32,"vocab_size":32}' > config.json
+          printf '%s\n' '{"version":2,"root_id":"root","nodes":[{"id":"root","canonical_id":"model"}],"edges":[]}' > graph.json
+          msv --offline verify --source config --config config.json --graph graph.json > result.json
+          python -c 'import json; result = json.load(open("result.json")); assert result["ok"] and result["evidence"]["summary"]["structurally_consistent"] is not None, result'
+
       - name: Package frontend static bundle
         run: |
           set -euo pipefail

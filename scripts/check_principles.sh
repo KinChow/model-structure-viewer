@@ -35,13 +35,18 @@ for f in $(grep -rliE "$FAMILY_PATTERN" frontend/src --include='*.js' --include=
     | grep -v '\.test\.' | grep -v '__tests__' | grep -v 'structure/operators/formulas/index.js' | grep -v 'structure/operators/formulas/modules.js' | grep -v 'structure/archs/index.js' | grep -v 'structure/models/' | sort); do
   n=$(grep -iE "$FAMILY_PATTERN" "$f" | grep -cvE '^[[:space:]]*(//|\*|/\*)')
   if [ "$n" -gt 0 ]; then
+    # The operator factories form one module behind ops/index.js.
+    case "$f" in
+      frontend/src/structure/operators/ops/*) f=frontend/src/structure/operators/ops/ ;;
+    esac
+    if printf '%s' "$FAMILY_FILES" | grep -Fqx "$f"; then continue; fi
     FAMILY_COUNT=$((FAMILY_COUNT + 1))
     FAMILY_FILES="$FAMILY_FILES$f
 "
   fi
 done
 
-echo "§8.1 家族名硬编码文件数: ${FAMILY_COUNT} / 基线 ${FAMILY_BASELINE}"
+echo "§8.1 家族名硬编码模块数: ${FAMILY_COUNT} / 基线 ${FAMILY_BASELINE}"
 [ -n "$FAMILY_FILES" ] && printf '%s' "$FAMILY_FILES" | sed 's/^/  - /'
 
 if [ "$FAMILY_COUNT" -gt "$FAMILY_BASELINE" ]; then

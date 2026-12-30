@@ -1,9 +1,8 @@
 import { t } from "../i18n/format.js";
 
 /** Display badges for a structure node. `repeat === 0` is a billing flag, not a count. */
-export function nodeBadges(node, language = "zh") {
+export function nodeBadges(node, language = "zh", childCount = node?.children?.length ?? 0) {
   const repeat = node?.repeat;
-  const childCount = node?.children?.length ?? 0;
   const badges = [];
   if (repeat === 0) {
     badges.push({ kind: "draft", text: t(language, "diagram.draftBadge") });

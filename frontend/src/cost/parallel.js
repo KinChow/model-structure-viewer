@@ -1,7 +1,7 @@
 // 给定 TP/PP/EP/DP 计划的资源投影；不搜索计划，也不预测吞吐或延迟。
 // 容量 walk 图声明；切分规则见 details/parallel_protocol.md。不再参考 llm-analysis。
 
-import { nodeWeightCapacityBytes } from "./memory.js";
+import { graphWeightLedger } from "./memory.js";
 import { childResidentRepeat, graphNodeToNode, walkStructure } from "./traverse.js";
 import { LAYER_INDEX_RE } from "../structure/operators/formulas/extractor.js";
 import { declaredWeightBytesPerCard, expertShardDivisor, resolveFrameworkPlan } from "./sharding.js";
@@ -189,6 +189,8 @@ export function projectPlan({ graph, accounting, weightBytes = 0, kvBytes = 0, s
       return Math.max(0, Math.min(scope.end, bounds.end) - Math.max(scope.start, bounds.start) + 1)
         / (scope.end - scope.start + 1);
     };
+    const kv = kvBytesPerCard(0, config, projection.plan);
+    const state = stateBytesPerCard(0, config, projection.plan);
     for (const stage of projection.stages) {
       stage.kvBytes = 0;
       stage.boundedKvBytes = 0;
@@ -197,10 +199,10 @@ export function projectPlan({ graph, accounting, weightBytes = 0, kvBytes = 0, s
       stage.bufferBytes = 0;
       for (const pool of accounting.pools) {
         const share = fraction(pool.scope, stage.stage);
-        stage.kvBytes += kvBytesPerCard(pool.kvBytes * share, config, projection.plan).bytes;
-        stage.boundedKvBytes += kvBytesPerCard(pool.boundedKvBytes * share, config, projection.plan).bytes;
-        stage.stateBytes += stateBytesPerCard(pool.stateBytes * share, config, projection.plan).bytes;
-        stage.speculativeStateBytes += stateBytesPerCard(pool.speculativeStateBytes * share, config, projection.plan).bytes;
+        stage.kvBytes += (pool.kvBytes * share / kv.shardFactor) * kv.keepRatio;
+        stage.boundedKvBytes += (pool.boundedKvBytes * share / kv.shardFactor) * kv.keepRatio;
+        stage.stateBytes += pool.stateBytes * share / state.shardFactor;
+        stage.speculativeStateBytes += pool.speculativeStateBytes * share / state.shardFactor;
       }
       for (const buffer of accounting.buffers) stage.bufferBytes += buffer.bytes * fraction(buffer.scope, stage.stage);
       stage.totalBytes = stage.weightBytes + stage.kvBytes + stage.stateBytes
@@ -245,30 +247,27 @@ export function projectPlan({ graph, accounting, weightBytes = 0, kvBytes = 0, s
  * 声明计驻留字节（bf16）——此前派生路径全零，专家/非专家的 EP/TP 切分塌缩，
  * 树投影整体死路（stages 恒 0 → 退平摊）。
  */
-function graphWeightBytes(graph) {
-  let total = 0;
-  walkStructure(graph, ({ node, resident }) => {
-    total += nodeWeightCapacityBytes(node) * resident;
-  });
-  return total;
-}
+const lastWeightProjection = new WeakMap();
 
-// P7（步骤 7）：tree root 入参与 visitTree 回退分支退役——Graph IR 是唯一归属路径。
-export function projectNodePlan({ graph, targetWeightBytes, kvBytes = 0, stateBytes = 0, config = {}, plan = {} } = {}) {
-  const checked = validatePlan(plan, config);
-  if (!checked.ok) return { ok: false, errors: checked.errors, stages: [] };
-  const { pp, dp } = checked.plan;
-  const naturalWeightBytes = graphWeightBytes(graph);
+function weightStagesForPlan(graph, targetWeightBytes, layerCount, plan) {
+  const weights = graphWeightLedger(graph);
+  const signature = JSON.stringify(plan);
+  const cached = lastWeightProjection.get(weights);
+  if (cached?.signature === signature && Object.is(cached.targetWeightBytes, targetWeightBytes)
+    && Object.is(cached.layerCount, layerCount)) return cached.stages;
+  const { pp, dp } = plan;
+  const naturalWeightBytes = weights.graphBytes;
   const weightScale = Number.isFinite(targetWeightBytes) && targetWeightBytes >= 0 && naturalWeightBytes > 0
     ? targetWeightBytes / naturalWeightBytes : 1;
-  const stages = Array.from({ length: pp }, (_, stage) => ({ stage, ranks: checked.plan.tp * dp, weightBytes: 0, kvBytes: 0, stateBytes: 0, dpRanks: dp, expertWeightBytes: 0, expertCount: null }));
-  function accountNode(node, inheritedRepeat, inheritedLayerSpan, children, visitChild) {
+  const stages = Array.from({ length: pp }, (_, stage) => ({ stage, ranks: plan.tp * dp, weightBytes: 0, kvBytes: 0, stateBytes: 0, dpRanks: dp, expertWeightBytes: 0, expertCount: null }));
+  const boundsByStage = layerCount ? stages.map(({ stage }) => stageLayerBounds(stage, layerCount, pp)) : [];
+  function accountNode(node, ownBytes, inheritedRepeat, inheritedLayerSpan, children, visitChild) {
     const nodeForScope = children.length ? { ...node, children } : node;
     const path = String(node?.id || "").toLowerCase();
     const ownLayerSpan = layerSpanForNode(nodeForScope);
     const layerSpan = ownLayerSpan || inheritedLayerSpan;
-    const rawWeight = nodeWeightCapacityBytes(node) * inheritedRepeat * weightScale;
-    const projected = weightBytesPerCard(rawWeight, node, checked.plan).bytes;
+    const rawWeight = ownBytes * inheritedRepeat * weightScale;
+    const projected = rawWeight === 0 ? 0 : weightBytesPerCard(rawWeight, node, plan).bytes;
     // P5：专家块识别改走声明（ep 组在场）——与权重归属同一事实源，路径正则
     // 随规则表一起退役。
     const isExpert = Array.isArray(node?.attributes?.weightMatrices)
@@ -278,9 +277,9 @@ export function projectNodePlan({ graph, targetWeightBytes, kvBytes = 0, stateBy
     const declaredCount = Array.isArray(node?.attributes?.weightMatrices)
       ? node.attributes.weightMatrices.filter((group) => group.class === "ep").reduce((sum, group) => sum + (group.count ?? 1), 0)
       : null;
-    if (layerSpan && config.layers) {
+    if (layerSpan && layerCount) {
       for (const stage of stages) {
-        const bounds = stageLayerBounds(stage.stage, config.layers, pp);
+        const bounds = boundsByStage[stage.stage];
         const overlap = Math.max(0, Math.min(layerSpan.end, bounds.end) - Math.max(layerSpan.start, bounds.start) + 1);
         if (overlap > 0) {
           stage.weightBytes += projected * overlap;
@@ -320,13 +319,22 @@ export function projectNodePlan({ graph, targetWeightBytes, kvBytes = 0, stateBy
       const node = graphNodeToNode(graphNode);
       const children = childrenByParent.get(nodeId) || [];
       const childNodes = children.map(graphNodeToNode);
-      accountNode(node, inheritedRepeat, inheritedLayerSpan, childNodes, (child, multiplier, layerSpan) => {
+      accountNode(node, weights.byPath.get(nodeId) ?? 0, inheritedRepeat, inheritedLayerSpan, childNodes, (child, multiplier, layerSpan) => {
         visitNode(children.find((candidate) => (candidate.module_id || candidate.id) === child.id)?.id, multiplier, layerSpan);
       });
     }
     visitNode(graphValue.root_id || graphValue.nodes.find((node) => node.parent_id == null)?.id || "root");
   }
   if (graph?.nodes?.length) visitGraph(graph);
+  lastWeightProjection.set(weights, { signature, targetWeightBytes, layerCount, stages });
+  return stages;
+}
+
+export function projectNodePlan({ graph, targetWeightBytes, kvBytes = 0, stateBytes = 0, config = {}, plan = {} } = {}) {
+  const checked = validatePlan(plan, config);
+  if (!checked.ok) return { ok: false, errors: checked.errors, stages: [] };
+  const { pp } = checked.plan;
+  const stages = weightStagesForPlan(graph, targetWeightBytes, config.layers, checked.plan).map((stage) => ({ ...stage }));
   const kv = kvBytesPerCard(kvBytes, config, checked.plan);
   const state = stateBytesPerCard(stateBytes, config, checked.plan);
   for (const stage of stages) {
@@ -334,7 +342,7 @@ export function projectNodePlan({ graph, targetWeightBytes, kvBytes = 0, stateBy
     const stageLayers = bounds ? Math.max(0, bounds.end - bounds.start + 1) : 0;
     stage.kvBytes = config.layers ? kv.bytes * stageLayers / config.layers : kv.bytes / pp;
     stage.stateBytes = config.layers
-      ? state.bytes == null ? null : state.bytes * (stateBytesForLayerRange(graph, stateBytes, bounds.start, bounds.end) / Math.max(stateBytes, 1))
+      ? state.bytes == null ? null : state.bytes === 0 ? 0 : state.bytes * (stateBytesForLayerRange(graph, stateBytes, bounds.start, bounds.end) / Math.max(stateBytes, 1))
       : (state.bytes || 0) / pp;
     // N2-4 W-B：不均衡区间的集合切分度来自组合语义（EP 启用 = epSize，未启用 =
     // dp——DP 也切专家集合）；专家数优先用声明的 count，缺省回 config.experts。

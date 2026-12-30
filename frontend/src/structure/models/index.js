@@ -8,7 +8,7 @@ import { assembleGlm5Next } from "./glm5_next.js";
 import { assembleQwen3 } from "./qwen3.js";
 import { assembleQwen3Moe } from "./qwen3_moe.js";
 import { assembleQwen3_5 } from "./qwen3_5.js";
-import { assembleQwen4Exp } from "./qwen4_exp.js";
+import { assembleQwen4Exp, assembleQwen4Moe } from "./qwen4_exp.js";
 import { assembleKimiK3 } from "./kimi_k3.js";
 import { assembleMiniMaxM2 } from "./minimax_m2.js";
 import { assembleMiniMaxM3 } from "./minimax_m3.js";
@@ -36,6 +36,7 @@ export const MODELS = {
   Qwen3_5MoeForCausalLM: assembleQwen3_5,              // (2) MoE-text：hasVision=false 文本分支 + MoE
   Qwen3MoeForCausalLM: assembleQwen3Moe,
   Qwen4ExpForConditionalGeneration: assembleQwen4Exp,
+  Qwen4MoeForConditionalGeneration: assembleQwen4Moe,
   KimiK25ForConditionalGeneration: assembleDeepseekV3,  // (1) SGLang kimi_k25 language_model=DeepseekV3ForCausalLM
   KimiK3ForConditionalGeneration: assembleKimiK3,
   Glm5NextForConditionalGeneration: assembleGlm5Next,

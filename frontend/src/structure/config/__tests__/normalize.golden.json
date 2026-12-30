@@ -2,6 +2,7 @@
  "MiniMaxAI/MiniMax-M2.7": "9aad63ad0cf47df3",
  "MiniMaxAI/MiniMax-M3": "5859ecca7bb3b024",
  "MiniMaxAI/MiniMax-M3-MXFP8": "55d9b00239153d0d",
+ "MiniMaxAI/MiniMax-M3.1-Flash": "956a5985669e0906",
  "Qwen/Qwen3.5-0.8B": "39a14e4c7a19730a",
  "Qwen/Qwen3.5-0.8B-Base": "39a14e4c7a19730a",
  "Qwen/Qwen3.5-122B-A10B": "8d8003f591475e0c",
@@ -33,6 +34,8 @@
  "Qwen/Qwen3.8-27B-FP8": "ad2fd06b45c9d268",
  "Qwen/Qwen3.8-Flash-Next": "b58c3846f7c5d852",
  "Qwen/Qwen3.8-Flash-Next-FP8": "9cbbb15b55b2ad51",
+ "Qwen/Qwen4-35B-A3B": "132d4de41d886c76",
+ "Qwen/Qwen4-35B-A3B-FP8": "db5aa04d53539baf",
  "deepseek-ai/DeepSeek-R1": "c22b5600a93b63c9",
  "deepseek-ai/DeepSeek-V3.1": "ab7907d1ea0f558e",
  "deepseek-ai/DeepSeek-V3.2": "78937e30df240272",
@@ -42,6 +45,8 @@
  "deepseek-ai/DeepSeek-V4-Pro": "39171546107da1de",
  "deepseek-ai/DeepSeek-V4-Pro-0813": "f59654ca484d19b2",
  "deepseek-ai/DeepSeek-V4.1-Flash": "1816469366425d6e",
+ "deepseek-ai/DeepSeek-V4.1-Flash-1017": "1816469366425d6e",
+ "deepseek-ai/DeepSeek-V4.1-Flash-1214": "1816469366425d6e",
  "moonshotai/Kimi-K2-Base": "d5bd843bcc0cc750",
  "moonshotai/Kimi-K2-Instruct": "d5bd843bcc0cc750",
  "moonshotai/Kimi-K2-Instruct-0905": "60fe19543adefb2d",
@@ -50,6 +55,7 @@
  "moonshotai/Kimi-K2.6": "e3599993e1198b68",
  "moonshotai/Kimi-K2.7-Code": "30e2ad53bb57f0fe",
  "moonshotai/Kimi-K3": "0164ccee2af69d8d",
+ "moonshotai/Kimi-K3.1-Pro": "8e7d814bd89903ef",
  "zai-org/GLM-4.7": "3f2aa7f0319c4875",
  "zai-org/GLM-5": "26b05d97dd057c20",
  "zai-org/GLM-5.1": "8dd0452a1faa72df",
@@ -58,5 +64,8 @@
  "zai-org/GLM-5.3": "08b5007a51036066",
  "zai-org/GLM-5.3-BF16": "2836efa962a9848f",
  "zai-org/GLM-5.3-Flash": "190b3aedbd058b57",
- "zai-org/GLM-5.3-Flash-BF16": "b012a28262b0fe1d"
+ "zai-org/GLM-5.3-Flash-BF16": "b012a28262b0fe1d",
+ "zai-org/GLM-5.4": "944cef15de0d8424",
+ "zai-org/GLM-5.4-BF16": "bdbfb000d90bff61",
+ "zai-org/GLM-5.4-FP8": "acd46a4132d5d588"
 }

@@ -21,9 +21,13 @@ function flattenTree(root) {
 export function materializeStructureGraph(root, { modelId = root?.id || root?.name } = {}) {
   const items = flattenTree(root);
   const canonicalItems = new Map();
+  const nodesByPath = new Map();
   for (const item of items) {
     const key = item.node?.id;
-    canonicalItems.set(key, [...(canonicalItems.get(key) || []), item]);
+    const matches = canonicalItems.get(key);
+    if (matches) matches.push(item);
+    else canonicalItems.set(key, [item]);
+    nodesByPath.set(item.path, item.node);
   }
   const declared = new Map(items.map(item => [item.path, materializeDeclaredEdges(item, canonicalItems, modelId)]));
   const semanticParents = new Set(items.filter(item => declared.get(item.path) !== null).map(item => item.path));
@@ -101,8 +105,8 @@ export function materializeStructureGraph(root, { modelId = root?.id || root?.na
       ...dataflowEdges,
       ...moduleOrderEdges.filter((edge) => !dataflowPairs.has(`${edge.source}=>${edge.target}`)),
     ].map((edge) => {
-      const sourceNode = items.find((item) => item.path === edge.source)?.node;
-      const targetNode = items.find((item) => item.path === edge.target)?.node;
+      const sourceNode = nodesByPath.get(edge.source);
+      const targetNode = nodesByPath.get(edge.target);
       return {
         ...edge,
         // Graph Protocol v2 keeps optional relation metadata explicit so the

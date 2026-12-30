@@ -1,0 +1,23 @@
+{
+  "generated": "Pinned safetensors headers verified against the published shard index",
+  "source": "https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8/resolve/96ea0a8503cae69ab63ba4710bce595e50d2998e/model.safetensors.index.json",
+  "revision": "96ea0a8503cae69ab63ba4710bce595e50d2998e",
+  "method": "range-verified",
+  "tensor_count": 64361,
+  "shard_count": 33,
+  "mtp_tensor_count": 1565,
+  "parameterTotal": 56825277076,
+  "parameterCount": {
+    "BF16": 3325241969,
+    "F8_E4M3": 53498019840,
+    "F32": 2015232,
+    "I64": 35
+  },
+  "logicalParameterTotal": 56823261844,
+  "logicalParameterCount": {
+    "BF16": 3325241969,
+    "F8_E4M3": 53498019840,
+    "I64": 35
+  },
+  "parameterTotalKind": "storage-elements"
+}

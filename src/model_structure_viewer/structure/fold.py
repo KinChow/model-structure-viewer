@@ -8,6 +8,8 @@ canonical_id/module_id，边只保留 module-order 链（与旧 materialize 一�
 """
 from __future__ import annotations
 
+from functools import cache
+
 from ..schemas import StructureGraph, StructureGraphEdge, StructureGraphNode
 
 
@@ -36,6 +38,7 @@ def collapse(graph: StructureGraph) -> StructureGraph:
     folded_kids: dict[str, list[str]] = {}
     folded_canonical: dict[str, str] = {}
 
+    @cache
     def signature(node_id: str) -> tuple:
         """Class-shape signature for isomorphism: type + class label + weight_shapes + recursive children.
 
@@ -48,6 +51,8 @@ def collapse(graph: StructureGraph) -> StructureGraph:
         return (
             node.type,
             class_label,
+            node.repeat,
+            node.dtype,
             _weight_shapes_key(node.weight_shapes),
             tuple(signature(child_id) for child_id in folded_kids[node_id]),
         )

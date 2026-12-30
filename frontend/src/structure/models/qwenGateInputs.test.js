@@ -41,22 +41,21 @@ function checkInputs(graph) {
 }
 
 for (const loading of ["config", "artifacts"]) {
-  test(`Qwen required gate inputs across all 31 variants (${loading})`, () => {
-    let variants = 0, fullVariants = 0;
-    for (const entry of catalog.models.filter(e => e.model_id.startsWith("Qwen/"))) {
+  test(`Qwen required gate inputs across all templates (${loading})`, () => {
+    const variants = catalog.models.filter((entry) =>
+      entry.model_id.startsWith("Qwen/") && entry.structure_mode !== "checkpoint-skeleton");
+    assert.ok(variants.length > 0);
+    for (const entry of variants) {
       const config = read(new URL(entry.config_path, modelsRoot));
       const dir = new URL("./", new URL(entry.config_path, modelsRoot));
       const structure = loading === "config" ? buildStructureFromConfig(config, { modelId: entry.model_id })
-        : buildStructureFromArtifacts({ config, modelId: entry.model_id,
+        : buildStructureFromArtifacts({ config, modelId: entry.model_id, revision: entry.revision,
           checkpointTruth: read(new URL("skeleton-truth.json", dir)) || read(new URL("header-truth.json", dir)),
           sourceRef: read(new URL("source-ref.json", dir)) });
       const result = checkInputs(structure.graph);
       assert.ok(result.norms > 0, entry.model_id);
-      variants++;
-      if (result.gates) fullVariants++;
+      assert.ok(result.gates > 0, entry.model_id);
     }
-    assert.equal(variants, 31);
-    assert.equal(fullVariants, 31);
   });
 }
 

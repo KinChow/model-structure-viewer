@@ -152,15 +152,15 @@ bash scripts/dev-frontend.sh
 
 ## 已验证支持模型
 
-当前 `models/catalog.json` 中有 60 个内置模型配置，已经全部通过配置组网验证；Playwright 页面验收覆盖桌面和移动 Chrome 的入口、图协议、成本交互和多模态节点：
+当前目录包含 69 个内置模型，其中 65 个使用组网模板。GLM-5.4、GLM-5.4-BF16、GLM-5.4-FP8 和 Kimi-K3.1-Pro 使用固定版本的检查点骨架，展示模块路径、权重形状及 dtype。完整的支持方式见 [模型台账](docs/models_reference.md)。
 
-- 配置组网验证：读取仓库内置 `config.json`，调用前端 `buildStructureFromConfig`，能够生成带 `summary`、`root` 和子节点的结构。
-- 页面级验证：`npm --prefix frontend run test:e2e`（`verify:page` 为同一 Playwright 入口）检查无 `auto` 可见选项、React Flow 节点/边、成本面板、窄屏无横向溢出，以及 Qwen 多模态视觉塔和投影节点。
-
-这不是权重验证，也不包含推理验证。
+- 前端内置模型验证覆盖组网模板和检查点骨架，产物为模型摘要和 Graph IR。
+- 页面验收使用 `npm --prefix frontend run test:e2e`，覆盖桌面和移动 Chrome 的模型入口、图协议、成本交互及多模态节点。前向图和运行时成本分析适用于具备组网模板的模型。
 
 ### Qwen
 
+- `Qwen/Qwen4-35B-A3B`
+- `Qwen/Qwen4-35B-A3B-FP8`
 - `Qwen/Qwen3.8-2.4T-A95B`
 - `Qwen/Qwen3.8-2.4T-A95B-FP8`
 - `Qwen/Qwen3.8-27B`
@@ -195,6 +195,9 @@ bash scripts/dev-frontend.sh
 
 ### DeepSeek
 
+- `deepseek-ai/DeepSeek-V4.1-Flash-1214`
+- `deepseek-ai/DeepSeek-V4.1-Flash-1017`
+- `deepseek-ai/DeepSeek-V4.1-Flash`
 - `deepseek-ai/DeepSeek-V4-Flash-0731`
 - `deepseek-ai/DeepSeek-V4-Flash-Vision-Exp`
 - `deepseek-ai/DeepSeek-V4-Pro-0813`
@@ -206,6 +209,9 @@ bash scripts/dev-frontend.sh
 
 ### GLM
 
+- `zai-org/GLM-5.4`（检查点骨架）
+- `zai-org/GLM-5.4-BF16`（检查点骨架）
+- `zai-org/GLM-5.4-FP8`（检查点骨架）
 - `zai-org/GLM-5.2-FP8`
 - `zai-org/GLM-5.3`
 - `zai-org/GLM-5.3-BF16`
@@ -218,6 +224,7 @@ bash scripts/dev-frontend.sh
 
 ### Kimi
 
+- `moonshotai/Kimi-K3.1-Pro`（检查点骨架）
 - `moonshotai/Kimi-K3`
 - `moonshotai/Kimi-K2-Base`
 - `moonshotai/Kimi-K2-Instruct`
@@ -229,13 +236,14 @@ bash scripts/dev-frontend.sh
 
 ### MiniMax
 
+- `MiniMaxAI/MiniMax-M3.1-Flash`
 - `MiniMaxAI/MiniMax-M2.7`
 - `MiniMaxAI/MiniMax-M3`
 - `MiniMaxAI/MiniMax-M3-MXFP8`
 
 ## 静态部署
 
-前端构建会先生成 `models/catalog.json`，再将 `catalog.json` 和各模型 `config.json` 复制到 `frontend/dist/models`；后端专用 Python 文件不会进入静态产物：
+前端构建会先生成 `models/catalog.json`，再将目录、模型配置和可用的证据 JSON 复制到 `frontend/dist/models`。
 
 ```bash
 cd frontend
@@ -244,7 +252,7 @@ npm run build
 
 部署 `frontend/dist` 到 GitHub Pages 后，`builtin`、`config`、`hf` 和 Hugging Face 搜索可以在没有后端的情况下工作。`local`、后端设置保存、代理 fallback 和 transformers 验证仍需要 API 服务。
 
-仓库的 `.github/workflows/deploy-pages.yml` 使用 GitHub Pages 官方 actions；部署前会依次执行后端单测、前端单测、60 个内置模型验证、Playwright 页面验收和生产构建。
+仓库的 `.github/workflows/deploy-pages.yml` 使用 GitHub Pages 官方 actions，部署前执行后端单测、前端单测、内置模型验证、Playwright 页面验收和生产构建。
 
 如果站点部署在子路径，例如 `https://kinchow.github.io/model-structure-viewer/`，需要设置 Vite base：
 

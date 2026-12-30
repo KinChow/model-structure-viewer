@@ -1,4 +1,4 @@
-// M11 bytes 完整性棘轮（§3.1c）：全部内置模型的全部 leaf 算子，其动作向量
+// M11 bytes 完整性棘轮（§3.1c）：全部内置模板的全部 leaf 算子，其动作向量
 // 的访存三分量不得全为零——除非该算子在 VIEW_OPS 显式豁免（strided view
 // 无拷贝语义，零是精确陈述）。
 // 背景：W5-1 手搓 switch 从旧 MACs 链镜像迁移时，内联 return 的 case 把
@@ -33,6 +33,7 @@ test("bytes 完整性：全部 leaf 算子的访存分量不得全零（view 豁
   const catalog = JSON.parse(fs.readFileSync(path.join(repoRoot, "models/catalog.json"), "utf8"));
   const offenders = new Map();
   for (const entry of catalog.models) {
+    if (entry.structure_mode === "checkpoint-skeleton") continue;
     const rawConfig = JSON.parse(fs.readFileSync(path.join(repoRoot, "models", entry.config_path), "utf8"));
     const normalized = normalizeConfig(rawConfig);
     const resolved = resolveArchitecture(normalized, { modelId: entry.model_id });

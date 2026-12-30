@@ -1,16 +1,47 @@
+const indexesByNodes = new WeakMap();
+const EMPTY_NODES = Object.freeze([]);
+
 function graphNodes(graph) {
-  return Array.isArray(graph?.nodes) ? graph.nodes : [];
+  return Array.isArray(graph?.nodes) ? graph.nodes : EMPTY_NODES;
+}
+
+// Published graphs replace their node array when the topology changes.
+function graphIndex(graph) {
+  const nodes = graphNodes(graph);
+  const cached = indexesByNodes.get(nodes);
+  if (cached) return cached;
+
+  const byId = new Map();
+  const childrenByParent = new Map();
+  for (const node of nodes) {
+    if (!byId.has(node.id)) byId.set(node.id, node);
+    const siblings = childrenByParent.get(node.parent_id);
+    if (siblings) siblings.push(node);
+    else childrenByParent.set(node.parent_id, [node]);
+  }
+  for (const children of childrenByParent.values()) {
+    children.sort((left, right) => (left.order || 0) - (right.order || 0) || left.id.localeCompare(right.id));
+    Object.freeze(children);
+  }
+  const index = { byId, childrenByParent };
+  indexesByNodes.set(nodes, index);
+  return index;
 }
 
 export function graphNodeAt(graph, path) {
-  if (!path) return null;
-  return graphNodes(graph).find((node) => node.id === path) || null;
+  return path ? graphIndex(graph).byId.get(path) ?? null : null;
 }
 
 export function graphChildren(graph, parentId) {
-  return graphNodes(graph)
-    .filter((node) => node.parent_id === parentId)
-    .sort((left, right) => (left.order || 0) - (right.order || 0) || left.id.localeCompare(right.id));
+  return graphIndex(graph).childrenByParent.get(parentId) ?? EMPTY_NODES;
+}
+
+export function graphCollapsiblePaths(graph) {
+  const paths = new Set();
+  for (const node of graphNodes(graph)) {
+    if (node.parent_id != null) paths.add(node.parent_id);
+  }
+  return paths;
 }
 
 export function graphViewNode(graph, path) {
@@ -26,4 +57,10 @@ export function graphViewNode(graph, path) {
 
 export function graphRoot(graph) {
   return graphViewNode(graph, graph?.root_id || "root");
+}
+
+/** Physical checkpoint hierarchy without a verified forward model. */
+export function isCheckpointSkeletonGraph(graph) {
+  const root = graphNodeAt(graph, graph?.root_id ?? "root");
+  return root?.attributes?.structure_scope === "checkpoint-skeleton";
 }

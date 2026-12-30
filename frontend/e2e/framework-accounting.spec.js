@@ -1,5 +1,10 @@
 import { expect, test } from "./fixtures.js";
+import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
+
+const catalog = JSON.parse(readFileSync(new URL("../../models/catalog.json", import.meta.url), "utf8")).models;
+const templateIds = new Set(catalog.filter(entry => entry.structure_mode !== "checkpoint-skeleton").map(entry => entry.model_id));
+const batchSize = 10;
 // 将冷启动浏览器/Vite 的准备时间纳入多模型场景预算；
 // 只在 test body 中设置会让 beforeEach 仍受 30 秒限制。
 test.describe.configure({ timeout: 90_000 });
@@ -39,8 +44,10 @@ async function openAssumptions(cost) {
 test("V4.1 Provider 日期快照与最新排序", async ({ page }, testInfo) => {
   await page.locator(".provider-card").filter({ hasText: "deepseek-ai" }).click();
   const rows = page.locator(".provider-model-list > button");
-  await expect(rows.first().locator("strong")).toHaveText("DeepSeek-V4.1-Flash");
-  await expect(rows.first().locator("small")).toHaveText(/2026.*09.*10/);
+  await expect(rows.first().locator("strong")).toHaveText("DeepSeek-V4.1-Flash-1214");
+  await expect(rows.first().locator("small")).toHaveText(/2026.*12.*12/);
+  await expect(rows.nth(1).locator("strong")).toHaveText("DeepSeek-V4.1-Flash-1017");
+  await expect(rows.nth(1).locator("small")).toHaveText(/2026.*10.*17/);
   await page.screenshot({ path: testInfo.outputPath("release-metadata.png"), fullPage: true });
 });
 
@@ -124,7 +131,9 @@ test("P/D 默认各单节点，手动策略独立保存，切换模型恢复推�
   await expect(cost.getByLabel("TP", { exact: true })).toHaveValue("1");
   await number(cost, "TP", 2);
   await page.getByRole("button", { name: "模型选项", exact: true }).click();
-  await page.locator(".drawer .compact-list button").filter({ hasText: /^deepseek-ai\/DeepSeek-V4.1-Flash/ }).click();
+  await page.locator(".drawer .compact-list button").filter({
+    has: page.getByText("deepseek-ai/DeepSeek-V4.1-Flash", { exact: true }),
+  }).click();
   await expect(page.locator(".detail-model-id")).toHaveText("deepseek-ai/DeepSeek-V4.1-Flash", { timeout: 30_000 });
   await expect(cost.getByLabel("TP", { exact: true })).toHaveValue("8");
   await expect(cost.locator(".cost-default-deployment")).toHaveAttribute("data-mode", "auto");
@@ -229,16 +238,17 @@ test("视觉模型融合搬运已建模，文本 Decode 不重复执行视觉路
   await cost.screenshot({ path: testInfo.outputPath("vision-text-decode-cost.png") });
 });
 
-// 每个用例处理 10 个模型，限制慢机器上的失败/重试范围；两个 Chrome 项目
-// 仍覆盖全部 60 个模型，不是抽样。
-for (let batchIndex = 0; batchIndex < 6; batchIndex += 1) {
-test(`Chrome 全量 60 模型成本与图扫描（桌面和移动） ${batchIndex * 10 + 1}-${batchIndex * 10 + 10}`, async ({ page }, testInfo) => {
+// 每个用例最多处理十个模板，限制慢机器上的失败和重试范围。
+for (let start = 0; start < templateIds.size; start += batchSize) {
+const end = Math.min(start + batchSize, templateIds.size);
+test(`Chrome 全量模板成本与图扫描（桌面和移动） ${start + 1}-${end}`, async ({ page }, testInfo) => {
   test.setTimeout(600_000);
-  await expect(page.locator("datalist#builtin-models option")).toHaveCount(60, { timeout: 60_000 });
+  await expect(page.locator("datalist#builtin-models option")).toHaveCount(catalog.length, { timeout: 60_000 });
   const models = await page.locator("datalist#builtin-models option").evaluateAll((els) => els.map((el) => el.value));
-  expect(models).toHaveLength(60);
+  const templates = models.filter(model => templateIds.has(model));
+  expect(new Set(templates)).toEqual(templateIds);
   const results = [];
-  for (const model of models.slice(batchIndex * 10, batchIndex * 10 + 10)) {
+  for (const model of templates.slice(start, end)) {
     await page.getByLabel("model id").fill(model);
     await page.getByRole("button", { name: "打开模型", exact: true }).click();
     // 冷启动 Vite lazy chunk + ELK layout 以真实可见性作为 readiness，不使用固定 sleep。
@@ -259,7 +269,8 @@ test(`Chrome 全量 60 模型成本与图扫描（桌面和移动） ${batchInde
     await page.getByRole("button", { name: /Model Structure Viewer v/ }).click();
   }
   const output = testInfo.outputPath("all-model-accounting.json");
-  await writeFile(output, JSON.stringify({ project: testInfo.project.name, catalogTotal: models.length, batchIndex, total: results.length, results }, null, 2));
+  await writeFile(output, JSON.stringify({ project: testInfo.project.name, catalogTotal: models.length,
+    templateTotal: templates.length, batchIndex: start / batchSize, total: results.length, results }, null, 2));
   await testInfo.attach("all-model-accounting", { path: output, contentType: "application/json" });
 });
 }

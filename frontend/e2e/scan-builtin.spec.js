@@ -2,12 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "./fixtures.js";
+import { t } from "../src/i18n/format.js";
 
 // 全量内置模型端到端展示层巡检（人工验收辅助）：逐个打开内置模型，读取结论条
 // （Fit / 总显存 / 瓶颈 / GPU）与 Cost 面板（VRAM / MACs / FLOPs / Roofline
 // bound），并在中/英两态各采一次，落一份 JSON 报告供归档与异常分析。
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPORT = path.join(__dirname, "..", "..", "docs", "details", "evidence", "frontend", "builtin-scan-report.json");
+const catalog = JSON.parse(fs.readFileSync(new URL("../../models/catalog.json", import.meta.url), "utf8")).models;
 
 test.beforeEach(async ({ page }) => {
   await page.route(/https:\/\/(?:www\.)?(?:huggingface\.co|modelscope\.cn)\//, (route) => route.abort());
@@ -23,9 +25,12 @@ test("全量内置模型展示层巡检：结论条与成本数据可正确展�
   // complete built-in list instead of racing the first React commit (a cold
   // Vite/browser start can otherwise observe an empty datalist and produce a
   // false failure before the actual scan begins).
-  await expect(page.locator("datalist#builtin-models option")).toHaveCount(60, { timeout: 60_000 });
-  const modelIds = await page.locator("datalist#builtin-models option").evaluateAll((options) => options.map((o) => o.value));
-  expect(modelIds).toHaveLength(60);
+  await expect(page.locator("datalist#builtin-models option")).toHaveCount(catalog.length, { timeout: 60_000 });
+
+  const returnToCatalog = async () => {
+    await page.getByRole("button", { name: /Model Structure Viewer v/ }).click();
+    await expect(page.getByLabel("model id")).toBeVisible();
+  };
 
   const readAnswerBar = async () => {
     const items = page.locator(".detail-answer-bar .ab-item");
@@ -53,11 +58,25 @@ test("全量内置模型展示层巡检：结论条与成本数据可正确展�
   };
 
   const report = [];
-  for (const modelId of modelIds) {
+  for (const { model_id: modelId, structure_mode: structureMode } of catalog) {
     await page.getByLabel("model id").fill(modelId);
     await page.getByRole("button", { name: "打开模型" }).click();
-    await expect(page.locator(".detail-page")).toBeVisible();
+    await expect(page.locator(".detail-model-id")).toHaveText(modelId);
     await expect(page.locator(".react-flow-diagram")).toHaveAttribute("data-graph-version", "2");
+    if (structureMode === "checkpoint-skeleton") {
+      const unavailable = page.locator(".detail-answer-bar, #detail-cost-panel");
+      await expect(page.getByText(t("zh", "cost.diag.skeletonBanner"), { exact: true })).toBeVisible();
+      await expect(unavailable).toHaveCount(0);
+      await page.getByRole("button", { name: "中 / EN" }).click();
+      await expect(page.getByText(t("en", "cost.diag.skeletonBanner"), { exact: true })).toBeVisible();
+      await expect(unavailable).toHaveCount(0);
+      await page.getByRole("button", { name: "EN / 中" }).click();
+      report.push({ modelId, structureMode, zhAnswer: null, enAnswer: null, zhCost: null, enCost: null,
+        expectedUnknown: "runtime cost unavailable", anomalies: [] });
+      await returnToCatalog();
+      continue;
+    }
+
     await expect(page.locator(".detail-answer-bar")).toBeVisible();
 
     const zhAnswer = await readAnswerBar();
@@ -85,8 +104,7 @@ test("全量内置模型展示层巡检：结论条与成本数据可正确展�
 
     report.push({ modelId, zhAnswer, enAnswer, zhCost: zhCost && { dataBound: zhCost.dataBound, rooflineLabel: zhCost.rooflineLabel }, enCost: enCost && { dataBound: enCost.dataBound, rooflineLabel: enCost.rooflineLabel }, expectedUnknown, anomalies });
 
-    await page.getByRole("button", { name: /Model Structure Viewer v/ }).click();
-    await expect(page.getByLabel("model id")).toBeVisible();
+    await returnToCatalog();
   }
 
   fs.mkdirSync(path.dirname(REPORT), { recursive: true });

@@ -12,6 +12,24 @@ Model Structure Viewer 的重要变更记录。
 
 ## [Unreleased]
 
+### 新增
+
+- 内置目录新增 9 个固定版本。DeepSeek V4.1 Flash 更新版、Qwen4 及 MiniMax M3.1 Flash 使用结构模板，GLM 5.4 与 Kimi K3.1 Pro 提供检查点结构视图。
+
+- 设计文档 [`docs/design.md`](docs/design.md)：补 `architecture.md` 不覆盖的"机制"视角——核心模块职责清单、四条数据流管线（组网 / 成本 / 可视化 / 后端验证）、Graph IR v2 数据模型、关键设计决策与反例、已知边界与风险。
+- 交互版系统架构图 [`docs/diagrams/system-architecture.html`](docs/diagrams/system-architecture.html)：自包含单文件，含系统总览、组网管线、成本管线、后端与验证、Graph 协议五个视图，节点可点击查看职责与源码位置。无构建依赖，浏览器直接打开。
+
+### 修复
+
+- 配置与 checkpoint 分别记录来源和版本，跨镜像回退使用锁定 commit。无法核对时保留配置推导和诊断。
+- Python 压缩按子树参数形状识别重复层。发布 wheel 携带对账规则，并从安装后的包运行 CLI 冒烟检查。
+
+### 变更
+
+- Graph 查询复用节点索引，展开路径按父节点一次收集。成本面板、节点和对比视图共享当前负载计算。
+- 切换模型时取消旧请求，checkpoint header 逐分片归并，布局队列仅保留最新的待处理请求。
+- 按算子机制拆分组网工厂，保留现有导出与 Graph v2。
+
 ## [0.3.0] - 2026-09-23
 
 ### 新增

@@ -173,3 +173,20 @@ test("浏览器本地目录：按 safetensors index 读取分片 header", async 
   assert.equal(result.parameterCount.F32, 16);
   assert.equal(result.parameterTotal, 48);
 });
+
+
+test("range reader discards any payload beyond the requested header bytes", async () => {
+  const file = fakeSafetensorsBytes({ weight: { dtype: "BF16", shape: [2, 4] } });
+  let cancelled = 0;
+  const fetchImpl = async (_url, options) => {
+    if (!options.headers?.Range) return new Response(null, { status: 404 });
+    const start = Number(options.headers.Range.match(/bytes=(\d+)/)[1]);
+    return new Response(new ReadableStream({
+      start(controller) { controller.enqueue(file.slice(start)); },
+      cancel() { cancelled += 1; },
+    }), { status: 206 });
+  };
+  const result = await readSafetensorsHeaders({ modelId: "org/model", fetchImpl });
+  assert.equal(result.parameterTotal, 8);
+  assert.equal(cancelled, 2);
+});

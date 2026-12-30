@@ -245,13 +245,14 @@
     "checkpoint": {
       "fallback": "Checkpoint truth came from {truthEndpoint}; the requested {configEndpoint} failed and the switch was silent.",
       "empty": "Checkpoint truth is empty (no tensors found).",
+      "unverified": "Checkpoint snapshot could not be matched across sources. Estimates use the configuration.",
       "unavailable": "Checkpoint truth unavailable; weights shown are config-derived estimates.",
       "meta": "config: {configEndpoint} · truth: {truthEndpoint}",
       "configUnknown": "unknown",
       "truthMissing": "not fetched"
     },
     "diag": {
-      "skeletonBanner": "Structure not adapted: diagram comes from the checkpoint skeleton and carries no semantic binding.",
+      "skeletonBanner": "Checkpoint structure view. The diagram shows weight tensors and module hierarchy. Forward compute and deployment estimates are unavailable.",
       "noTruthBanner": "No checkpoint truth loaded; weights shown are config-derived estimates."
     }
   },
@@ -279,6 +280,7 @@
     "invalidSource": "Unsupported model source: {source}. Choose a built-in model, a remote model, or a local folder.",
     "remoteConfigFailed": "Unable to read config for {modelId} from the model sources: {detail}",
     "searchFailed": "Hugging Face search failed: {detail}",
+    "missingLocalConfig": "No config.json found in the selected model directory.",
     "localReadFailed": "Unable to read config.json from the selected folder: {detail}"
   }
 }

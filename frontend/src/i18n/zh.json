@@ -245,13 +245,14 @@
     "checkpoint": {
       "fallback": "checkpoint 真值来自 {truthEndpoint}；请求的 {configEndpoint} 失败后被静默切换。",
       "empty": "checkpoint 真值为空（未找到张量）。",
+      "unverified": "无法核对不同来源的 checkpoint 快照，估算使用配置推导。",
       "unavailable": "checkpoint 真值不可用；权重为 config 推导估算。",
       "meta": "config：{configEndpoint} · 真值：{truthEndpoint}",
       "configUnknown": "未知",
       "truthMissing": "未获取"
     },
     "diag": {
-      "skeletonBanner": "未适配结构：图来自 checkpoint 骨架，无语义绑定。",
+      "skeletonBanner": "检查点结构视图。图展示权重张量和模块层级，暂无前向计算或部署成本估算。",
       "noTruthBanner": "未加载 checkpoint 真值；权重为 config 推导估算。"
     }
   },
@@ -279,6 +280,7 @@
     "invalidSource": "不支持的模型来源：{source}。请选择内置模型、远程模型或本地文件夹。",
     "remoteConfigFailed": "无法从模型源读取 {modelId} 的配置：{detail}",
     "searchFailed": "Hugging Face 搜索失败：{detail}",
+    "missingLocalConfig": "所选模型目录中没有找到 config.json。",
     "localReadFailed": "无法读取所选文件夹中的 config.json：{detail}"
   }
 }

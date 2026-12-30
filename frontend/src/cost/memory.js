@@ -3,6 +3,7 @@
 
 import { paramBytes } from "../structure/operators/formulas/paramDtypes.js";
 import { walkStructure } from "./traverse.js";
+import { graphNodeAt } from "../structure/graph/selectors.js";
 import { getFrameworkRuntimeProfile } from "../frameworkProfiles.js";
 
 const BYTES_PER_DTYPE = {
@@ -85,12 +86,16 @@ function isMtpPath(node) {
   return node?.type === "mtp" || node?.type === "dspark" || /(^|\.)mtp(\.|$)/.test(id);
 }
 
+const draftPathsByNodes = new WeakMap();
+
 function cachePathSets(graph) {
-  const rawById = new Map((graph?.nodes || []).map((node) => [node.id, node]));
+  const nodes = graph?.nodes;
+  const cached = nodes && draftPathsByNodes.get(nodes);
+  if (cached) return cached;
   const canonOf = (node) => node?.canonical_id || node?.module_id || node?.id;
   const draft = new Set();
   const dspark = new Set();
-  for (const node of graph?.nodes || []) {
+  for (const node of nodes || []) {
     let current = node;
     let draftPath = false;
     let dsparkPath = false;
@@ -103,12 +108,14 @@ function cachePathSets(graph) {
       if (current.type === "mtp" || /(^|\.)mtp(\.|$)/.test(String(current.id || ""))) {
         draftPath = true;
       }
-      current = current.parent_id != null ? rawById.get(current.parent_id) : null;
+      current = current.parent_id != null ? graphNodeAt(graph, current.parent_id) : null;
     }
     if (draftPath) draft.add(canonOf(node));
     if (dsparkPath) dspark.add(canonOf(node));
   }
-  return { draft, dspark };
+  const paths = { draft, dspark };
+  if (nodes) draftPathsByNodes.set(nodes, paths);
+  return paths;
 }
 
 function cacheBytesForNode(a = {}, fallback = 2, {
@@ -166,10 +173,9 @@ export function cacheAccountingFromGraph(graph, {
   const buffers = [];
   const rules = new Set();
   const unknownFields = new Set(["runtimeWorkspace", "allocatorPadding", "backendCacheLayout"]);
-  const rawById = new Map((graph?.nodes || []).map((node) => [node.id, node]));
   function layerScope(path, draft) {
     if (draft) return { placement: "last" };
-    let cur = rawById.get(path);
+    let cur = graphNodeAt(graph, path);
     let scope = { placement: "first" };
     while (cur) {
       const id = cur.canonical_id || cur.module_id || cur.id;
@@ -180,7 +186,7 @@ export function cacheAccountingFromGraph(graph, {
         const start = Number(match[1]);
         scope = { start, end: start + Math.max(1, cur.repeat || 1) - 1 };
       }
-      cur = rawById.get(cur.parent_id);
+      cur = graphNodeAt(graph, cur.parent_id);
     }
     return scope;
   }
@@ -193,8 +199,6 @@ export function cacheAccountingFromGraph(graph, {
       const isDraft = draftPaths.has(id);
       const isDspark = dsparkPaths.has(id);
       const descriptor = profile.resolveCacheAllocation(node, { draft: isDraft, dspark: isDspark, config });
-      const scope = layerScope(path, isDraft);
-      if (attrs.buffer_elements) buffers.push({ bytes: attrs.buffer_elements * 4 * resident, scope, owner: descriptor.owner });
       const growth = descriptor.boundedDraft ? 0
         : cacheBytesForNode(attrs, kvBytes, {
           fallbackToCapacity: isDraft,
@@ -220,7 +224,11 @@ export function cacheAccountingFromGraph(graph, {
       if (descriptor.indexGrowthDivisor > 1) {
         rules.add(`vllm-dsa-kpool-index-growth=base/${descriptor.indexKpool}`);
       }
-      if (!growth && !state && !window && attrs.cache_pool_id == null) return;
+      const hasPool = growth || state || window || attrs.cache_pool_id != null;
+      if (!hasPool && !attrs.buffer_elements) return;
+      const scope = layerScope(path, isDraft);
+      if (attrs.buffer_elements) buffers.push({ bytes: attrs.buffer_elements * 4 * resident, scope, owner: descriptor.owner });
+      if (!hasPool) return;
       rules.add(descriptor.rule);
       const pool = { ...descriptor, kvBytesPerToken: growth, stateBytesPerSequence: state,
         speculativeStateBytes,
@@ -287,33 +295,67 @@ export function cacheAccountingFromGraph(graph, {
   };
 }
 
-/**
- * 权重驻留容量：Σ weightMatrices × residentRepeat（MTP repeat=0 仍计入）。
- * 有 weight_shapes（checkpoint 绑定）的叶优先用形状字节，避免与声明双计。
- * includeMtp=false 只用于身份对账：config 声明的投机头不是 checkpoint 实际。
- * ref: vLLM named_parameters；原则 §3.8。
- */
-export function graphWeightCapacity(graph, { fallbackBytes = 2, includeMtp = true } = {}) {
-  let elements = 0;
-  let bytes = 0;
-  if (!graph?.nodes?.length) return { elements: 0, bytes: 0 };
-  walkStructure(graph, ({ node, resident }) => {
-    if (!includeMtp && isMtpPath(node)) return;
+const weightLedgers = new WeakMap();
+
+function buildWeightLedger(graph, fallbackBytes = 2) {
+  const withMtp = { elements: 0, bytes: 0 };
+  const withoutMtp = { elements: 0, bytes: 0 };
+  const byPath = new Map();
+  const { draft } = cachePathSets(graph);
+  let shapedBytes = 0;
+  let bufferElements = 0;
+  let draftBytes = 0;
+  let graphBytes = 0;
+  walkStructure(graph, ({ node, path, resident }) => {
+    bufferElements += (node.attributes.buffer_elements || 0) * resident;
+    const includeInBackbone = !isMtpPath(node);
     const shaped = nodeWeightBytes(node);
+    let ownBytes = shaped;
     if (shaped > 0) {
-      bytes += shaped * resident;
-      return;
+      const bytes = shaped * resident;
+      shapedBytes += bytes;
+      withMtp.bytes += bytes;
+      if (includeInBackbone) withoutMtp.bytes += bytes;
+    } else {
+      ownBytes = 0;
+      const declaration = node.attributes.weightMatrices;
+      for (const group of Array.isArray(declaration) ? declaration : []) {
+        if (group.shared) continue;
+        const elements = groupElements(group) * resident;
+        const bytes = groupBytes(group, fallbackBytes);
+        ownBytes += bytes;
+        withMtp.elements += elements;
+        withMtp.bytes += bytes * resident;
+        if (includeInBackbone) {
+          withoutMtp.elements += elements;
+          withoutMtp.bytes += bytes * resident;
+        }
+      }
     }
-    const declaration = node?.attributes?.weightMatrices;
-    if (!Array.isArray(declaration) || declaration.length === 0) return;
-    for (const group of declaration) {
-      if (group.shared) continue;
-      const n = groupElements(group);
-      elements += n * resident;
-      bytes += groupBytes(group, fallbackBytes) * resident;
-    }
+    if (ownBytes !== 0) byPath.set(path, ownBytes);
+    const residentBytes = ownBytes * resident;
+    graphBytes += residentBytes;
+    if (draft.has(node.id)) draftBytes += residentBytes;
   });
-  return { elements, bytes };
+  return { withMtp, withoutMtp, byPath, shapedBytes, bufferElements, draftBytes, graphBytes };
+}
+
+const EMPTY_WEIGHT_LEDGER = buildWeightLedger();
+
+/** Static Graph IR facts shared by workload accounting, Fit and node costs. */
+export function graphWeightLedger(graph) {
+  if (!graph?.nodes?.length) return EMPTY_WEIGHT_LEDGER;
+  const cached = weightLedgers.get(graph);
+  if (cached?.nodes === graph.nodes && cached.rootId === graph.root_id) return cached.ledger;
+  const ledger = buildWeightLedger(graph);
+  weightLedgers.set(graph, { nodes: graph.nodes, rootId: graph.root_id, ledger });
+  return ledger;
+}
+
+/** Preserve checkpoint-shape precedence and the config-only parameter tally. */
+export function graphWeightCapacity(graph, { fallbackBytes = 2, includeMtp = true } = {}) {
+  const ledger = fallbackBytes === 2 ? graphWeightLedger(graph) : buildWeightLedger(graph, fallbackBytes);
+  return { ...(includeMtp ? ledger.withMtp : ledger.withoutMtp) };
 }
 
 /**
@@ -347,23 +389,12 @@ export function declaredElementsForHeader(graph, header) {
 }
 
 export function graphShapedWeightBytes(graph) {
-  let total = 0;
-  if (!graph?.nodes?.length) return 0;
-  walkStructure(graph, ({ node, resident }) => {
-    total += nodeWeightBytes(node) * resident;
-  });
-  return total;
+  return graphWeightLedger(graph).shapedBytes;
 }
 
 /** tid2eid 等 buffer：叶 `buffer_elements` × 4B int32。ref: Megatron-Bridge。 */
 export function bufferBytesFromGraph(graph, bytesPerElement = 4) {
-  let elements = 0;
-  if (graph?.nodes?.length) {
-    walkStructure(graph, ({ node, resident }) => {
-      elements += (node?.attributes?.buffer_elements || 0) * resident;
-    });
-  }
-  return elements * bytesPerElement;
+  return graphWeightLedger(graph).bufferElements * bytesPerElement;
 }
 
 /**
@@ -415,20 +446,12 @@ export function draftKvBytesPerToken(graph, config = {}, kvBytes = 2, { draftTok
  * 无 mtp/dspark 子树时返回 0（主干模型逐字节不变）。
  */
 export function draftWeightBytes(graph, weightBytesTotal = null) {
-  if (!graph?.nodes?.length) return 0;
-  const { draft: draftCanon } = cachePathSets(graph);
-  if (draftCanon.size === 0) return 0;
-  let draftGraphBytes = 0; let totalGraphBytes = 0;
-  walkStructure(graph, ({ node, resident }) => {
-    const b = nodeWeightCapacityBytes(node) * resident;
-    totalGraphBytes += b;
-    if (draftCanon.has(node?.id)) draftGraphBytes += b;
-  });
-  if (!(totalGraphBytes > 0)) return 0;
+  const { draftBytes, graphBytes } = graphWeightLedger(graph);
+  if (!(graphBytes > 0)) return 0;
   if (typeof weightBytesTotal === "number" && weightBytesTotal > 0) {
-    return weightBytesTotal * (draftGraphBytes / totalGraphBytes);
+    return weightBytesTotal * (draftBytes / graphBytes);
   }
-  return draftGraphBytes;
+  return draftBytes;
 }
 
 /** Single resident-memory ledger; measurements never enter this function. */

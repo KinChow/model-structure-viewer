@@ -250,10 +250,11 @@ test("scratch is fixed per worker, sharded by TP/PP, drives Max Context and sepa
   assert.equal(pd.decode.fit, false);
 });
 
-test("all catalog models x profiles reconcile resident roll-up and single-card projection", () => {
+test("all catalog templates x profiles reconcile resident roll-up and single-card projection", () => {
   const modelsRoot = new URL("../../../../models/", import.meta.url);
   const catalog = JSON.parse(fs.readFileSync(new URL("catalog.json", modelsRoot)));
   for (const entry of catalog.models) {
+    if (entry.structure_mode === "checkpoint-skeleton") continue;
     const raw = JSON.parse(fs.readFileSync(new URL(entry.config_path, modelsRoot)));
     const config = normalizeConfig(raw);
     for (const frameworkProfile of ["neutral", "vllm", "sglang"]) {

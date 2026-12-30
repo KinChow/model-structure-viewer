@@ -100,8 +100,12 @@ flowchart TB
 
 `models`、`layers` 和 `operators` 是组网期间的协作模块，不是三个严格串行的运行
 时刻：builder 调用 layer，layer 调用 operator factory，operator factory 读取共享
-的 shape、schedule 和 recipe 信息。`operators/ops/index.js` 当前仍是较大的组合工厂；
-拆分它属于后续低风险重构，不改变 Graph 协议。
+的 shape、schedule 和 recipe 信息。`operators/ops/index.js` 统一导出算子工厂，
+定义按 attention 机制、FFN/MoE、通用算子与驻留声明组织。Graph 协议保持 v2。
+
+模型加载为每个会话传递取消信号。远程配置与 checkpoint 分别记录来源和版本；
+跨端点使用已锁定的 commit 读取 checkpoint。无法锁定时，页面保留由配置生成的图并
+展示证据状态。图查询按节点数组复用索引，成本摘要和节点 Lens 共享当前负载的算子行。
 
 前端是产品唯一运行路径。`ModelStructure.graph` 是产品结构载荷；builder network、
 transient model tree 和 Builder IR 只存在于构建过程，不被 UI 直接消费。
@@ -262,6 +266,8 @@ classDiagram
 
 ## 相关文档
 
+- 机制与数据流明细：[`design.md`](design.md)（模块职责、四条数据流管线、Graph IR v2 字段、设计决策）
+- 交互版架构图：[`diagrams/system-architecture.html`](diagrams/system-architecture.html)
 - 模块、公式和 IR：[`details/modules.md`](details/modules.md)
 - 模型来源、catalog 和发布时间：[`details/models.md`](details/models.md)
 - UI 行为：[`ui_interaction.md`](ui_interaction.md)

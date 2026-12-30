@@ -26,6 +26,16 @@ const sources = [
   },
 ];
 
+function sourcesFor(entry) {
+  if (!entry.revision) return sources;
+  const revision = encodeURIComponent(entry.revision);
+  return [{
+    name: "huggingface",
+    list: (modelId) => `https://huggingface.co/api/models/${modelId}/revision/${revision}`,
+    file: (modelId, filename) => `https://huggingface.co/${modelId}/resolve/${revision}/${filename}`,
+  }];
+}
+
 async function readCatalog() {
   return JSON.parse(await fs.readFile(path.join(modelsRoot, "catalog.json"), "utf8"));
 }
@@ -55,14 +65,16 @@ async function download(source, modelId, filename) {
 async function main() {
   const catalog = await readCatalog();
   const entries = new Map((catalog.models || []).map((entry) => [entry.model_id, entry]));
-  for (const modelId of requestedModelIds) entries.set(modelId, { model_id: modelId });
+  for (const modelId of requestedModelIds) {
+    if (!entries.has(modelId)) entries.set(modelId, { model_id: modelId });
+  }
   const report = { downloaded: [], skipped: [], unavailable: [], sourceErrors: [] };
 
   for (const entry of entries.values()) {
     const modelId = entry.model_id;
     const modelDir = path.join(modelsRoot, ...modelId.split("/"));
     const sourceFiles = [];
-    for (const source of sources) {
+    for (const source of sourcesFor(entry)) {
       try {
         sourceFiles.push({ source, files: await listFiles(source, modelId) });
       } catch (error) {

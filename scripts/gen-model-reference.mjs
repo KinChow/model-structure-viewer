@@ -11,8 +11,8 @@
 //
 // 事实源（本脚本不复制任何清单，只读取并渲染）：
 //   - models/catalog.json（catalog 全量模型：model_id / model_type / architectures / release_time）
-//   - frontend/src/structure/config/normalize.js + registry/resolveArchitecture.js
-//     （与 frontend/src/structure/builtinModels.test.js 同一条运行时链路）
+//   - frontend/src/structure/buildStructure.js（复用前端结构构建入口）
+//   - models/<org>/<id>/skeleton-truth.json（checkpoint-only 条目的逻辑参数）
 //   - frontend/src/cost/memory.js 的 graphWeightCapacity（walk 图声明，与 UI 同口径）
 //   - frontend/src/structure/models/index.js（MODELS，key=architectures[0]）
 //   - frontend/src/structure/archs/index.js（ARCH_RECIPES）
@@ -23,12 +23,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { normalizeConfig } from "../frontend/src/structure/config/normalize.js";
-import { resolveArchitecture } from "../frontend/src/structure/registry/resolveArchitecture.js";
-import { MODELS, buildNetwork } from "../frontend/src/structure/models/index.js";
+import { buildStructureFromConfig } from "../frontend/src/structure/buildStructure.js";
+import { MODELS } from "../frontend/src/structure/models/index.js";
 import { ARCH_RECIPES } from "../frontend/src/structure/archs/index.js";
-import { createStructureIr } from "../frontend/src/structure/ir/createStructureIr.js";
-import { materializeModelStructure } from "../frontend/src/structure/materializers/modelStructure.js";
 import { graphWeightCapacity } from "../frontend/src/cost/memory.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -63,33 +60,33 @@ function paramCell(n) {
 }
 
 /**
- * 全目录扫描：catalog 逐模型跑 normalizeConfig → resolveArchitecture →
- * buildNetwork → graphWeightCapacity。口径与 UI SummaryChips 同一函数。
+ * 全目录扫描。模板条目使用组网声明，检查点骨架使用固定版本的逻辑参数量。
  */
 function collectModels() {
   const catalog = JSON.parse(fs.readFileSync(path.join(repoRoot, "models", "catalog.json"), "utf8"));
   const rows = catalog.models.map((entry) => {
-    const raw = JSON.parse(fs.readFileSync(path.join(repoRoot, "models", entry.config_path), "utf8"));
-    const normalized = normalizeConfig(raw);
-    const resolved = resolveArchitecture(normalized, { modelId: entry.model_id });
-    const structure = materializeModelStructure(createStructureIr({
-      network: buildNetwork(resolved, normalized),
-      normalized,
-      resolved,
-    }));
-    const params = graphWeightCapacity(structure.graph).elements;
-    const dir = path.join(repoRoot, "models", entry.model_id);
-    const exists = fs.existsSync(dir);
-    const manifest = exists && fs.existsSync(path.join(dir, "evidence-manifest.json"));
+    const configPath = path.join(repoRoot, "models", entry.config_path);
+    const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    const dir = path.dirname(configPath);
+    const checkpointOnly = entry.structure_mode === "checkpoint-skeleton";
+    const truth = checkpointOnly
+      ? JSON.parse(fs.readFileSync(path.join(dir, "skeleton-truth.json"), "utf8"))
+      : null;
+    const structure = buildStructureFromConfig(config, { modelId: entry.model_id, truth });
+    const params = checkpointOnly
+      ? structure.summary.parameters_total
+      : graphWeightCapacity(structure.graph).elements;
+    if (checkpointOnly && (truth.revision !== entry.revision || structure.summary.strategy !== "skeleton-truth-file" || !Number.isFinite(params) || params <= 0)) {
+      throw new Error(`${entry.model_id}: catalog revision requires a checkpoint skeleton and logical parameter count`);
+    }
+    const manifest = fs.existsSync(path.join(dir, "evidence-manifest.json"));
     return {
       modelId: entry.model_id,
       modelType: dash(entry.model_type),
       arch0: dash(Array.isArray(entry.architectures) ? entry.architectures[0] : ""),
-      architecture: resolved.architecture || "unsupported",
-      hasVision: Boolean(normalized.hasVision),
-      mtpLayers: Number(normalized.mtpModules || 0) || 0,
       params,
-      evidence: exists ? (manifest ? "manifest" : "有") : "无",
+      checkpointOnly,
+      manifest,
       // release_time 只取日期段（catalog 里是 ISO 8601 UTC 串，完整时刻以 catalog 为准）。
       releaseDate: typeof entry.release_time === "string" ? entry.release_time.slice(0, 10) : "—",
     };
@@ -104,39 +101,36 @@ function collectModels() {
   return {
     rows,
     total: rows.length,
-    // architectures[0] 计数：别名表 / 配方表的「catalog 命中」列；canonical 计数：
-    // canonical 目录的「catalog 模型数」列。命中 0 的条目 = 死登记，台账上一眼可见。
+    // architectures[0] 计数供注册表和模型清单共用。
     arch0Counts: countBy("arch0"),
-    architectureCounts: countBy("architecture"),
-    manifestCount: rows.filter((row) => row.evidence === "manifest").length,
+    manifestCount: rows.filter((row) => row.manifest).length,
   };
 }
 
 /** docs/models_reference.md 的机器段（catalog 全量模型台账 + 按 architectures[0] 汇总）。 */
-function renderModels({ rows, total, architectureCounts, manifestCount }) {
+function renderModels({ rows, total, arch0Counts, manifestCount }) {
   const out = [];
   out.push(MODELS_BEGIN);
   out.push("");
   out.push("> **本节由 `node scripts/gen-model-reference.mjs` 生成，请勿手改。**");
-  out.push("> 数据源 = `models/catalog.json` + 前端运行时链路（`normalizeConfig` → `resolveArchitecture`，");
-  out.push("> 与 `frontend/src/structure/builtinModels.test.js` 同口径）；`参数量级` =");
-  out.push("> `graphWeightCapacity(graph).elements`（walk 图声明，与 UI SummaryChips 同一函数；");
-  out.push("> 无 checkpoint 时不编造闭式。取整到参数个位，缩写沿用 formatters.js 的 B/M 档位并补 T 档）；");
-  out.push("> `证据库` = `models/<org>/<id>/` 目录存在性，");
-  out.push("> `manifest` = 目录内另有 `evidence-manifest.json`（见 details/models.md「模型目录内的证据文件」）；");
-  out.push("> `release_time` 取 catalog ISO 串的日期段，完整时刻以 `models/catalog.json` 为准。");
+  out.push("> 数据来自 `models/catalog.json` 和前端结构构建入口。组网模板的参数量来自图声明，");
+  out.push("> 检查点骨架的参数量来自固定版本的 safetensors header 逻辑参数账本。该模式提供");
+  out.push("> 模块路径、权重形状和 dtype，前向图和运行时成本分析需要独立的组网模板。");
+  out.push("> `manifest` 表示模型目录含有 `evidence-manifest.json`。");
+  out.push("> `release_time` 取 catalog ISO 串的日期段，完整时刻见 `models/catalog.json`。");
   out.push("");
   out.push(`## 模型台账（${total} 个内置模型，按 model_id 码元序）`);
   out.push("");
-  out.push("| 模型 ID | family（model_type） | architectures[0] | 参数量级（图声明） | 证据库 | release_time |");
+  out.push("| 模型 ID | family（model_type） | architectures[0] | 参数量级 | 证据库 | release_time |");
   out.push("|---|---|---|---|---|---|");
   for (const row of rows) {
-    out.push(`| \`${row.modelId}\` | \`${row.modelType}\` | \`${row.arch0}\` | ${paramCell(row.params)} | ${row.evidence} | ${row.releaseDate} |`);
+    const evidence = row.checkpointOnly ? "检查点骨架" : row.manifest ? "manifest" : "有";
+    out.push(`| \`${row.modelId}\` | \`${row.modelType}\` | \`${row.arch0}\` | ${paramCell(row.params)} | ${evidence} | ${row.releaseDate} |`);
   }
   out.push("");
   out.push("## 按 architectures[0] 汇总（生成物）");
   out.push("");
-  for (const [arch, count] of [...architectureCounts.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))) {
+  for (const [arch, count] of [...arch0Counts.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))) {
     out.push(`- \`${arch}\`：${count} 个`);
   }
   out.push("");
@@ -212,12 +206,14 @@ function renderDetailsModels({ rows, total }) {
   const byArch = new Map();
   for (const row of rows) {
     if (!byArch.has(row.arch0)) byArch.set(row.arch0, []);
-    byArch.get(row.arch0).push(row.modelId);
+    byArch.get(row.arch0).push(row);
   }
   for (const [arch, models] of [...byArch.entries()].sort((a, b) => b[1].length - a[1].length || (a[0] < b[0] ? -1 : 1))) {
     out.push(`### \`${arch}\`：${models.length} 个`);
     out.push("");
-    for (const id of models) out.push(`- \`${id}\``);
+    for (const row of models) {
+      out.push(`- \`${row.modelId}\`${row.checkpointOnly ? "（检查点骨架）" : ""}`);
+    }
     out.push("");
   }
   out.push(DETAILS_END);

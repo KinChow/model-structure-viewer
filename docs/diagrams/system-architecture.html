@@ -1,0 +1,786 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>MSV 系统架构图</title>
+<style>
+  :root{
+    --bg:#f6f7f9;
+    --surface:#ffffff;
+    --border:#e2e6ec;
+    --border-strong:#cbd2dc;
+    --ink:#141b24;
+    --ink-2:#57626f;
+    --ink-3:#8b95a1;
+    --mono:"SF Mono",ui-monospace,"JetBrains Mono",Menlo,Consolas,monospace;
+
+    --c-src:#2563eb;      --c-src-bg:#eff4ff;
+    --c-pipe:#7c3aed;     --c-pipe-bg:#f5f1ff;
+    --c-graph:#0f766e;    --c-graph-bg:#eaf7f5;
+    --c-use:#b45309;      --c-use-bg:#fdf5e8;
+    --c-be:#475569;       --c-be-bg:#f1f4f8;
+    --c-verify:#be123c;   --c-verify-bg:#fdeef1;
+    --c-warn:#a16207;     --c-warn-bg:#fdf8ec;
+  }
+  *{box-sizing:border-box;}
+  html,body{margin:0;padding:0;}
+  body{
+    background:var(--bg);
+    color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1420px;margin:0 auto;padding:32px 24px 72px;}
+
+  header.top{margin-bottom:22px;}
+  .eyebrow{
+    font-size:11.5px;letter-spacing:.14em;text-transform:uppercase;
+    color:var(--ink-3);font-weight:600;
+  }
+  h1{font-size:27px;line-height:1.25;margin:8px 0 6px;font-weight:680;letter-spacing:-.01em;}
+  .sub{color:var(--ink-2);font-size:14px;line-height:1.65;max-width:880px;}
+  .sub code{font-family:var(--mono);font-size:12.5px;background:#eceff3;padding:1px 5px;border-radius:4px;}
+
+  .tabs{display:flex;flex-wrap:wrap;gap:8px;margin:22px 0 18px;}
+  .tab{
+    appearance:none;border:1px solid var(--border-strong);background:var(--surface);
+    color:var(--ink-2);font-size:13px;font-weight:560;padding:8px 15px;border-radius:999px;
+    cursor:pointer;transition:.16s;font-family:inherit;
+  }
+  .tab:hover{border-color:var(--ink-3);color:var(--ink);}
+  .tab.active{background:var(--ink);border-color:var(--ink);color:#fff;}
+
+  .stage{
+    background:var(--surface);border:1px solid var(--border);border-radius:14px;
+    padding:8px;box-shadow:0 1px 2px rgba(20,27,36,.04);
+  }
+  .stage svg{display:block;width:100%;height:auto;}
+
+  .legend{display:flex;flex-wrap:wrap;gap:6px 20px;padding:12px 14px 4px;}
+  .lg{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--ink-2);}
+  .dot{width:10px;height:10px;border-radius:3px;flex:none;}
+
+  #detail{
+    margin-top:16px;background:var(--surface);border:1px solid var(--border);
+    border-left:3px solid var(--ink);border-radius:12px;padding:16px 20px;min-height:96px;
+  }
+  #detail.empty{border-left-color:var(--border-strong);}
+  .d-kind{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3);font-weight:650;}
+  .d-title{font-size:16.5px;font-weight:660;margin:5px 0 8px;}
+  .d-body{font-size:13.5px;line-height:1.72;color:var(--ink-2);margin:0;}
+  .d-path{
+    margin-top:10px;font-family:var(--mono);font-size:11.5px;color:var(--ink-3);
+    word-break:break-all;
+  }
+  .d-path b{color:var(--ink-2);font-weight:600;}
+
+  .hint{margin-top:10px;font-size:12px;color:var(--ink-3);}
+  .note{
+    margin-top:18px;background:#fff;border:1px dashed var(--border-strong);
+    border-radius:12px;padding:14px 18px;font-size:13px;line-height:1.75;color:var(--ink-2);
+  }
+  .note b{color:var(--ink);font-weight:640;}
+  .note code{font-family:var(--mono);font-size:12px;background:#eceff3;padding:1px 5px;border-radius:4px;}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="top">
+    <div class="eyebrow">Model Structure Viewer · v0.3.0</div>
+    <h1>系统架构图：核心模块与数据流</h1>
+    <p class="sub">
+      一个<b>产品运行时</b>（纯静态浏览器应用）和一条<b>旁路工具链</b>（Python CLI / API）各自产出同一份
+      <code>Graph Protocol v2</code>，但互不依赖、不共享运行时对象。网页从不请求 <code>/api/*</code>，
+      后端只用于开发、取证和 Transformers 验证。点击任意节点查看职责与源码位置。
+    </p>
+  </header>
+
+  <nav class="tabs" id="tabs"></nav>
+
+  <div class="stage">
+    <div class="legend" id="legend"></div>
+    <div id="canvas"></div>
+  </div>
+
+  <div id="detail" class="empty">
+    <div class="d-kind">提示</div>
+    <div class="d-title">选择图中任意节点</div>
+    <p class="d-body">点击后会在这里显示该模块的职责说明与源码路径。</p>
+  </div>
+
+  <div class="note" id="footnote"></div>
+</div>
+
+<script>
+const NS = "http://www.w3.org/2000/svg";
+
+const KIND = {
+  src:    { stroke:"#2563eb", fill:"#eff4ff", label:"模型来源" },
+  art:    { stroke:"#1d4ed8", fill:"#e3ecff", label:"制品" },
+  pipe:   { stroke:"#7c3aed", fill:"#f5f1ff", label:"组网管线" },
+  graph:  { stroke:"#0f766e", fill:"#e6f6f3", label:"事实载荷 Graph IR v2" },
+  use:    { stroke:"#b45309", fill:"#fdf5e8", label:"消费层" },
+  be:     { stroke:"#475569", fill:"#f1f4f8", label:"后端工具链" },
+  verify: { stroke:"#be123c", fill:"#fdeef1", label:"验证 / 对账" },
+  warn:   { stroke:"#a16207", fill:"#fdf8ec", label:"边界与约束" },
+  neutral:{ stroke:"#94a3b8", fill:"#f8fafc", label:"说明" }
+};
+
+/* ---------- text helpers ---------- */
+const CJK = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u3040-\u30ff]/;
+function units(s){ let u=0; for(const ch of s) u += CJK.test(ch) ? 1 : 0.55; return u; }
+function tokenize(s){
+  const out=[]; let buf="";
+  for(const ch of s){
+    if(CJK.test(ch) || "，。、（）「」：；".includes(ch)){ if(buf){out.push(buf);buf="";} out.push(ch); }
+    else if(ch===" "){ if(buf){out.push(buf);buf="";} }
+    else buf+=ch;
+  }
+  if(buf) out.push(buf);
+  return out;
+}
+function wrap(s, max){
+  const toks=tokenize(s), lines=[]; let line="";
+  for(let t of toks){
+    while(units(t) > max){ // hard-split overlong token
+      let piece=""; let acc=0;
+      for(const ch of t){
+        const w = CJK.test(ch)?1:0.55;
+        if(acc + w > max - 0.5) break;
+        piece += ch; acc += w;
+      }
+      if(line){ lines.push(line); line=""; }
+      lines.push(piece);
+      t = t.slice(piece.length);
+    }
+    const cand = line ? line + " " + t : t;
+    if(line && units(cand) > max){ lines.push(line); line = t; }
+    else line = cand;
+  }
+  if(line) lines.push(line);
+  return lines;
+}
+
+/* ---------- svg helpers ---------- */
+function mk(tag, attrs={}, parent){
+  const n = document.createElementNS(NS, tag);
+  for(const k in attrs) n.setAttribute(k, attrs[k]);
+  if(parent) parent.appendChild(n);
+  return n;
+}
+function label(x, y, str, o={}, parent){
+  const t = mk("text", {
+    x, y,
+    "font-size": o.size || 13,
+    "font-weight": o.weight || 400,
+    fill: o.fill || "#141b24",
+    "font-family": o.mono ? "SF Mono,ui-monospace,Menlo,Consolas,monospace" : "inherit",
+    "letter-spacing": o.ls || 0
+  }, parent);
+  t.textContent = str;
+  return t;
+}
+function anchor(box, side){
+  switch(side){
+    case "top":    return {x: box.x + box.w/2, y: box.y};
+    case "bottom": return {x: box.x + box.w/2, y: box.y + box.h};
+    case "left":   return {x: box.x,           y: box.y + box.h/2};
+    case "right":  return {x: box.x + box.w,   y: box.y + box.h/2};
+  }
+}
+function pathStr(a, b, fs, ts){
+  const P = 8;
+  if(fs === "bottom" && ts === "top"){
+    const my = (a.y + b.y) / 2;
+    if(Math.abs(a.x - b.x) < 2) return `M${a.x},${a.y} L${b.x},${b.y}`;
+    return `M${a.x},${a.y} L${a.x},${my-P} Q${a.x},${my} ${a.x + Math.sign(b.x-a.x)*P},${my} L${b.x-P*Math.sign(b.x-a.x)},${my} Q${b.x},${my} ${b.x},${my+P} L${b.x},${b.y}`;
+  }
+  if(fs === "right" && ts === "left"){
+    const mx = (a.x + b.x) / 2;
+    if(Math.abs(a.y - b.y) < 2) return `M${a.x},${a.y} L${b.x},${b.y}`;
+    return `M${a.x},${a.y} L${mx-P},${a.y} Q${mx},${a.y} ${mx},${a.y + Math.sign(b.y-a.y)*P} L${mx},${b.y-P*Math.sign(b.y-a.y)} Q${mx},${b.y} ${mx+P},${b.y} L${b.x},${b.y}`;
+  }
+  return `M${a.x},${a.y} L${b.x},${b.y}`;
+}
+
+const _markers = new Set();
+function ensureMarker(defs, color){
+  const id = "ar-" + color.replace(/[^a-z0-9]/gi,"");
+  if(!_markers.has(id)){
+    const m = mk("marker",{id, viewBox:"0 0 10 10", refX:"9", refY:"5",
+      markerWidth:"6", markerHeight:"6", orient:"auto-start-reverse"}, defs);
+    mk("path",{d:"M0,0 L10,5 L0,10 z", fill:color}, m);
+    _markers.add(id);
+  }
+  return id;
+}
+
+/* draw a box with title + wrapped subtitle lines + optional mono footer */
+function drawBox(svg, box){
+  const K = KIND[box.kind] || KIND.neutral;
+  const g = mk("g",{class:"node","data-id":box.id, style:"cursor:pointer"}, svg);
+  mk("rect",{x:box.x, y:box.y, width:box.w, height:box.h, rx:10,
+    fill:K.fill, stroke:K.stroke, "stroke-width": box.strong?2:1.2}, g);
+
+  const padX = 15, top = box.y + (box.h > 70 ? 24 : 22);
+  const charMax = (box.w - padX*2) / 12.2;
+
+  let y = top;
+  label(box.x+padX, y, box.title, {size: box.big?15.5:14, weight:660, fill:"#141b24"}, g);
+  y += 18;
+
+  const fs = box.big ? 12.5 : 11.8;
+  for(const raw of (box.lines||[])){
+    for(const ln of wrap(raw, charMax)){
+      label(box.x+padX, y, ln, {size:fs, fill:"#57626f"}, g);
+      y += fs + 3.4;
+    }
+  }
+  if(box.meta){
+    const mlines = wrap(box.meta, charMax / 0.55);
+    label(box.x+padX, box.y + box.h - 9, mlines[0] + (mlines.length>1 ? "…" : ""),
+      {size:10.4, fill:"#94a3b8", mono:true}, g);
+  }
+
+  // hover highlight
+  const active = mk("rect",{x:box.x, y:box.y, width:box.w, height:box.h, rx:10,
+    fill:"none", stroke:K.stroke, "stroke-width":2.6, opacity:0, "pointer-events":"none"}, g);
+  g.addEventListener("mouseenter", ()=> active.setAttribute("opacity",1));
+  g.addEventListener("mouseleave", ()=> active.setAttribute("opacity",0));
+  g.addEventListener("click", ()=> select(box));
+  return g;
+}
+
+function drawEdge(svg, defs, e){
+  const aSide = e.a.side || e.a.s, bSide = e.b.side || e.b.s;
+  const a = anchor(e.a.box, aSide), b = anchor(e.b.box, bSide);
+  const color = e.color || "#9aa4b0";
+  const d = pathStr(a, b, aSide, bSide);
+  const mid = {x:(a.x+b.x)/2 + 6, y:(a.y+b.y)/2 - 2};
+  if(e.dash) mk("path",{d, fill:"none", stroke:color, "stroke-width":1.4,
+    "stroke-dasharray":"5 4", "marker-end":"url(#" + ensureMarker(defs,color) + ")"}, svg);
+  else mk("path",{d, fill:"none", stroke:color, "stroke-width":1.5,
+    "marker-end":"url(#" + ensureMarker(defs,color) + ")"}, svg);
+  if(e.text) label(mid.x+6, mid.y-4, e.text, {size:10.8, fill:"#7b8695"}, svg);
+}
+function pointOnPath(a, b, e){
+  if(e.a.side==="right" && e.b.side==="left") return {x:(a.x+b.x)/2, y:(a.y+b.y)/2 - 2};
+  return {x:(a.x+b.x)/2, y:(a.y+b.y)/2 - 2};
+}
+
+function drawBlurb(svg, x, y, w, lines, opts={}){
+  const pad=14, size=opts.size||12;
+  const all=[]; for(const l of lines) for(const w2 of wrap(l, (w-pad*2)/(size*0.95))) all.push(w2);
+  const h = Math.max(opts.h || 0, all.length*(size+4.6) + pad*2);
+  const g = mk("g",{},svg);
+  mk("rect",{x,y,width:w,height:h,rx:10,
+    fill: opts.fill || "#ffffff",
+    stroke: opts.stroke || "#e2e6ec",
+    "stroke-width":1,
+    "stroke-dasharray": opts.dash ? "5 4" : "none"}, g);
+  if(opts.title){ label(x+pad, y+21, opts.title, {size:12.6, weight:660, fill: opts.titleFill||"#141b24"}, g); }
+  let ty = y + (opts.title? 40 : pad + size);
+  for(const ln of all){ label(x+pad, ty, ln, {size, fill:"#57626f"}, g); ty += size + 4.6; }
+  return {x,y,w,h};
+}
+
+/* ---------- detail panel ---------- */
+const DETAIL = {};
+let CURRENT_VIEW = "overview";
+function select(box){
+  const d = document.getElementById("detail");
+  const K = KIND[box.kind] || KIND.neutral;
+  d.className = "";
+  d.style.borderLeftColor = K.stroke;
+  const det = DETAIL[CURRENT_VIEW + "." + box.id] || DETAIL[box.id] || {};
+  let html = `<div class="d-kind" style="color:${K.stroke}">${K.label}</div>
+    <div class="d-title">${box.title}</div>
+    <p class="d-body">${det.body || (box.lines||[]).join("；") || "—"}</p>`;
+  if(det.detail){
+    html += `<p class="d-body" style="margin-top:8px">${det.detail}</p>`;
+  }
+  if(det.path) html += `<div class="d-path"><b>源码</b> ${det.path}</div>`;
+  d.innerHTML = html;
+}
+function reset(){
+  const d = document.getElementById("detail");
+  d.className = "empty";
+  d.innerHTML = `<div class="d-kind">提示</div>
+    <div class="d-title">选择图中任意节点</div>
+    <p class="d-body">点击后会在这里显示该模块的职责说明与源码路径。</p>`;
+}
+
+/* =========================================================
+   VIEW 1 — 总览
+   ========================================================= */
+function viewOverview(){
+  const W=1340, H=1010;
+  const boxes = [];
+  const add = (id,kind,x,y,w,h,title,lines,extra={})=>{
+    const b = Object.assign({id,kind,x,y,w,h,title,lines}, extra);
+    boxes.push(b); return b;
+  };
+
+  const sy=44, sh=70, sw=290, gap=33, sx=40;
+  const s1=add("s1","src",sx,sy,sw,sh,"内置模型 builtin",["静态 /models/<org>/<model>/config.json","sidecar truth / source-ref 优先"],{meta:"catalog/manifest.js"});
+  const s2=add("s2","src",sx+sw+gap,sy,sw,sh,"Hugging Face / ModelScope",["浏览器直连公开端点","逐个 endpoint 降级，10s 超时"],{meta:"api/hf.js"});
+  const s3=add("s3","src",sx+2*(sw+gap),sy,sw,sh,"浏览器本地目录",["File System Access API 选文件夹","只读 header，不上传文件"],{meta:"cost/safetensorsReader.js"});
+  const s4=add("s4","src",sx+3*(sw+gap),sy,sw,sh,"粘贴 / 上传 config",["source: config","可伴随 checkpoint truth"],{meta:"model/loadModelArtifacts.js:183"});
+
+  const CX = 450;
+  const a1=add("a1","art",CX-230,185,460,62,"ModelArtifacts",
+    ["统一封装：config · checkpointTruth · sourceRef · endpoints","checkpointTruthStatus 四态 + deferredTruth 延迟取真值"],
+    {meta:"loadModelArtifacts.js:47"});
+
+  const pw=520, ph=62, px=CX-pw/2, step=74;
+  const p1=add("p1","pipe",px,289,pw,ph,"① normalizeConfig",["异构 HF config → 约 130 字段扁平视图"],{meta:"config/normalize.js:117"});
+  const p2=add("p2","pipe",px,289+step,pw,ph,"② resolveArchitecture",["config.architectures[0] 原字符串查表，无子串匹配"],{meta:"registry/resolveArchitecture.js:11"});
+  const p3=add("p3","pipe",px,289+2*step,pw,ph,"③ buildNetwork",["models/ 装配器 → layers/ 模块块 → operators/ 算子叶"],{meta:"models/index.js:59"});
+  const p4=add("p4","pipe",px,289+3*step,pw,ph,"④ createStructureIr",["封成 Frontend Builder IR v3 + diagnostics"],{meta:"ir/createStructureIr.js:3"});
+  const p5=add("p5","pipe",px,289+4*step,pw,ph,"⑤ materializeModelStructure",["瞬态树 → Graph v2 → truth / source-ref 富化"],{meta:"materializers/modelStructure.js:69"});
+
+  const g1=add("g1","graph",CX-280,687,560,76,"Graph IR v2 ★ 唯一产品结构载荷",
+    ["version=2 · schema_version=2 · root_id · nodes[] / edges[]"],
+    {big:true, strong:true, meta:"graph/materializeStructureGraph.js:21"});
+
+  const cy=813, ch=76, cw=190, cgap=20;
+  const c1=add("c1","use",40,cy,cw,ch,"graph/selectors",["按 parent_id/order","重建树形 / 面包屑"]);
+  const c2=add("c2","use",40+cw+cgap,cy,cw,ch,"cost/**",["理论显存 / MACs","roofline 下界"]);
+  const c3=add("c3","use",40+2*(cw+cgap),cy,cw,ch,"diagram/**",["layoutProjection","ELK → ReactFlow"]);
+  const c4=add("c4","use",40+3*(cw+cgap),cy,cw,ch,"exporters",["json / mermaid","dot"]);
+
+  const bx=925, bw=350, bh=70, bst=84;
+  const b1=add("b1","be",bx,185,bw,bh,"msv CLI / FastAPI",["两个接入点，都下沉到 service"],{meta:"cli.py:16 / api.py"});
+  const b2=add("b2","be",bx,269,bw,bh,"service.py 编排",["进程内 LRU 缓存 + 子进程 spawn"],{meta:"service.py:311"});
+  const b3=add("b3","be",bx,353,bw,bh,"resolve/ 来源解析",["auto 三级瀑布 · prefer-local / refresh / offline"],{meta:"resolve/resolver.py:41"});
+  const b4=add("b4","be",bx,437,bw,bh,"structure/ introspection",["meta-device 构造 + repair 窄修复策略"],{meta:"structure/introspect.py:25"});
+  const b5=add("b5","be",bx,521,bw,bh,"后端 Graph v2",["同一份 Graph Protocol v2，不做第二事实源"],{meta:"schemas.py:55"});
+  const b6=add("b6","verify",bx,605,bw,bh,"verification/ 对账",["per-module evidence → 三分类 + triage"],{meta:"verification/compare_structure.py:68"});
+
+  const edges = [
+    {a:{box:s1,s:"bottom"}, b:{box:a1,s:"top"}},
+    {a:{box:s2,s:"bottom"}, b:{box:a1,s:"top"}},
+    {a:{box:s3,s:"bottom"}, b:{box:a1,s:"top"}},
+    {a:{box:s4,s:"bottom"}, b:{box:a1,s:"top"}},
+    {a:{box:a1,s:"bottom"}, b:{box:p1,s:"top"}},
+    {a:{box:p1,s:"bottom"}, b:{box:p2,s:"top"}},
+    {a:{box:p2,s:"bottom"}, b:{box:p3,s:"top"}},
+    {a:{box:p3,s:"bottom"}, b:{box:p4,s:"top"}},
+    {a:{box:p4,s:"bottom"}, b:{box:p5,s:"top"}},
+    {a:{box:p5,s:"bottom"}, b:{box:g1,s:"top"}},
+    {a:{box:g1,s:"bottom"}, b:{box:c1,s:"top"}},
+    {a:{box:g1,s:"bottom"}, b:{box:c2,s:"top"}},
+    {a:{box:g1,s:"bottom"}, b:{box:c3,s:"top"}},
+    {a:{box:g1,s:"bottom"}, b:{box:c4,s:"top"}},
+    {a:{box:b1,s:"bottom"}, b:{box:b2,s:"top"}, color:"#8593a4"},
+    {a:{box:b2,s:"bottom"}, b:{box:b3,s:"top"}, color:"#8593a4"},
+    {a:{box:b3,s:"bottom"}, b:{box:b4,s:"top"}, color:"#8593a4"},
+    {a:{box:b4,s:"bottom"}, b:{box:b5,s:"top"}, color:"#8593a4"},
+    {a:{box:b5,s:"bottom"}, b:{box:b6,s:"top"}, color:"#8593a4"},
+    {a:{box:g1,s:"right"}, b:{box:b6,s:"left"}, color:"#be123c", dash:true, text:"msv_graph 上行 · 唯一跨端接口"}
+  ];
+
+  return render(W,H,boxes,edges, (svg)=>{
+    label(450, 148, "浏览器产品运行时 · 静态部署，无后端依赖",
+      {size:13, weight:660, fill:"#141b24"}, svg);
+    label(1100, 148, "Python CLI / API 旁路工具链",
+      {size:13, weight:660, fill:"#475569"}, svg);
+    mk("line",{x1:885,y1:132,x2:885,y2:975,stroke:"#cbd2dc","stroke-width":1,"stroke-dasharray":"6 5"},svg);
+    drawBlurb(svg, 925, 705, 350,
+      ["网页从不请求 /api/*；后端 Graph 不回写前端产品 Graph。",
+       "后端默认面向可信本地环境：trust_remote_code=True、本地路径、进程级 settings 都不是公网多租户边界。"],
+      {stroke:"#cbd2dc", dash:true, size:11.4, title:"为什么分列两侧"});
+    drawBlurb(svg, 40, 930, 820,
+      ["图的边是三级推导：declared > shape-match > module-order，判断可信度要读 edge.evidence。",
+       "树形 Layers / Inspector / 面包屑由 selectors 按 parent_id/order 临时重建，不是独立事实载荷。"],
+      {stroke:"#e2e6ec", size:11.8, title:"阅读要点"});
+  });
+}
+
+/* =========================================================
+   VIEW 2 — 组网管线
+   ========================================================= */
+function viewPipeline(){
+  const W=1180, H=980;
+  const boxes=[], notes=[];
+  const x=44, w=430, h=66, step=88;
+  const steps = [
+    ["p1","pipe","① normalizeConfig","config/","异构 HF config → 约 130 字段扁平视图",
+      "normalize.js 用 firstNumber / LAYER_KEYS 抹平各家 config 的字段命名差异；hasVision、layerSchedule 等派生字段在此定型。"],
+    ["p2","pipe","② applyFrameworkProfile","buildStructure.js:26","补 SSM / 住留 dtype + 抑制幻影 MTP",
+      "仅在 config 未声明时才写入，绝不覆盖 config 已给的值。checkpointMtpTensorCount 用真值张量数反推，避免凭 config 猜出并不存在的 MTP 层。"],
+    ["p3","pipe","③ resolveArchitecture","registry/","architectures[0] 原字符串精确查表",
+      "MODELS 表 17 个架构键（13 个装配器，4 个复用）。注意这不是 trie —— 真正的 trie 在 truth/skeleton.js，服务于 safetensors 的张量 key。"],
+    ["p4","pipe","④ buildNetwork","models/ · layers/ · operators/","装配器递归展开成 networkSpec 树",
+      "models/ 定主干与分支，layers/ 提供 decoder_stack / attention / moe / vision 等可复用块，operators/ 提供算子叶与 shape 声明。三者是协作关系，不是串行阶段。"],
+    ["p5","pipe","⑤ createStructureIr","ir/","封成 Frontend Builder IR v3 信封",
+      "IR v3 只有 6 个字段（version / strategy / network / normalized / resolved / options / diagnostics）。version:3 是构建期版本号，不是产品协议版本。"],
+    ["p6","pipe","⑥ structureNodeFromSpec","materializers/","spec 树 → 瞬态 StructureNode 树",
+      "根 type:\"model\"。算子把 operatorId 塞进 attributes.operator_id，供后续公式与成本层检索。这棵树不离开 materialize 函数。"],
+    ["p7","pipe","⑦ materializeStructureGraph","graph/","扁平化成 Graph IR v2 + 边推导",
+      "节点 id 取树路径（如 root.layers.0.self_attn）。边三级推导：declared > shape-match > module-order；父节点已有声明边则不再补 module-order。"],
+    ["p8","pipe","⑧ enrichGraphWithTruth","truth/","safetensors 真值绑定 + gap 追加",
+      "buildTrie 把张量 key 折成模块树；canonicalModulePath 剥 wrapper 后套 checkpointPathAliases；未用上的真值节点挂成 checkpoint_gaps，保证权重恒等式闭合。"],
+    ["p9","pipe","⑨ bindSourceRefToGraph","source_ref/","绑类定义 file:line",
+      "读 catalog 的 source-ref.json。未命中静默跳过，诊断挂在 source.diagnostics.source_ref，不影响结构本身。"]
+  ];
+
+  let y=44;
+  const chain=[];
+  for(const s of steps){
+    const b={id:s[0], kind:s[1], x, y, w, h, title:s[2], lines:[s[4]], meta:s[3]};
+    boxes.push(b); chain.push(b); y += step;
+  }
+  const nx=520, nw=620;
+  let ny=44;
+  for(const s of steps){
+    notes.push({x:nx, y:ny, w:nw, text:s[5]});
+    ny += step;
+  }
+
+  const g1={id:"g1", kind:"graph", x:44, y:y+6, w:906, h:64, title:"ModelStructure",
+    lines:["summary（strategy / diagnostics） · source（来源与 endpoint） · graph ★ · extra_config"],
+    big:true, strong:true, meta:"materializers/modelStructure.js:69"};
+  boxes.push(g1);
+
+  const edges=[];
+  for(let i=0;i<chain.length-1;i++) edges.push({a:{box:chain[i],s:"bottom"}, b:{box:chain[i+1],s:"top"}});
+  edges.push({a:{box:chain[chain.length-1],s:"bottom"}, b:{box:g1,s:"top"}});
+
+  return render(W,H,boxes,edges,(svg)=>{
+    for(const n of notes) drawBlurb(svg, n.x, n.y, n.w, [n.text], {size:11.8});
+    label(520, 30, "实现要点", {size:12, weight:660, fill:"#7b8695"}, svg);
+  });
+}
+
+/* =========================================================
+   VIEW 3 — 成本管线
+   ========================================================= */
+function viewCost(){
+  const W=1180, H=1010;
+  const boxes=[];
+  const add=(id,kind,x,y,w,h,title,lines,extra={})=>{const b=Object.assign({id,kind,x,y,w,h,title,lines},extra);boxes.push(b);return b;};
+
+  const i1=add("i1","graph",430,40,320,74,"Graph IR v2",["nodes[] 携带 shape / dtype / weight_shapes"],{big:true,strong:true,meta:"structure/graph"});
+  const i2=add("i2","src",40,40,330,74,"并行计划 + PD 假设",["TP / PP / EP / DP · MoE TP / EP · Prefill / Decode"],{meta:"cost/parallelPlan.js:26"});
+  const i3=add("i3","src",810,40,330,74,"芯片规格 chips",["A100 / H100 / L40S + 本地覆盖"],{meta:"cost/chips/public.js:24"});
+
+  const ax=40, aw=520, ah=62, ast=84;
+  const A=[];
+  const addA=(id,title,lines,meta)=>{A.push(add(id,"use",ax,ay,aw,ah,title,lines,{meta})); ay+=ast;};
+  let ay=170;
+  addA("a1","walkStructure 遍历",["repeat / resident 乘子展开，repeat=0 仍占驻留"],"cost/traverse.js:49");
+  addA("a2","aggregateModelMemory",["权重 / 显存桶 / KV / state"],"cost/aggregate.js:53");
+  addA("a3","buildCostAccounting",["显存账本唯一事实源：main / draft / shared 三桶"],"cost/memory.js:435");
+  addA("a4","quantizedMatrixBytes",["只对有 weightMatrices 声明的组精确算"],"cost/aggregate.js:19");
+  addA("a5","projectPlan 单卡投影",["TP/PP/EP/DP 切分 + sharding 组合语义"],"cost/parallel.js:179");
+  addA("a6","planCommunicationBytes",["TP ring · EP all-to-all · PP P2P · PD KV"],"cost/comm.js:125");
+  addA("a7","classifyRoofline",["五路理论时间取 max = overlap 静态下界"],"cost/roofline.js:59");
+
+  const bx=620, bw=520, bst=84;
+  const B=[];
+  let by=170;
+  const addB=(id,title,lines,meta)=>{B.push(add(id,"use",bx,by,bw,62,title,lines,{meta})); by+=bst;};
+  addB("m1","buildNodeLens",["先算逐行 own 值，禁止对已切片二次投影"],"diagram/lens.js:10");
+  addB("m2","nodeCostPerCard",["per-node own 值：自身主演成本 / actIn / actOut"],"cost/parallel.js:93");
+  addB("m3","aggregateNodeCosts",["自底向上累加出 aggregate_macs / weightBytes"],"cost/compute.js:122");
+  addB("m4","classifyRoofline 逐节点",["得到每个节点的 bound 与 times"],"cost/roofline.js:59");
+  addB("m5","节点徽标 + Inspector",["C / M / V 三个维度 + bound 着色"],"diagram/nodeBadges.js:4");
+
+  const o1=add("o1","warn",ax,ay+6,aw,80,"CostSummary 面板",
+    ["阶段显存 · 通信量 · roofline bound · 逐 stage 分解 · 诚实的披露项"],{meta:"components/CostSummary.jsx"});
+  const o2=add("o2","warn",bx,by+6,bw,80,"Architecture 图上的链接透镜",
+    ["鼠标悬停公式按钮 → 点亮图上节点及局部 dataflow 子图"],{meta:"components/ArchitectureTab.jsx:212"});
+
+  const edges=[
+    {a:{box:i1,s:"bottom"}, b:{box:A[0],s:"top"}},
+    {a:{box:i1,s:"bottom"}, b:{box:B[0],s:"top"}},
+    {a:{box:i2,s:"bottom"}, b:{box:A[0],s:"top"}},
+    {a:{box:i2,s:"bottom"}, b:{box:B[0],s:"top"}},
+    {a:{box:i3,s:"bottom"}, b:{box:A[6],s:"top"}, color:"#b45309", dash:true, text:"费率 R"},
+    {a:{box:i3,s:"bottom"}, b:{box:B[3],s:"top"}, color:"#b45309", dash:true, text:"费率 R"}
+  ];
+  for(let i=0;i<A.length-1;i++) edges.push({a:{box:A[i],s:"bottom"}, b:{box:A[i+1],s:"top"}, color:"#c98a35"});
+  for(let i=0;i<B.length-1;i++) edges.push({a:{box:B[i],s:"bottom"}, b:{box:B[i+1],s:"top"}, color:"#c98a35"});
+  edges.push({a:{box:A[A.length-1],s:"bottom"}, b:{box:o1,s:"top"}, color:"#c98a35"});
+  edges.push({a:{box:B[B.length-1],s:"bottom"}, b:{box:o2,s:"top"}, color:"#c98a35"});
+
+  return render(W,H,boxes,edges,(svg)=>{
+    drawBlurb(svg, 40, ay+108, 1100,
+      ["「下界」的确切口径：五路时间取 max 而非求和 —— 真实耗时 ≥ 任一单路且 ≤ 各路之和，取 max 即保守下界。",
+       "但仅当 commLatencySeconds === 0（默认）时才是纯下界；打开 α 后 comm 变成「含固定开销的估计」，面板有对应披露。",
+       "预算不足即诚实上报：roofline 缺费率 → bound = \"unknown\"；带权叶无 weightMatrices 声明 → axis = \"unknown\"，不用启发式填默认值。"],
+      {size:11.8, title:"口径边界（重要）"});
+  });
+}
+
+/* =========================================================
+   VIEW 4 — 后端工具链
+   ========================================================= */
+function viewBackend(){
+  const W=1180, H=1010;
+  const boxes=[];
+  const add=(id,kind,x,y,w,h,title,lines,extra={})=>{const b=Object.assign({id,kind,x,y,w,h,title,lines},extra);boxes.push(b);return b;};
+
+  const lx=44, lw=440, lh=66, lst=84;
+  const L=[]; let ly=44;
+  const addL=(id,title,lines,meta)=>{L.push(add(id,"be",lx,ly,lw,lh,title,lines,{meta})); ly+=lst;};
+  addL("l1","msv CLI / FastAPI","两个接入点，都下沉到 service.py","cli.py:16 · api.py:156");
+  addL("l2","service.py 编排","进程内 LRU 缓存 + 请求级 settings 注入","service.py:31");
+  addL("l3","subprocess spawn","为什么：隔离 trust_remote_code 第三方代码","service.py:311");
+  addL("l4","resolve/ 来源解析","auto 三级瀑布 + 三种 cache_policy + 原子写快照","resolve/resolver.py:41");
+  addL("l5","structure/ introspection","AutoConfig → init_empty_weights → 遍历 nn.Module","structure/introspect.py:25");
+  addL("l6","repair/ 窄修复策略","只对已核实的具体第三方不兼容打补丁","structure/repair/runner.py:12");
+  addL("l7","fold.py 折叠","id 重排为位序路径，语义身份留在 canonical_id / module_id","structure/fold.py:55");
+  addL("l8","后端 Graph v2","同一份 Graph Protocol v2，只是另一个生产者","schemas.py:55");
+
+  const rx=560, rw=500, rh=66, rst=84;
+  const R=[]; let ry=44;
+  const addR=(id,title,lines,meta)=>{R.push(add(id,"verify",rx,ry,rw,rh,title,lines,{meta})); ry+=rst;};
+  addR("r1","POST /api/verify ← msv_graph","前端把自身 Graph 上行，后端做独立对账","api.py:164");
+  addR("r2","transformers_verify","构造失败不降级产出 config 推导结构","verification/transformers_verify.py:12");
+  addR("r3","per-module evidence","class / params / weight_shapes / dtype / source_ref","verification/transformers_verify.py:105");
+  addR("r4","compare_structure.diff_module_evidence","前后端各持一套 resolver，不共享代码","verification/compare_structure.py:68");
+  addR("r5","triage 四分桶","renaming / nonparam_drop / fold_frontend_suffixes / known_divergences","verification/compare_structure.py:125");
+  addR("r6","三分类输出","only_transformers / only_msv / mismatches","verification/compare_structure.py:184");
+
+  const o1=add("o1","graph",560,ry+6,500,72,"structurally_consistent 是三态",
+    ["未上行 msv_graph 时为 None（未知），不是 False"],{strong:true, big:true, meta:"compare_structure.py:92"});
+  const o2=add("o2","graph",44,ly+6,440,72,"后端 Graph v2 → CLI inspect",
+    ["json / mermaid / dot，与前端导出刻意并存做 golden 对照"],{meta:"exporters.py:14"});
+
+  const edges=[];
+  for(let i=0;i<L.length-1;i++) edges.push({a:{box:L[i],s:"bottom"}, b:{box:L[i+1],s:"top"}, color:"#8593a4"});
+  for(let i=0;i<R.length-1;i++) edges.push({a:{box:R[i],s:"bottom"}, b:{box:R[i+1],s:"top"}, color:"#d0708c"});
+  edges.push({a:{box:L[L.length-1],s:"bottom"}, b:{box:o2,s:"top"}, color:"#8593a4"});
+  edges.push({a:{box:R[R.length-1],s:"bottom"}, b:{box:o1,s:"top"}, color:"#d0708c"});
+  edges.push({a:{box:L[5],s:"right"}, b:{box:R[2],s:"left"}, color:"#a0aab6", dash:true, text:"同一 meta 构造入口"});
+
+  return render(W,H,boxes,edges,(svg)=>{
+    drawBlurb(svg, 44, ly+100, 440,
+      ["子进程三重隔离：① 超时硬杀，第三方代码不会拖垮服务；② 崩溃可识别（exitcode<0 → worker_killed）；",
+       "③ monkey-patch 副作用随进程退出消失。逃生舱 MSV_DISABLE_STRUCTURE_WORKER=1，超时默认 90s。"],
+      {size:11.6, title:"为什么要用子进程"});
+    drawBlurb(svg, 560, ry+100, 500,
+      ["repair 三条硬约束：matches() 必须收窄到具体家族 + 具体错误串；策略自身抛异常则返回 None 保留原始错误；",
+       "修复失败仍以 MetaRecoveryError 抛出，不产出「看似可用」的结构。当前只注册 2 条策略。"],
+      {size:11.6, title:"repair 为什么「窄」"});
+  });
+}
+
+/* =========================================================
+   VIEW 5 — Graph 协议
+   ========================================================= */
+function viewGraph(){
+  const W=1120, H=760;
+  const boxes=[];
+  const add=(id,kind,x,y,w,h,title,lines,extra={})=>{const b=Object.assign({id,kind,x,y,w,h,title,lines},extra);boxes.push(b);return b;};
+
+  add("v1","pipe",30,40,340,116,"Frontend Builder IR v3",
+    ["version: 3","IR 只描述前端构建过程","不是 API 版本，也不是 Graph 版本"],
+    {strong:true, meta:"ir/createStructureIr.js:3"});
+  add("v2","graph",390,40,340,116,"Graph Protocol v2 ★",
+    ["version=2 · schema_version=2","唯一产品结构载荷","升版需同步三处"],
+    {strong:true, big:true, meta:"materializeStructureGraph.js + schemas.py + source_contract.json"});
+  add("v3","use",750,40,340,116,"Layout projection v1",
+    ["虚拟 lane / frame / route","只属于视图层","禁止写回 Graph"],
+    {strong:true, meta:"diagram/layoutProjection.js:41"});
+
+  const cx=30, cw=1060;
+  const ncard = add("n1","graph",30,450,515,210,"nodes[] 字段",
+    ["扁平邻接表：id 即树路径","canonical_id · module_id · parent_id · order",
+     "params 只记自有参数（不含子树）","weight_shapes · dtype · tensor_names",
+     "input_shape · output_shape · value_source","repeat（0 = draft 仍驻留）· attributes · source_ref"],
+    {meta:"StructureGraphNode"});
+  const ecard = add("e1","graph",575,450,515,210,"edges[] 字段",
+    ["id · source · target (+ canonical 端点)","kind（默认 dataflow）",
+     "evidence 三值：declared / shape-match / module-order","relation · label 可为空，materialize 后统一补 null"],
+    {meta:"StructureGraphEdge"});
+
+  return render(W,H,boxes,[],(svg)=>{
+    mk("rect",{x:cx,y:190,width:cw,height:220,rx:12,
+      fill:"#ffffff", stroke:KIND.graph.stroke, "stroke-width":1.4}, svg);
+    label(cx+16, 214, "ModelStructure", {size:14, weight:680, fill:"#141b24"}, svg);
+    const tEnd=mk("text",{x:cx+cw-16,y:214,"text-anchor":"end","font-size":11.6,fill:"#7b8695"},svg);
+    tEnd.textContent = "唯一产品结构载荷入口";
+    mk("line",{x1:cx,y1:224,x2:cx+cw,y2:224,stroke:"#e2e6ec","stroke-width":1},svg);
+    let y=234;
+    const rows=[["summary","strategy / diagnostics"],["source","来源 · endpoint · truthStatus"],
+                ["★ graph","nodes[] / edges[] —— 唯一产品结构载荷"],["extra_config","补充配置"]];
+    rows.forEach((r,i)=>{
+      const K = i===2 ? KIND.graph : KIND.neutral;
+      mk("rect",{x:cx+14,y,w:cw-28,h:44,rx:8,
+        fill: i===2 ? K.fill : "#fbfcfd",
+        stroke: i===2 ? K.stroke : "#e2e6ec",
+        "stroke-width": i===2 ? 1.6 : 1}, svg);
+      label(cx+30, y+27, r[0], {size:12.8, weight: i===2?680:600, fill:"#141b24", mono:true}, svg);
+      const t=mk("text",{x:cx+cw-28-16,y:y+27,"text-anchor":"end","font-size":11.6,
+        fill: i===2? "#3f4a57":"#7b8695"}, svg);
+      t.textContent = r[1];
+      y+=44;
+    });
+    drawBlurb(svg, 30, 686, 1060,
+      ["三个版本号语义独立，不做字段合并。最常见的误读：把 IR v3 的 version:3 当成产品协议比 v2 更新。",
+       "虚拟节点按设计不得进入 cost / checkpoint / export / structure API —— 一旦混入 IR，导出、成本和对账会全线失真。"],
+      {size:11.8, title:"易错点"});
+  });
+}
+
+/* ---------- renderer ---------- */
+function render(W,H,boxes,edges,decorate){
+  const host = document.getElementById("canvas");
+  host.innerHTML="";
+  const svg = mk("svg",{viewBox:`0 0 ${W} ${H}`, role:"img"}, host);
+  const defs = mk("defs",{},svg);
+  _markers.clear();
+  if(decorate) decorate(svg);
+  for(const e of edges) drawEdge(svg, defs, e);
+  for(const b of boxes) if(!b.dummy) drawBox(svg, b);
+  return {W,H};
+}
+
+/* ---------- views registry ---------- */
+const VIEWS = [
+  {id:"overview", name:"① 系统总览",      fn:viewOverview,
+   note:'<b>产品运行时</b>（浏览器）与 <b>旁路工具链</b>（Python CLI/API）各自产出同一份 <code>Graph Protocol v2</code>，但互不依赖。唯一跨端接口是 <code>/api/verify</code> 的 <code>msv_graph</code> 上行对账，且它只做验证、不回写前端产品 Graph。'},
+  {id:"pipeline", name:"② 组网管线",      fn:viewPipeline,
+   note:'从 <code>ModelArtifacts</code> 到 <code>ModelStructure</code> 共 9 步。<code>structure/</code> 内部不是串行流水线，而是<b>数据层 → 查表层 → 组网层 → 固化层</b>四层协作：装配器（models/）调用模块块（layers/），模块块调用算子工厂（operators/），算子工厂读取共享的 shape / schedule / recipe。'},
+  {id:"cost",     name:"③ 成本管线",      fn:viewCost,
+   note:'两条链路共用同一份底层核算器：<b>模型级</b> <code>aggregateCost</code>（<code>cost/aggregate.js:80</code>）服务 CostSummary 面板；<b>节点级</b> <code>buildNodeLens</code>（<code>diagram/lens.js:10</code>）服务图上徽标与 Inspector。注意后者位于 <code>diagram/</code> 而非 <code>cost/</code>。'},
+  {id:"backend",  name:"④ 后端与验证",    fn:viewBackend,
+   note:'后端是<b>独立的第二条组网实现</b>（transformers meta-device 实例化 + 遍历 <code>nn.Module</code> 树），与前端模板组网不共享任何代码。刻意保留的双份导出用于 golden 对照，不要当冗余删掉。'},
+  {id:"graph",    name:"⑤ Graph 协议",    fn:viewGraph,
+   note:'<code>Graph IR v2</code> 是唯一产品结构载荷。builder network、瞬态 StructureNode 树、Frontend Builder IR v3 和 layout projection 都只是构建期或视图层中间态。'}
+];
+
+/* ---------- boot ---------- */
+const tabs = document.getElementById("tabs");
+VIEWS.forEach((v,i)=>{
+  const b=document.createElement("button");
+  b.className="tab"+(i===0?" active":"");
+  b.textContent=v.name;
+  b.onclick=()=>{
+    [...tabs.children].forEach(c=>c.classList.remove("active"));
+    b.classList.add("active");
+    CURRENT_VIEW = v.id;
+    reset();
+    v.fn();
+    document.getElementById("footnote").innerHTML = v.note;
+  };
+  tabs.appendChild(b);
+});
+
+document.getElementById("legend").innerHTML = Object.keys(KIND).map(k=>
+  `<div class="lg"><span class="dot" style="background:${KIND[k].fill};border:1.2px solid ${KIND[k].stroke}"></span>${KIND[k].label}</div>`
+).join("");
+
+VIEWS[0].fn();
+document.getElementById("footnote").innerHTML = VIEWS[0].note;
+
+/* ---------- node detail copy ---------- */
+Object.assign(DETAIL, {
+  s1:{body:"仓库内置模型的静态资源。前端构建时把 catalog.json 和每个模型的 config.json 复制到 frontend/dist/models，因此 Pages 部署不需要后端。",path:"frontend/src/structure/catalog/manifest.js:25"},
+  s2:{body:"浏览器直连公开端点读取 config.json 与 safetensors header。先试 Hugging Face，失败按优先级切到 ModelScope；仅 header 不可用时保留 config-only 结构。",path:"frontend/src/api/hf.js"},
+  s3:{body:"本地目录实际走 source:\"config\"：用 File System Access API 选文件夹，读取 config.json 和 safetensors header，不上传任何文件。",detail:"网页来源里的 local 已被废弃，loadModelArtifacts.js:182 对 source===\"local\" 直接抛错引导重新选择目录。",path:"frontend/src/cost/safetensorsReader.js:52"},
+  s4:{body:"直接粘贴或上传 config JSON 内容，可伴随手工提供的 checkpoint truth。",path:"frontend/src/model/loadModelArtifacts.js:183"},
+  a1:{body:"五种来源的统一封装，把参差不齐的输入收敛成固定字段，让下游组网管线只面对一种形状。",detail:"checkpointTruthStatus 四态 available / empty / unavailable / not-requested。not-requested 会触发 deferredTruth —— 先把结构渲染出来，后台补真值后再重算一次，这就是「页面秒出、参数量稍后到位」的实现。",path:"frontend/src/model/loadModelArtifacts.js:47"},
+  p1:{body:"把异构 HF config 归一成约 130 个字段的扁平视图，抹平各家命名字段差异。",detail:"这一步决定了后续所有模板分支读什么。hasVision、layerSchedule 等派生字段在此定型。",path:"frontend/src/structure/config/normalize.js:117"},
+  p2:{body:"仅在 config 未声明时补足框架侧的 SSM / 住留 dtype，并用 checkpoint 真值的张量数反推 MTP 张量数。",detail:"抑制幻影 MTP：不凭 config 猜测并不存在的投机层，而是用真值反证。",path:"frontend/src/structure/buildStructure.js:26"},
+  p3:{body:"MODELS[config.architectures[0]] 精确查表，命中得 architecture-alias，否则 unsupported。",detail:"17 个架构键，其中 4 个复用其他装配器，实际装配器 13 个。这是平表查询不是 trie —— 真正的 trie 在 truth/skeleton.js 服务于 safetensors 张量 key，两者容易混淆。",path:"frontend/src/structure/registry/resolveArchitecture.js:11"},
+  p4:{body:"装配器递归展开成 networkSpec 树。",detail:"未命中装配器时返回空 networkSpec，不编造结构（对标 vLLM _raise_for_unsupported）。这是刻意的取舍：宁可报错，也不给一份看起来能用的结构。",path:"frontend/src/structure/models/index.js:59"},
+  p5:{body:"把 network / normalized / resolved / options / diagnostics 封进 IR v3 信封。",detail:"IR v3 只是构建期信封，version:3 不是产品协议版本号。",path:"frontend/src/structure/ir/createStructureIr.js:3"},
+  p6:{body:"spec 树递归转成瞬态 StructureNode 树，根 type:\"model\"。",detail:"算子把 operatorId 塞进 attributes.operator_id，供后续公式与成本层检索。这棵树不离开 materialize 函数。",path:"frontend/src/structure/materializers/modelStructure.js:13"},
+  p7:{body:"扁平化成 Graph IR v2，并完成边推导。",detail:"节点 id 取树路径。边三级推导：declared（attributes.dataflow_edges）> shape-match（同父兄弟 input/output_shape 全等）> module-order（兄弟顺序兜底）。父节点已有声明边时不再补 module-order。",path:"frontend/src/structure/graph/materializeStructureGraph.js:21"},
+  p8:{body:"把 safetensors 真值绑回图节点，并把未用上的真值节点挂成 checkpoint_gaps。",detail:"trie 折叠后，两端都用 canonicalModulePath 剥 model./language_model. 再套 checkpointPathAliases（如 MTP 尾层 layers.N.* → mtp.*）。多候选不静默丢弃，记为 ambiguous。",path:"frontend/src/structure/truth/graphTruth.js:305"},
+  p9:{body:"把 catalog 的 source-ref.json（类定义 file:line）绑到节点。",detail:"未命中静默跳过，诊断挂在 source.diagnostics.source_ref，不影响结构本身。",path:"frontend/src/structure/source_ref/bindSourceRef.js:115"},
+  g1:{body:"唯一产品结构载荷。前端组网管线的终点、所有消费层的唯一起点。",detail:"version=2 / schema_version=2 / root_id / nodes[] / edges[]。升版必须同步三处：materializeStructureGraph.js、schemas.py、details/models/source_contract.json。",path:"frontend/src/structure/graph/materializeStructureGraph.js:21"},
+  c1:{body:"按 parent_id / order 临时重建树形视图、面包屑和搜索所需的层级。",detail:"这些是临时投影，不是独立事实载荷。旧 consumers 迁移到 graph 后，root 字段已不属共享协议。",path:"frontend/src/structure/graph/selectors.js"},
+  c2:{body:"理论成本引擎：显存账本、MACs、roofline 下界、并行与 PD 投影。",detail:"后端没有成本逻辑，这是刻意的。所有数字是定性估算，不是仿真，不能当 TTFT/TPOT/吞吐服务指标。",path:"frontend/src/cost/aggregate.js:80"},
+  c3:{body:"layoutProjection → ELK → ReactFlow 的布局与渲染链路。",detail:"layoutProjection 产出虚拟 lane 与虚拟根，按设计不得被 cost / checkpoint / export 消费。elkLayout.js 是 8 行历史别名，实现在 elkOnlyLayout.js。",path:"frontend/src/diagram/elkOnlyLayout.js:59"},
+  c4:{body:"前端导出 json / mermaid / dot。",detail:"后端也有一份导出，刻意保留用于 golden 对照 —— 不要以「重复代码」为由删掉一边。改导出格式时两边测试都要更新。",path:"frontend/src/exporters.js"},
+  b1:{body:"msv CLI（argparse）与 FastAPI 两个接入点，都下沉到 service.py。",detail:"service 独立存在是为了让 CLI 不必 import FastAPI app。",path:"src/model_structure_viewer/cli.py:16"},
+  b2:{body:"业务编排层：进程内 LRU 缓存、请求级 settings 注入、子进程 spawn。",detail:"缓存键包含 payload、config 哈希、settings 四字段、source、local_dir，以及 config.json / modeling_*.py 等文件的 size + mtime_ns 指纹。",path:"src/model_structure_viewer/service.py:31"},
+  b3:{body:"来源解析：auto 三级瀑布（builtin → 本地快照 → HF），三种 cache_policy。",detail:"prefer-local 先查本地再联网；refresh 跳过本地强制联网并回写快照；offline 禁止一切网络。offline 是全局开关，优先级高于请求级 cache_policy。",path:"src/model_structure_viewer/resolve/resolver.py:41"},
+  b4:{body:"meta-device introspection：AutoConfig → init_empty_weights → 遍历 nn.Module 树。",detail:"失败时进 repair/ 窄修复重试一次，再失败则抛 MetaRecoveryError，不降级产出结构。",path:"src/model_structure_viewer/structure/introspect.py:25"},
+  b5:{body:"后端产出的 Graph Protocol v2，与前端同构但独立生产。",detail:"刻意设计：前端可以在浏览器跑，后端是对照组而不是同一份代码的两个端口。",path:"src/model_structure_viewer/schemas.py:55"},
+  b6:{body:"把后端 per-module evidence 与前端上行 Graph 做三分类对账。",detail:"刻意不共享 canonical path resolver —— 共享会让对账失去独立性。一致性靠 tests/fixtures/canonical_path_contract.json 的样例锁定。",path:"src/model_structure_viewer/verification/compare_structure.py:68"},
+
+  i2:{body:"并行计划与 PD 推理假设：TP / PP / EP / DP、MoE TP / MoE EP、Prefill / Decode 长度等。",detail:"normalizeParallelPlan 是归一化与校验的单源，含 world_size = tp × pp × dp 等九项裁决。视图上的 world size 是由前三者派生出来的只读值。",path:"frontend/src/cost/parallelPlan.js:26"},
+  i3:{body:"芯片规格表。内置公开芯片为 A100、H100、L40S，均附 NVIDIA 官方来源。",detail:"其他芯片可页面临时录入，或复制 chips.local.example.json 为 public/chips.local.json 做本地覆盖 —— 仓库不保存非公开规格。",path:"frontend/src/cost/chips/public.js:24"},
+  a1:{body:"Graph IR 的唯一遍历器，产出 {node, path, multiplier, resident}。",detail:"repeat=0（MTP draft）仍占驻留显存，因此 residentRepeat 不会被压成 0。",path:"frontend/src/cost/traverse.js:49"},
+  a2:{body:"模型级显存聚合：权重字节、buffer、KV、state。",path:"frontend/src/cost/aggregate.js:53"},
+  a3:{body:"显存账本的唯一事实源，返回 main / draft / shared 三个所有权桶。",detail:"每桶 = weightBytes + bufferBytes + kvBytes + stateBytes + speculativeStateBytes。evidence.unknownFields 默认承认 runtimeWorkspace / allocatorPadding / backendCacheLayout 未知，UI 显示为披露项而不是藏着。",path:"frontend/src/cost/memory.js:435"},
+  a4:{body:"逐矩阵量化字节精确计算，支持 fp8 / mxfp8 / gptq / compressed-tensors。",detail:"只对有 weightMatrices 声明的组精确算；未声明的叶子保守留在 bf16 基桶，不猜测。已删除 QUANTIZABLE_OPS 兜底。",path:"frontend/src/cost/aggregate.js:19"},
+  a5:{body:"TP / PP / EP / DP 的单卡投影。",detail:"PP 按 layer span 把权重归属 stage（embedding → stage 0，lm_head / final_norm → stage pp-1）。Fit 由最紧的 stage 决定。",path:"frontend/src/cost/parallel.js:179"},
+  a6:{body:"通信量估算，覆盖 TP ring all-reduce、EP all-to-all、PP P2P、PD KV 传输四类。",detail:"明确不建模 overlap / 调度 / 网络拥塞。注意无 EP 但 DP>1 时 all-to-all 仍会触发，因为 DP 会切专家。",path:"frontend/src/cost/comm.js:125"},
+  a7:{body:"把动作向量 × 芯片费率算成五路理论时间，取 max 作为下界。",detail:"bound 可分类要求算力侧 matrix/vector/sfu 三者全不为 null，任一缺失则 bound = \"unknown\"。宁可说不知道，也不给错答案。",path:"frontend/src/cost/roofline.js:59"},
+  m1:{body:"节点级成本透镜，产出 path → {roofline, metrics}。",detail:"位于 diagram/ 而非 cost/，它是 diagram → cost 的唯一反向依赖。先算逐行 own 值再聚合 —— lens.js:27 注释明令禁止对已切片的 aggregate_weightBytes 做二次投影，否则会除两次 TP。",path:"frontend/src/diagram/lens.js:10"},
+  m2:{body:"按当前并行方案计算单节点的单卡 own 成本。",path:"frontend/src/cost/parallel.js:93"},
+  m3:{body:"自底向上累加出 aggregate_macs / aggregate_weightBytes / aggregate_actions。",path:"frontend/src/cost/compute.js:122"},
+  m4:{body:"逐节点过 classifyRoofline，得到每个节点的 bound 与各路时间。",detail:"activation_materialization === \"unknown\" 的节点诚实地返回 null。",path:"frontend/src/cost/roofline.js:59"},
+  m5:{body:"图上节点的 C / M / V 徽标与 bound 着色。",detail:"repeat === 0 是计费旗标（draft，不计前向但仍驻留显存），不再渲染 ×0。",path:"frontend/src/diagram/nodeBadges.js:4"},
+  o1:{body:"成本面板：阶段显存、通信量、roofline bound、逐 stage 分解与披露项。",path:"frontend/src/components/CostSummary.jsx"},
+  o2:{body:"图上透镜的表现层：hover 三路合并让公式按钮与图节点互相点亮。",detail:"sharedHoveredPath = formulaHoveredPath ?? diagramHoveredPath，再由 relatedDataflowEdgeIds 扩展出局部 dataflow 子图。",path:"frontend/src/components/ArchitectureTab.jsx:212"},
+
+  l1:{body:"msv CLI 与 FastAPI 两个接入点，都下沉到 service.py 编排。",path:"src/model_structure_viewer/cli.py:16"},
+  l2:{body:"业务编排：进程内 LRU 缓存、请求级 settings 注入、子进程 spawn。",detail:"缓存容量由 MSV_STRUCTURE_CACHE_SIZE 控制（默认 8）。请求级 settings 由 AppSettings.with_overrides 生成，不污染全局。",path:"src/model_structure_viewer/service.py:31"},
+  l3:{body:"强制 spawn 而非 fork 的子进程隔离，核心是要执行第三方 trust_remote_code 代码。",detail:"三重隔离：超时硬杀（默认 90s）、崩溃可识别（exitcode<0 → worker_killed）、monkey-patch 副作用随进程退出消失。逃生舱 MSV_DISABLE_STRUCTURE_WORKER=1。",path:"src/model_structure_viewer/service.py:311"},
+  l4:{body:"来源解析：auto 三级瀑布 + prefer-local / refresh / offline 三种策略 + 原子写本地快照。",detail:"remote_code 只在 config.auto_map 非空且远端 tree 非空时拉取，白名单限定 metadata / config.json / configuration_* / modeling_* / tokenization_*，且只在本地缺失时下载。",path:"src/model_structure_viewer/resolve/resolver.py:41"},
+  l5:{body:"AutoConfig.from_pretrained → init_empty_weights → AutoModel.from_config → 遍历 named_children 构图。",detail:"init_empty_weights 块内保持 trust_remote_code=True。AutoConfig 侧则用 _trust_remote_code_for_config 精细取舍：auto_map 同时含 AutoConfig + AutoModel 才 True。",path:"src/model_structure_viewer/structure/introspect.py:25"},
+  l6:{body:"只对已核实的具体第三方不兼容做极窄、可组合、可诊断的补丁。",detail:"三条硬约束：matches() 收窄到具体家族 + 具体错误串；策略自身抛异常则返回 None 保留原始错误；修复失败仍抛 MetaRecoveryError，不产出「看似可用」的结构。当前只注册 deepseek_import_compat 与 minimax_config_adapter 两条。",path:"src/model_structure_viewer/structure/repair/runner.py:12"},
+  l7:{body:"折叠规则的唯一来源，处理连续同构组与 A×3 + B + A×3 交替模式。",detail:"signature() 纳入真实 weight_shapes，避免中间维度不同的层被误折叠。输出契约：id 重排为位序路径，语义身份保留在 canonical_id / module_id。",path:"src/model_structure_viewer/structure/fold.py:55"},
+  l8:{body:"后端产出的 Graph Protocol v2，供 CLI inspect 与后端诊断使用。",path:"src/model_structure_viewer/schemas.py:55"},
+  r1:{body:"前端把自身 Graph 通过 msv_graph 上行，后端做独立对账。",detail:"verify 只认 transformers meta-device 构造成功。成功 ≠ 结构一致 —— status 契约保持不变。",path:"src/model_structure_viewer/api.py:164"},
+  r2:{body:"构造失败直接返回 ok=false / status=failed，不降级产出 config 推导结构。",detail:"因此它可以作为「transformers 是否支持这个模型结构」的判断依据。注意这是 Python 的 None，不是 False。",path:"src/model_structure_viewer/verification/transformers_verify.py:12"},
+  r3:{body:"逐模块的 evidence：torch 类名、自有参数量、权重形状、dtype 与源码坐标。",detail:"刻意不带 I/O shape（meta 构造不跑 forward，填了只能是 None 壳，等于伪造数值），不带 tensor_names（体积大头），但带 repeat（缺了会把 group 误读成单实例）。",path:"src/model_structure_viewer/verification/transformers_verify.py:105"},
+  r4:{body:"键空间对齐后做三分类。",detail:"canonical_reconciliation_path 剥 root 前缀、剥前导 wrapper（model / language_model）、剔除纯数字实例段与 groupN / patternN 折叠伪段。前后端各持一套 resolver，不共享代码。",path:"src/model_structure_viewer/verification/compare_structure.py:68"},
+  r5:{body:"P0-2 triage 四分桶，把已知良性差异归桶，输出的是未分类残余。",detail:"四类：renaming / nonparam_drop（type=operator 且无 weightMatrices 声明的纯计算叶整条排除）/ fold_frontend_suffixes（rmsnorm 上提到父键）/ known_divergences（fixture 中 47 条 ignore-list）。",path:"src/model_structure_viewer/verification/compare_structure.py:125"},
+  r6:{body:"only_transformers / only_msv / mismatches 三分类输出。",detail:"mismatches 三类：class（做 _ 归零后双向后缀容忍）、shape（只比 weight_shapes 正维）、params（后端 numel vs 前端声明）。三项全空才算 structurally_consistent。",path:"src/model_structure_viewer/verification/compare_structure.py:184"},
+  o1b:{body:"structurally_consistent 是三态：True / False / None。",detail:"未上行 msv_graph 时是 None（未知）而非 False，并附 note=\"msv_graph not provided\"。",path:"src/model_structure_viewer/verification/compare_structure.py:92"},
+  o2b:{body:"后端导出 json / mermaid / dot，与前端导出刻意并存。",detail:"后端导出用于 CLI/API 以及对前端导出结果做对照验证。改导出格式时两边测试都要更新。",path:"src/model_structure_viewer/exporters.py:14"},
+
+  v1:{body:"Frontend Builder IR v3：只有 6 个字段的构建期信封。",detail:"version / strategy / network / normalized / resolved / options / diagnostics。它不是 API 版本，也不是 Graph 版本 —— 说「IR v3 比 Graph v2 新」是误读。",path:"frontend/src/structure/ir/createStructureIr.js:3"},
+  v2:{body:"Graph Protocol v2：唯一产品结构载荷。",detail:"version=2 与 schema_version=2 由前端 materializeStructureGraph.js、后端 schemas.py 和 details/models/source_contract.json 共同约束，升版需同步三处。",path:"frontend/src/structure/graph/materializeStructureGraph.js:75"},
+  v3:{body:"Layout projection v1：视图层的虚拟 lane / frame / route。",detail:"三者语义独立，不做字段合并。",path:"frontend/src/diagram/layoutProjection.js:41"},
+  n1:{body:"nodes[] 是扁平邻接表，id 即树路径字符串。",detail:"共享联动键就是这个路径字符串：搜索、公式按钮、图节点、Inspector 面包屑四处都汇流到同一个 selectedNodePath。",path:"前端 plain object / 后端 Pydantic StructureGraphNode"},
+  e1:{body:"edges[] 携带 source / target 与 evidence 可信度标记。",detail:"把所有边都理解成 builder 显式声明是错误的 —— 只有 evidence=declared 才是，其余两级是推导出来的。",path:"前端 plain object / 后端 Pydantic StructureGraphEdge"}
+});
+
+/* 跨视图同 ID 的消歧：按 view.id 优先命中，回落全局 ID */
+Object.assign(DETAIL, {
+  "overview.p2": {body:"resolveArchitecture：architectures[0] 原字符串精确查表，命中得 architecture-alias。",
+    detail:"17 个架构键（13 个装配器 + 4 个复用）。未命中不抛 StructError，而是返回空 networkSpec，由 diagnostics 报错。",
+    path:"frontend/src/structure/registry/resolveArchitecture.js:11"},
+  "overview.p3": {body:"buildNetwork：装配器递归展开成 networkSpec 树。",
+    detail:"models/ 定主干与分支，layers/ 提供可复用块，operators/ 提供算子叶 —— 三者是协作关系而非串行阶段。",
+    path:"frontend/src/structure/models/index.js:59"},
+  "overview.p4": {body:"createStructureIr：封成 Frontend Builder IR v3 信封。",
+    detail:"IR v3 只有 6 个字段，version:3 是构建期版本号，不是产品协议版本。",
+    path:"frontend/src/structure/ir/createStructureIr.js:3"},
+  "overview.p5": {body:"materializeModelStructure：瞬态树 → Graph v2 → truth / source-ref 富化。",
+    detail:"这一步内部完成 ⑥⑦⑧⑨：建瞬态树、materializeStructureGraph、enrichGraphWithTruth、bindSourceRefToGraph。详见「② 组网管线」视图。",
+    path:"frontend/src/structure/materializers/modelStructure.js:69"},
+  "pipeline.g1": {body:"ModelStructure：组网管线的最终产出。",
+    detail:"summary 带 strategy 与 diagnostics；graph 是唯一产品结构载荷；extra_config 兜住未纳入标准字段的配置。",
+    path:"frontend/src/structure/materializers/modelStructure.js:69"},
+  "backend.o1": {body:"structurally_consistent 是三态：True / False / None。",
+    detail:"未上行 msv_graph 时是 Python None（未知）而非 False，并附 note=\"msv_graph not provided\"。",
+    path:"src/model_structure_viewer/verification/compare_structure.py:92"},
+  "backend.o2": {body:"后端导出 json / mermaid / dot。",
+    detail:"与前端导出刻意并存：前端服务静态部署与页面交互，后端用于 CLI/API 以及 golden 对照。改导出格式时两边测试都要更新。",
+    path:"src/model_structure_viewer/exporters.py:14"},
+  "cost.i1": {body:"Graph IR v2 —— 成本引擎的唯一输入。",
+    detail:"节点携带 input_shape / output_shape / weight_shapes / dtype / attributes.truth_path_prefix，并行方案还需要 weightMatrices 声明才能精确算量化字节。",
+    path:"frontend/src/structure/graph/materializeStructureGraph.js:21"}
+});
+/* 上面的 overview.a1 需要一个稳定来源：把 ModelArtifacts 说明显式挂上 */
+DETAIL["overview.a1"] = {
+  body:"五种来源的统一封装，把参差不齐的输入收敛成固定字段，让下游组网管线只面对一种形状。",
+  detail:"checkpointTruthStatus 四态 available / empty / unavailable / not-requested。not-requested 触发 deferredTruth —— 先把结构渲染出来，后台补真值后重算，这就是「页面秒出、参数量稍后到位」的实现。",
+  path:"frontend/src/model/loadModelArtifacts.js:47"
+};
+</script>
+</body>
+</html>

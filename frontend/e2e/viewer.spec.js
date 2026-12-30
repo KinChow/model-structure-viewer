@@ -1,9 +1,18 @@
 import { expect, test, waitForLayout } from "./fixtures.js";
 import { readFileSync } from "node:fs";
 import { buildStructureFromConfig } from "../src/structure/buildStructure.js";
+import { t } from "../src/i18n/format.js";
 
 // 品牌版本号跟随 package.json，避免每次版本升级都要手改断言。
 const appVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+const catalog = JSON.parse(readFileSync(new URL("../../models/catalog.json", import.meta.url), "utf8")).models;
+
+async function openBuiltin(page, modelId) {
+  await expect(page.locator(`datalist#builtin-models option[value="${modelId}"]`)).toHaveCount(1);
+  await page.getByLabel("model id").fill(modelId);
+  await page.getByRole("button", { name: "打开模型", exact: true }).click();
+  await expect(page.locator(".detail-model-id")).toHaveText(modelId);
+}
 
 test.beforeEach(async ({ page }) => {
   await page.route(/https:\/\/(?:www\.)?(?:huggingface\.co|modelscope\.cn)\//, (route) => route.abort());
@@ -51,6 +60,29 @@ test("内置模型以 React Flow 图打开并保留成本交互", async ({ page 
   expect(overflow.width).toBeLessThanOrEqual(overflow.viewport + 1);
 });
 
+test("GLM-5.4 展示 checkpoint 骨架，运行成本不可用", async ({ page }) => {
+  await openBuiltin(page, "zai-org/GLM-5.4");
+  await expect(page.locator(".react-flow-diagram")).toHaveAttribute("data-graph-version", "2");
+  await expect(page.locator(".rf-node-title").filter({ hasText: "loop_region_gate_1_0" })).toBeVisible();
+  await expect(page.getByText(t("zh", "cost.diag.skeletonBanner"), { exact: true })).toBeVisible();
+  await expect(page.locator(".diagnostics-meta").first()).toContainText("118980 张量");
+  await expect(page.locator("[data-unsupported]")).toHaveCount(0);
+  await expect(page.locator('path[data-evidence="declared"]')).toHaveCount(0);
+  await expect(page.locator(".detail-answer-bar, .detail-cost-toggle, #detail-cost-panel, .diagram-lens-status, .lens-coverage")).toHaveCount(0);
+});
+
+test("Qwen4-35B-A3B 展示模板数据流和可计算成本", async ({ page }) => {
+  await openBuiltin(page, "Qwen/Qwen4-35B-A3B");
+  await expect(page.locator(".react-flow-diagram")).toHaveAttribute("data-graph-version", "2");
+  await expect(page.locator(".rf-node-title").filter({ hasText: "text / vision fusion" })).toBeVisible();
+  await expect(page.locator('path[data-evidence="declared"]').first()).toHaveCount(1);
+  await expect(page.locator(".detail-answer-bar")).toBeVisible();
+  await page.locator(".detail-cost-toggle > button").click();
+  const cost = page.locator(".cost-summary");
+  await expect(cost.getByText("MACs / forward", { exact: false })).toBeVisible();
+  await expect(cost.locator(".cost-metrics [data-bound]")).toHaveAttribute("data-bound", /^(compute|matrix|memory|communication|vector|sfu)$/);
+});
+
 test("多模态模型图包含视觉塔和视觉投影路径", async ({ page }) => {
   await expect(page.locator('datalist#builtin-models option[value="Qwen/Qwen3.6-27B"]')).toHaveCount(1);
   await page.getByLabel("model id").fill("Qwen/Qwen3.6-27B");
@@ -64,29 +96,28 @@ test("多模态模型图包含视觉塔和视觉投影路径", async ({ page }) 
   await expect(page.locator(".react-flow__node").filter({ hasText: "Vision Merger" })).toBeVisible();
 });
 
-test("每个内置模型都能展开父节点并保持可计算图", async ({ page }, testInfo) => {
+test("每个内置模型都能打开，模板提供可计算图", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop-chrome", "全量内置模型回归只在桌面浏览器运行");
   test.setTimeout(600_000);
   page.setDefaultTimeout(10_000);
   // 展开不再自动 fit；通过页面实际控件把下一操作目标移回画布后再点击。
   // ref: https://playwright.dev/docs/actionability — 不用 force 跳过遮挡检查。
   const fitCanvas = () => page.locator(".react-flow__controls-fitview").click();
-  const inCanvasViewport = (locator) => locator.evaluate((element) => {
-    const node = element.getBoundingClientRect();
-    const canvas = element.closest(".react-flow")?.getBoundingClientRect();
-    return Boolean(canvas && node.width > 0 && node.height > 0
-      && node.right > canvas.left && node.left < canvas.right
-      && node.bottom > canvas.top && node.top < canvas.bottom);
-  });
-  const modelIds = await page.locator("datalist#builtin-models option").evaluateAll((options) => options.map((option) => option.value));
-  expect(modelIds).toHaveLength(60);
+  await expect(page.locator("datalist#builtin-models option")).toHaveCount(catalog.length, { timeout: 60_000 });
 
-  for (const modelId of modelIds) {
-    await page.getByLabel("model id").fill(modelId);
-    await page.getByRole("button", { name: "打开模型" }).click();
+  for (const { model_id: modelId, structure_mode: structureMode } of catalog) {
+    await openBuiltin(page, modelId);
     await expect(page.locator(".detail-page")).toBeVisible();
     await expect(page.locator(".react-flow-diagram")).toHaveAttribute("data-graph-version", "2");
-    const diagram = page.locator(".react-flow-diagram");
+    const costToggle = page.locator(".detail-cost-toggle > button");
+    if (structureMode === "checkpoint-skeleton") {
+      await expect(page.locator(".react-flow__node").first()).toBeVisible();
+      await expect(page.getByText(t("zh", "cost.diag.skeletonBanner"), { exact: true })).toBeVisible();
+      await expect(costToggle).toHaveCount(0);
+      await page.getByRole("button", { name: /Model Structure Viewer v/ }).click();
+      continue;
+    }
+
     await expect.poll(() => page.locator(".react-flow__node").count()).toBeGreaterThan(3);
     await expect.poll(() => page.locator(".react-flow__edge").count()).toBeGreaterThan(1);
     // 语义断言（M11-P0-1）：图内不得出现空标题占位节点。旧断言
@@ -104,29 +135,22 @@ test("每个内置模型都能展开父节点并保持可计算图", async ({ pa
       await expect(page.locator(".react-flow__node").filter({ hasText: /\(DecoderLayer\)/ }).first()).toBeVisible();
       await expect.poll(() => page.locator(".react-flow__edge").count()).toBeGreaterThanOrEqual(before);
     }
-    const costToggle = page.locator(".detail-cost-toggle > button");
-    if (await costToggle.count()) {
-      await costToggle.click();
-      const costPanel = page.locator(".cost-summary");
-      await expect(costPanel.getByText("MACs / forward", { exact: false })).toBeVisible();
-      // 语义断言：普通模型必须有可分类 bound；多模态融合的物化流量
-      // 没有由 workload 提供时，unknown 是有意保留的证据状态，不能伪造
-      // 成 memory/compute。用同一生产 builder 检查 unknown 的具体来源，
-      // 防止任意模型借此绕过断言。
-      const roofline = costPanel.locator(".cost-metrics [data-bound]");
-      await expect(roofline).toBeVisible();
-      const bound = await roofline.getAttribute("data-bound");
-      if (bound === "unknown") {
-        const config = JSON.parse(readFileSync(new URL(`../../models/${modelId}/config.json`, import.meta.url), "utf8"));
-        const graph = buildStructureFromConfig(config, { modelId }).graph;
-        expect(graph.nodes.some(node =>
-          node.canonical_id === "multimodal_fusion"
-          && node.attributes?.traffic_status === "unknown"
-          && node.attributes?.activation_materialization === "unknown",
-        ), `${modelId}: unknown bound must come from declared multimodal traffic uncertainty`).toBe(true);
-      } else {
-        expect(bound).toMatch(/^(compute|matrix|memory|communication|vector|sfu)$/);
-      }
+    await costToggle.click();
+    const costPanel = page.locator(".cost-summary");
+    await expect(costPanel.getByText("MACs / forward", { exact: false })).toBeVisible();
+    const roofline = costPanel.locator(".cost-metrics [data-bound]");
+    await expect(roofline).toBeVisible();
+    const bound = await roofline.getAttribute("data-bound");
+    if (bound === "unknown") {
+      const config = JSON.parse(readFileSync(new URL(`../../models/${modelId}/config.json`, import.meta.url), "utf8"));
+      const graph = buildStructureFromConfig(config, { modelId }).graph;
+      expect(graph.nodes.some(node =>
+        node.canonical_id === "multimodal_fusion"
+        && node.attributes?.traffic_status === "unknown"
+        && node.attributes?.activation_materialization === "unknown",
+      ), `${modelId}: unknown bound must come from declared multimodal traffic uncertainty`).toBe(true);
+    } else {
+      expect(bound).toMatch(/^(compute|matrix|memory|communication|vector|sfu)$/);
     }
     await page.getByRole("button", { name: /Model Structure Viewer v/ }).click();
     await expect(page.getByLabel("model id")).toBeVisible();

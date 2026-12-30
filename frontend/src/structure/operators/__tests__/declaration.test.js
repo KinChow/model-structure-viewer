@@ -20,10 +20,11 @@ function walk(graph, visit) {
   for (const node of graph.nodes) visit(node, childrenOf(graph, node.id));
 }
 
-test("W3-D2：所有多子节点模块均有 dataflow_edges 或 sequence 标记", () => {
+test("W3-D2：所有多子节点模板模块均有 dataflow_edges 或 sequence 标记", () => {
   const catalog = JSON.parse(fs.readFileSync(path.join(repoRoot, "models/catalog.json")));
   const offenders = [];
   for (const entry of catalog.models) {
+    if (entry.structure_mode === "checkpoint-skeleton") continue;
     const config = JSON.parse(fs.readFileSync(path.join(repoRoot, "models", entry.config_path)));
     const structure = buildStructureFromConfig(config, { modelId: entry.model_id, source: "declaration-test" });
     walk(structure.graph, (node, children) => {
@@ -40,10 +41,11 @@ test("W3-D2：所有多子节点模块均有 dataflow_edges 或 sequence 标记"
   assert.deepEqual([...new Set(offenders)], []);
 });
 
-test("W3-D2：所有输出边 evidence 非空", () => {
+test("W3-D2：模板的所有输出边 evidence 非空", () => {
   const catalog = JSON.parse(fs.readFileSync(path.join(repoRoot, "models/catalog.json")));
   const empty = [];
   for (const entry of catalog.models) {
+    if (entry.structure_mode === "checkpoint-skeleton") continue;
     const config = JSON.parse(fs.readFileSync(path.join(repoRoot, "models", entry.config_path)));
     const structure = buildStructureFromConfig(config, { modelId: entry.model_id, source: "evidence-test" });
     walk(structure.graph, (node) => {

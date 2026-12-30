@@ -45,8 +45,13 @@ export function buildElkHierarchyEdges(graph, options = {}) {
   };
   for (const edge of graph.edges) {
     if (edge.kind !== "dataflow" || !visible.has(edge.source) || !visible.has(edge.target)) continue;
+    if (edge.source === edge.target) continue;
+    const sourceParent = parentByPath.get(edge.source) ?? parentPath(edge.source);
+    const targetParent = parentByPath.get(edge.target) ?? parentPath(edge.target);
+    // Sibling edges are already supplied to ELK by their common owner.
+    if (sourceParent === targetParent) continue;
     const ancestor = commonAncestor(edge.source, edge.target, parentByPath);
-    if (!ancestor || edge.source === edge.target) continue;
+    if (!ancestor) continue;
     const outgoing = [];
     const incoming = [];
     let sourcePath = edge.source;

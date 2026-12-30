@@ -7,6 +7,7 @@ export async function requestJson(path, options) {
   try {
     text = await response.text();
   } catch {
+    options?.signal?.throwIfAborted();
     text = "";
   }
   let payload = null;
@@ -38,16 +39,18 @@ function describeHttpError(status, payload) {
   return { code: "http.status", params: { status } };
 }
 
-export async function fetchBuiltinCatalogApi() {
-  return normalizeCatalog(await requestJson(catalogPath()));
+export async function fetchBuiltinCatalogApi({ signal } = {}) {
+  return normalizeCatalog(await requestJson(catalogPath(), { signal }));
 }
 
-export async function fetchBuiltinConfigApi({ entry, modelId }) {
-  const target = entry || (await findBuiltinModelEntry(modelId));
+export async function fetchBuiltinConfigApi({ entry, modelId, signal }) {
+  const target = entry || (await findBuiltinModelEntry(modelId, signal));
   if (!target) throw new Error(`Built-in model not found: ${modelId}`);
   return {
     model_id: target.modelId,
-    config: await requestJson(modelConfigPath(target)),
+    revision: target.revision,
+    entry: target,
+    config: await requestJson(modelConfigPath(target), { signal }),
     source: {
       kind: "built-in config",
       model_id: target.modelId,
@@ -62,15 +65,16 @@ export async function fetchBuiltinConfigApi({ entry, modelId }) {
  * 两者都由 safetensors header range-read 生成，不下载权重。
  * 文件可选——404 视为该模型未取证，返回 null。
  */
-export async function fetchBuiltinSkeletonTruthApi({ entry, modelId }) {
-  const target = entry || (await findBuiltinModelEntry(modelId));
+export async function fetchBuiltinSkeletonTruthApi({ entry, modelId, signal }) {
+  const target = entry || (await findBuiltinModelEntry(modelId, signal));
   if (!target) return null;
   const truthDir = String(target.configPath).replace(/\\/g, "/").split("/").slice(0, -1).join("/");
   for (const name of ["skeleton-truth.json", "header-truth.json"]) {
     try {
-      const payload = await requestJson(staticAssetPath(`models/${truthDir}/${name}`));
+      const payload = await requestJson(staticAssetPath(`models/${truthDir}/${name}`), { signal });
       if (payload) return payload;
     } catch {
+      signal?.throwIfAborted();
       // 该 sidecar 缺席，试下一个
     }
   }
@@ -82,19 +86,20 @@ export async function fetchBuiltinSkeletonTruthApi({ entry, modelId }) {
  * 由 `msv dump-source-ref --model <id>` 从 transformers meta 构型采集。
  * 文件可选——404 视为该模型未采集，返回 null，不编造链接。
  */
-export async function fetchBuiltinSourceRefApi({ entry, modelId }) {
-  const target = entry || (await findBuiltinModelEntry(modelId));
+export async function fetchBuiltinSourceRefApi({ entry, modelId, signal }) {
+  const target = entry || (await findBuiltinModelEntry(modelId, signal));
   if (!target) return null;
   try {
     const refDir = String(target.configPath).replace(/\\/g, "/").split("/").slice(0, -1).join("/");
-    return await requestJson(staticAssetPath(`models/${refDir}/source-ref.json`));
+    return await requestJson(staticAssetPath(`models/${refDir}/source-ref.json`), { signal });
   } catch {
+    signal?.throwIfAborted();
     return null;
   }
 }
 
-async function findBuiltinModelEntry(modelId) {
+async function findBuiltinModelEntry(modelId, signal) {
   if (!modelId) return null;
-  const catalog = await fetchBuiltinCatalogApi();
+  const catalog = await fetchBuiltinCatalogApi({ signal });
   return catalog.models.find((entry) => entry.modelId === modelId) || null;
 }

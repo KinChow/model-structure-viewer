@@ -354,7 +354,7 @@ trie（safetensors header）只做两件事：**给已适配模型提供精确�
 | **已适配** | 适配产物骨架 + trie 真值（完整） | 适配产物骨架 + config 推导数值，标 `value_source=derived` |
 | **未适配** | 仅 trie 层级与数值，**明确标注"未适配、无语义"** | **不出结构图**，提示需要适配 |
 
-"无 header"不是边缘场景：`cost/weights.js` 已把"无 safetensors / gated / 网络" 列为预期情况；`models/` 内置 catalog **只有 config.json，零 safetensors**；GGUF / `pytorch_model.bin` / `.pth` / MLX 格式模型永远读不到 safetensors header。
+"无 header"不是边缘场景：`model/checkpointTruth.js` 已把"无 safetensors / gated / 网络" 列为预期情况；`models/` 内置 catalog **只有 config.json，零 safetensors**；GGUF / `pytorch_model.bin` / `.pth` / MLX 格式模型永远读不到 safetensors header。
 
 **判据**：**禁止**用 generic 兜底给未适配模型编造一个看起来完整的结构图。未适配就显式说未适配。
 

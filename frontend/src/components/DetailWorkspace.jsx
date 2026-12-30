@@ -8,11 +8,13 @@ import DiagnosticsPanel from "./DiagnosticsPanel";
 import ExportTab from "./ExportTab";
 import RawConfigTab from "./RawConfigTab";
 import NodeDetailPanel from "./NodeDetailPanel";
-import { structureStatus } from "../diagnostics";
+import { isCheckpointOnly, structureStatus } from "../diagnostics";
 import { graphWeightCapacity } from "../cost/memory.js";
 import { COMPARISON_MODE } from "../diagram/compare.js";
 import { buildNodeLens } from "../diagram/lens.js";
-import { DEFAULT_COMPARE_PLAN, DEFAULT_LOADS, DEFAULT_PLAN } from "../cost/defaults.js";
+import { DEFAULT_COMPARE_PLAN, DEFAULT_LOADS } from "../cost/defaults.js";
+import { useWorkspaceCost } from "../hooks/useWorkspaceCost.js";
+import { t as translate } from "../i18n/format.js";
 import { useDeploymentDefaults } from "../hooks/useDeploymentDefaults.js";
 import { DEFAULT_EFFICIENCY } from "../cost/efficiency.js";
 import { graphChildren, graphNodeAt, graphViewNode } from "../structure/graph/selectors.js";
@@ -163,6 +165,8 @@ export default function DetailWorkspace({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  const checkpointOnly = isCheckpointOnly(structure);
+  const costStructure = checkpointOnly ? null : structure;
   const [activePhase, setActivePhase] = useState("prefill");
   const [activeMode, setActiveMode] = useState("centralized");
   const [activeMachineId, setActiveMachineId] = useState(chips?.[0]?.id || "");
@@ -172,34 +176,45 @@ export default function DetailWorkspace({
     nodes: activeNodes, setNodes: setActiveNodes,
     gpusPerNode: activeGpusPerNode, setGpusPerNode: setActiveGpusPerNode,
     recommendation: deploymentRecommendation, manual: deploymentManual, reset: resetDeployment,
-  } = useDeploymentDefaults({ structure, chip: activeChip, frameworkProfile });
+  } = useDeploymentDefaults({ structure: costStructure, chip: activeChip, frameworkProfile });
   const [activeLoads, setActiveLoads] = useState(DEFAULT_LOADS);
   const [comparisonMode, setComparisonMode] = useState(COMPARISON_MODE.OFF);
   const [compareChipId, setCompareChipId] = useState(chips?.[1]?.id || chips?.[0]?.id || "");
   const [comparePlan, setComparePlan] = useState(DEFAULT_COMPARE_PLAN);
   const [efficiency, setEfficiency] = useState(DEFAULT_EFFICIENCY);
-  const [costFitStatus, setCostFitStatus] = useState(null);
-  // M10-E：nodeLens 派生上移——原先是 ArchitectureTab useMemo 计算后经 onNodeLensChange effect 回写本组件 state 的双份状态，
-  // 现由输入 state 的归属方（本组件）直接派生，NodeDetailPanel 与 ArchitectureTab 共享同一份结果。
-  const lensPhase = activePhase ?? "prefill";
-  const lensChip = chips.find((entry) => entry.id === (activeMachineId ?? "")) || chips[0];
-  const lensPlan = activePlans?.[lensPhase] || DEFAULT_PLAN;
-  const lensLoad = activeLoads?.[lensPhase] || { batch: 1, sequence: 2048 };
+  const lensPhase = activeMode === "pd" ? activePhase : "prefill";
+  const analysis = useWorkspaceCost({
+    structure: costStructure, machine: activeChip, phase: lensPhase, mode: activeMode, plans: activePlans,
+    loads: activeLoads, nodes: activeNodes, gpusPerNode: activeGpusPerNode,
+    frameworkProfile, efficiency, visible: costOpen,
+  });
+  const { cost, config, nodeCosts, plan, load, pdFit, planFitsMemory, planFitsTopology, roofline, requiredGpus, totalGpus } = analysis;
+  const costFitStatus = cost && activeChip ? {
+    fit: planFitsTopology && planFitsMemory === true,
+    known: planFitsMemory != null,
+    phaseFits: activeMode === "pd" ? { prefill: pdFit?.prefill?.fit, decode: pdFit?.decode?.fit } : null,
+    totalVram: cost.memory.totalBytes,
+    capacity: activeChip.memory_bytes,
+    boundCategoryLabel: translate(language, `cost.boundCategory.${roofline?.bound || "unknown"}`),
+    requiredGpus,
+    totalGpus,
+  } : null;
+  const { batch, sequence } = load;
   const nodeLensResult = useMemo(
-    () => buildNodeLens(structure, lensChip, { phase: lensPhase, batch: lensLoad.batch, sequence: lensLoad.sequence, plan: lensPlan, efficiency: efficiency || DEFAULT_EFFICIENCY, frameworkProfile }),
-    [structure, lensChip, lensPhase, lensLoad, lensPlan, efficiency, frameworkProfile],
+    () => checkpointOnly ? null : buildNodeLens(structure, activeChip, { phase: lensPhase, batch, sequence, plan, efficiency, frameworkProfile, config, nodeCosts }),
+    [checkpointOnly, structure, activeChip, lensPhase, batch, sequence, plan, efficiency, frameworkProfile, config, nodeCosts],
   );
-  const nodeLens = nodeLensResult.nodes;
+  const nodeLens = nodeLensResult?.nodes;
   const t = language === "en" ? { export: "Export", raw: "Raw config", cost: "Cost & placement", fit: "fit", notFit: "not fit", unknown: "unknown", centralized: "Centralized", view: "View", vStructure: "Structure", vPlanning: "Capacity", vPerf: "Performance", vCustom: "Custom", panels: "Panels", pCost: "Cost", pInspector: "Details", pDiagnostics: "Diagnostics", abFit: "Fit", abMem: "Total VRAM", abBound: "Bound", abGpu: "GPUs" } : { export: "导出", raw: "原始配置", cost: "成本与部署", fit: "已适配", notFit: "不适配", unknown: "未知", centralized: "集中式", view: "视图", vStructure: "结构浏览", vPlanning: "容量规划", vPerf: "性能分析", vCustom: "自定义", panels: "面板", pCost: "成本", pInspector: "详情", pDiagnostics: "诊断", abFit: "装得下", abMem: "总显存", abBound: "瓶颈", abGpu: "需要 GPU" };
-  const rawJson = structure?.extra_config ? JSON.stringify(structure.extra_config, null, 2) : "";
-  // M10-E：selectedNode 改为本地派生（原先 App 派生后与 selectedNodePath 成对透传，语义重复）。
-  const selectedNode = selectedNodePath && structure?.graph
-    ? { node: structure.graph.nodes ? graphViewNode(structure.graph, selectedNodePath) : null, path: selectedNodePath }
-    : null;
-  const selectedData = selectedNode?.node || selectedNode;
-  const selectedPath = selectedNodePath || selectedNode?.path || null;
-  const parameterTotal = parameterTotalForStructure(structure);
-  const breadcrumbs = breadcrumbForPath(structure?.graph, selectedPath);
+  const rawJson = auxView === "raw" && structure?.extra_config ? JSON.stringify(structure.extra_config, null, 2) : "";
+  const graph = structure?.graph;
+  const selectedPath = selectedNodePath || null;
+  const selectedData = useMemo(
+    () => selectedPath ? graphViewNode(graph, selectedPath) : null,
+    [graph, selectedPath],
+  );
+  const parameterTotal = useMemo(() => parameterTotalForStructure(structure), [structure]);
+  const breadcrumbs = useMemo(() => breadcrumbForPath(graph, selectedPath), [graph, selectedPath]);
   const activeMachineName = chips?.find((chip) => chip.id === activeMachineId)?.name || "GPU";
   const activeNodeCount = activeNodes?.[activeMode === "pd" ? activePhase : "centralized"] || 1;
   const fitLabel = costFitStatus == null ? null : activeMode === "pd" && costFitStatus.phaseFits
@@ -209,10 +224,8 @@ export default function DetailWorkspace({
     ? costFitStatus.phaseFits.prefill === false || costFitStatus.phaseFits.decode === false ? "no-fit" : costFitStatus.phaseFits.prefill === true && costFitStatus.phaseFits.decode === true ? "fit" : "unknown"
     : costFitStatus?.fit ? "fit" : costFitStatus?.known ? "no-fit" : "unknown";
   const deploymentSummary = activeMode === "pd"
-    ? `PD · ${activeMachineName} · P ${activeNodes.prefill || 1}×${activeGpusPerNode} GPU · D ${activeNodes.decode || 1}×${activeGpusPerNode} GPU · ${activePhase}`
-    : `${activeMachineName} · ${activeNodeCount}×${activeGpusPerNode} GPU · ${language === "en" ? "using" : "使用"} ${lensPlan.tp * lensPlan.pp * lensPlan.dp} GPU`;
-  const changeActivePhase = (next) => { setCostFitStatus(null); setActivePhase(next); };
-  const changeActiveMode = (next) => { setCostFitStatus(null); setActiveMode(next); };
+    ? `PD · ${activeMachineName} · P ${activeNodes.prefill || 1}×${activeGpusPerNode} GPU · D ${activeNodes.decode || 1}×${activeGpusPerNode} GPU · ${lensPhase}`
+    : `${activeMachineName} · ${activeNodeCount}×${activeGpusPerNode} GPU · ${language === "en" ? "using" : "使用"} ${requiredGpus} GPU`;
   const selectSearchResult = (path) => {
     setInspectorCollapsed(false);
     onSelectNode(path);
@@ -221,13 +234,14 @@ export default function DetailWorkspace({
     <main className={`detail-page theme-${theme}${auxView ? " has-aux" : ""}`}>
       <DetailHeader structure={structure} sourceLabel={sourceLabel} language={language} onLanguageChange={onLanguageChange} onThemeChange={onThemeChange} theme={theme} onBack={onBack} onSettings={onSettings} />
       <section className="detail-summary"><SummaryChips structure={structure} sourceLabel={sourceLabel} language={language} /></section>
-      {showDiagnostics && <DiagnosticsPanel structure={structure} language={language} />}
+      {(showDiagnostics || checkpointOnly) && <DiagnosticsPanel structure={structure} language={language} />}
       <section className={`detail-layout${showInspector ? "" : " inspector-hidden"}`}>
-        <div className={`detail-main${costOpen ? " cost-open" : ""}`}>
+        <div className={`detail-main${!checkpointOnly && costOpen ? " cost-open" : ""}`}>
           <div className="detail-search-row"><StructureSearchBox value={searchTerm} onChange={onSearchChange} hitCount={matchedPaths.size} results={matchResults} onSelect={selectSearchResult} language={language} /><div className="detail-aux-actions"><button type="button" className={auxView === "export" ? "active" : ""} onClick={() => setAuxView(auxView === "export" ? null : "export")}>{t.export}</button><button type="button" className={auxView === "raw" ? "active" : ""} onClick={() => setAuxView(auxView === "raw" ? null : "raw")}>{t.raw}</button></div></div>
-          <div className="detail-view-presets" role="group" aria-label={t.view}><span className="detail-view-label">{t.view}</span>{[["structure", t.vStructure], ["planning", t.vPlanning], ["perf", t.vPerf], ["custom", t.vCustom]].map(([id, label]) => (<button key={id} type="button" className={viewPreset === id ? "active" : ""} aria-pressed={viewPreset === id} onClick={() => applyViewPreset(id)}>{label}</button>))}{viewPreset === "custom" ? <span className="detail-view-panels" role="group" aria-label={t.panels}><span className="detail-view-panels-label">{t.panels}</span>{[["cost", t.pCost, costOpen, () => { setCostOpen((v) => !v); markViewCustom(); }], ["inspector", t.pInspector, showInspector, () => { setShowInspector((v) => !v); markViewCustom(); }], ["diagnostics", t.pDiagnostics, showDiagnostics, () => { setShowDiagnostics((v) => !v); markViewCustom(); }]].map(([id, label, on, toggle]) => (<button key={id} type="button" className={on ? "active" : ""} aria-pressed={on} onClick={toggle}>{label}</button>))}</span> : null}</div>
-          {costFitStatus && <div className="detail-answer-bar" aria-label={t.answer || "summary"}><span className="ab-item"><i>{t.abFit}</i><b className={`detail-fit-status ${fitClass}`}>{fitLabel || t.unknown}</b></span><span className="ab-item"><i>{t.abMem}</i><b>{formatBytes(costFitStatus.totalVram)}{costFitStatus.capacity ? ` / ${formatBytes(costFitStatus.capacity)}` : ""}</b></span><span className="ab-item"><i>{t.abBound}</i><b>{costFitStatus.boundCategoryLabel || costFitStatus.boundLabel || t.unknown}</b></span>{costFitStatus.requiredGpus != null && <span className="ab-item"><i>{t.abGpu}</i><b>{costFitStatus.requiredGpus}{costFitStatus.totalGpus != null ? ` / ${costFitStatus.totalGpus}` : ""}</b></span>}</div>}<div className="detail-cost-toggle"><button type="button" onClick={() => { setCostOpen((value) => !value); markViewCustom(); }} aria-expanded={costOpen} aria-controls="detail-cost-panel"><span>{t.cost}</span><span className="detail-cost-summary">{activeMode === "pd" ? deploymentSummary : `${t.centralized} · ${deploymentSummary}`}</span>{fitLabel && <span className={`detail-fit-status ${fitClass}`}>{fitLabel}</span>}<span>{costOpen ? "−" : "+"}</span></button></div>
-          <div id="detail-cost-panel" className={`detail-cost-panel${costOpen ? "" : " is-collapsed"}`} aria-hidden={!costOpen}><CostSummary structure={structure} frameworkProfile={frameworkProfile} deploymentRecommendation={deploymentRecommendation} deploymentManual={deploymentManual} onResetDeployment={resetDeployment} chips={chips} onAddChip={onAddChip} language={language} onFitStatusChange={setCostFitStatus} lenses={activeLenses} onLensesChange={(next) => { setActiveLenses(next); markViewCustom(); }} phase={activePhase} onPhaseChange={changeActivePhase} mode={activeMode} onModeChange={changeActiveMode} plans={activePlans} onPlansChange={setActivePlans} nodes={activeNodes} onNodesChange={setActiveNodes} gpusPerNode={activeGpusPerNode} onGpusPerNodeChange={setActiveGpusPerNode} machineId={activeMachineId} onMachineIdChange={setActiveMachineId} loads={activeLoads} onLoadsChange={setActiveLoads} comparisonMode={comparisonMode} onComparisonModeChange={setComparisonMode} compareChipId={compareChipId} onCompareChipIdChange={setCompareChipId} comparePlan={comparePlan} onComparePlanChange={setComparePlan} efficiency={efficiency} onEfficiencyChange={setEfficiency} /></div>
+          {!checkpointOnly && <div className="detail-view-presets" role="group" aria-label={t.view}><span className="detail-view-label">{t.view}</span>{[["structure", t.vStructure], ["planning", t.vPlanning], ["perf", t.vPerf], ["custom", t.vCustom]].map(([id, label]) => (<button key={id} type="button" className={viewPreset === id ? "active" : ""} aria-pressed={viewPreset === id} onClick={() => applyViewPreset(id)}>{label}</button>))}{viewPreset === "custom" ? <span className="detail-view-panels" role="group" aria-label={t.panels}><span className="detail-view-panels-label">{t.panels}</span>{[["cost", t.pCost, costOpen, () => { setCostOpen((v) => !v); markViewCustom(); }], ["inspector", t.pInspector, showInspector, () => { setShowInspector((v) => !v); markViewCustom(); }], ["diagnostics", t.pDiagnostics, showDiagnostics, () => { setShowDiagnostics((v) => !v); markViewCustom(); }]].map(([id, label, on, toggle]) => (<button key={id} type="button" className={on ? "active" : ""} aria-pressed={on} onClick={toggle}>{label}</button>))}</span> : null}</div>}
+          {costFitStatus && <div className="detail-answer-bar" aria-label={t.answer || "summary"}><span className="ab-item"><i>{t.abFit}</i><b className={`detail-fit-status ${fitClass}`}>{fitLabel || t.unknown}</b></span><span className="ab-item"><i>{t.abMem}</i><b>{formatBytes(costFitStatus.totalVram)}{costFitStatus.capacity ? ` / ${formatBytes(costFitStatus.capacity)}` : ""}</b></span><span className="ab-item"><i>{t.abBound}</i><b>{costFitStatus.boundCategoryLabel || costFitStatus.boundLabel || t.unknown}</b></span>{costFitStatus.requiredGpus != null && <span className="ab-item"><i>{t.abGpu}</i><b>{costFitStatus.requiredGpus}{costFitStatus.totalGpus != null ? ` / ${costFitStatus.totalGpus}` : ""}</b></span>}</div>}
+          {!checkpointOnly && <div className="detail-cost-toggle"><button type="button" onClick={() => { setCostOpen((value) => !value); markViewCustom(); }} aria-expanded={costOpen} aria-controls="detail-cost-panel"><span>{t.cost}</span><span className="detail-cost-summary">{activeMode === "pd" ? deploymentSummary : `${t.centralized} · ${deploymentSummary}`}</span>{fitLabel && <span className={`detail-fit-status ${fitClass}`}>{fitLabel}</span>}<span>{costOpen ? "−" : "+"}</span></button></div>}
+          {!checkpointOnly && <div id="detail-cost-panel" className={`detail-cost-panel${costOpen ? "" : " is-collapsed"}`} aria-hidden={!costOpen}><CostSummary structure={structure} frameworkProfile={frameworkProfile} deploymentRecommendation={deploymentRecommendation} deploymentManual={deploymentManual} onResetDeployment={resetDeployment} chips={chips} onAddChip={onAddChip} language={language} analysis={analysis} visible={costOpen} lenses={activeLenses} onLensesChange={(next) => { setActiveLenses(next); markViewCustom(); }} phase={lensPhase} onPhaseChange={setActivePhase} mode={activeMode} onModeChange={setActiveMode} plans={activePlans} onPlansChange={setActivePlans} nodes={activeNodes} onNodesChange={setActiveNodes} gpusPerNode={activeGpusPerNode} onGpusPerNodeChange={setActiveGpusPerNode} machineId={activeMachineId} onMachineIdChange={setActiveMachineId} loads={activeLoads} onLoadsChange={setActiveLoads} comparisonMode={comparisonMode} onComparisonModeChange={setComparisonMode} compareChipId={compareChipId} onCompareChipIdChange={setCompareChipId} comparePlan={comparePlan} onComparePlanChange={setComparePlan} efficiency={efficiency} onEfficiencyChange={setEfficiency} /></div>}
           <ArchitectureTab
             structure={structure}
             frameworkProfile={frameworkProfile}
@@ -235,8 +249,9 @@ export default function DetailWorkspace({
             chips={chips}
             onAddChip={onAddChip}
             compactControls
+            costAvailable={!checkpointOnly}
             diagram={{ zoom, fitNonce, onFit, selectedPath, matchedPaths, expandedGroups, searchActive: Boolean(searchTerm.trim()), onSelectNode, onToggleGroup: onToggleLayerPath, onExpandAllGroups: onExpandAllLayers, onCollapseAllGroups: onCollapseAllLayers, focusPath, onFocusPathChange: setFocusPath }}
-            cost={{ activeLenses, activePhase, onPhaseChange: changeActivePhase, activeMode, activePlans, onPlanChange: setActivePlans, activeNodes, gpusPerNode: activeGpusPerNode, activeMachineId, onMachineChange: setActiveMachineId, activeLoads, nodeLensResult, comparisonMode, onComparisonModeChange: setComparisonMode, compareChipId, onCompareChipIdChange: setCompareChipId, comparePlan, onComparePlanChange: setComparePlan, efficiency, onEfficiencyChange: setEfficiency }}
+            cost={{ activeLenses: checkpointOnly ? new Set() : activeLenses, activePhase: lensPhase, onPhaseChange: setActivePhase, activeMode, activePlans, onPlanChange: setActivePlans, activeNodes, gpusPerNode: activeGpusPerNode, activeMachineId, onMachineChange: setActiveMachineId, activeLoads, nodeLensResult, config, nodeCosts, comparisonMode: checkpointOnly ? COMPARISON_MODE.OFF : comparisonMode, onComparisonModeChange: setComparisonMode, compareChipId, onCompareChipIdChange: setCompareChipId, comparePlan, onComparePlanChange: setComparePlan, efficiency, onEfficiencyChange: setEfficiency }}
           />
           {auxView === "export" && <div className="detail-aux-panel" ref={auxPanelRef}><ExportTab format={exporter.format} onFormatChange={exporter.setFormat} text={exporter.text} language={language} /></div>}
           {auxView === "raw" && <div className="detail-aux-panel" ref={auxPanelRef}><RawConfigTab rawJson={rawJson} language={language} /></div>}

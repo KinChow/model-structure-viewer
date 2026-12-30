@@ -26,6 +26,15 @@ test("cross-container edge is decomposed at the common ancestor without changing
   }]);
 });
 
+test("sibling routes are left to the common layout owner", () => {
+  const result = buildElkHierarchyEdges(graph(
+    ["root", "root.0", "root.1"],
+    [["root.0", "root.1"]],
+  ));
+  assert.equal(result.partsByOwner.size, 0);
+  assert.equal(result.segmentsByEdge.size, 0);
+});
+
 test("edge to its ancestor terminates on the ancestor border port", () => {
   const result = buildElkHierarchyEdges(graph(
     ["root", "root.0", "root.0.0", "root.0.0.0"],

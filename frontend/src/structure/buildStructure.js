@@ -3,7 +3,7 @@ import { resolveArchitecture } from "./registry/resolveArchitecture.js";
 import { buildNetwork } from "./models/index.js";
 import { createStructureIr } from "./ir/createStructureIr.js";
 import { materializeModelStructure } from "./materializers/modelStructure.js";
-import { mtpTensorCount } from "../cost/weights.js";
+import { mtpTensorCount } from "../model/checkpointTensors.js";
 import { ssmDtypeForFramework } from "../frameworkProfiles.js";
 import { recipeStateKind } from "./archs/index.js";
 export { FRAMEWORK_PROFILES } from "../frameworkProfiles.js";
@@ -59,7 +59,11 @@ export function buildStructureFromArtifacts(artifacts, options = {}) {
     checkpointTruthMethod: artifacts.checkpointTruth?.method || null,
     checkpointTruthError: artifacts.checkpointTruthError,
     configEndpoint: artifacts.configEndpoint,
+    configRevision: artifacts.configRevision,
+    configCommit: artifacts.configCommit,
     checkpointTruthEndpoint: artifacts.checkpointTruthEndpoint,
+    checkpointTruthRevision: artifacts.checkpointTruthRevision,
+    checkpointTruthCommit: artifacts.checkpointTruthCommit,
     sourceRef: artifacts.sourceRef || null,
     frameworkProfile: options.frameworkProfile,
   });

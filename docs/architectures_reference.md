@@ -20,16 +20,16 @@
 > 事实源 = `frontend/src/structure/models/index.js` 的 `MODELS`
 >（key=`architectures[0]` 原字符串，对标 vLLM `_TEXT_GENERATION_MODELS` / SGLang `_ModelRegistry.models`）+
 > `structure/archs/index.js` 的 `ARCH_RECIPES`（类名 / 路径例外）。
-> `catalog 命中` = 60 个内置模型的精确计数。
+> `catalog 命中` = 69 个内置模型的精确计数。
 
-## MODELS 注册表（17 条）
+## MODELS 注册表（18 条）
 
 | architectures[0] | catalog 命中 |
 |---|---|
 | `DeepseekV3ForCausalLM` | 6 |
 | `DeepseekV32ForCausalLM` | 1 |
 | `DeepseekV4ForCausalLM` | 5 |
-| `DeepseekV41ForCausalLM` | 1 |
+| `DeepseekV41ForCausalLM` | 3 |
 | `Glm4MoeForCausalLM` | 1 |
 | `GlmMoeDsaForCausalLM` | 6 |
 | `Qwen3ForCausalLM` | 0 |
@@ -38,13 +38,14 @@
 | `Qwen3_5MoeForCausalLM` | 2 |
 | `Qwen3MoeForCausalLM` | 0 |
 | `Qwen4ExpForConditionalGeneration` | 2 |
+| `Qwen4MoeForConditionalGeneration` | 2 |
 | `KimiK25ForConditionalGeneration` | 3 |
 | `KimiK3ForConditionalGeneration` | 1 |
 | `Glm5NextForConditionalGeneration` | 2 |
 | `MiniMaxM2ForCausalLM` | 1 |
-| `MiniMaxM3SparseForConditionalGeneration` | 2 |
+| `MiniMaxM3SparseForConditionalGeneration` | 3 |
 
-## 配方表 ARCH_RECIPES（15 条）
+## 配方表 ARCH_RECIPES（16 条）
 
 > 四个配方位（normMode / linearAttentionMode / visionInternalMerger / sharedExpertsAreFused）在 config 里没有对应字段，属人工登记的
 > 家族知识（archs/index.js 头注：显式声明比藏在 `model_type.includes(...)` 里诚实）；
@@ -67,5 +68,6 @@
 | `Qwen3_5MoeForCausalLM` | `gemma_rmsnorm` | `qwen3_5` | — | — | — | — | — | — | — | `Qwen3_5MoeSparseMoeBlock` | — | — | `Qwen3_5MoeDecoderLayer` | — | — | — | — | — | — | — | — | — | — | — | — | `Qwen3_5MoeMLP` | `Qwen3_5MoeRMSNorm` | `linear=Qwen3_5MoeGatedDeltaNet, qwen35_full=Qwen3_5MoeAttention` | — | — | — | — | — | — | — | — | — | — | — | `linear=linear_attn` | — | — | — | — | — | — | — |
 | `Qwen3_5MoeForConditionalGeneration` | `gemma_rmsnorm` | `qwen3_5` | ✓ | — | `placeholder_scatter` | `visual` | — | — | — | `Qwen3_5MoeSparseMoeBlock` | — | — | `Qwen3_5MoeDecoderLayer` | `Qwen3_5MoeTextModel` | — | — | — | — | — | — | `Qwen3_5VisionBlock` | `Qwen3_5VisionModel` | `Qwen3_5VisionPatchMerger` | `blocks` | — | `Qwen3_5MoeMLP` | `Qwen3_5MoeRMSNorm` | `linear=Qwen3_5MoeGatedDeltaNet, qwen35_full=Qwen3_5MoeAttention` | — | — | — | — | — | — | — | — | — | — | — | `linear=linear_attn` | — | — | — | — | — | — | — |
 | `Qwen4ExpForConditionalGeneration` | — | `qwen4_exp` | ✓ | — | `placeholder_scatter` | `visual` | — | — | — | `Qwen4ExpTextSparseMoeBlock` | — | — | `Qwen4ExpTextDecoderLayer` | — | — | — | — | — | — | — | `Qwen3_5VisionBlock` | `Qwen3_5VisionModel` | `Qwen3_5VisionPatchMerger` | `blocks` | — | `Qwen4ExpTextMLP` | `Qwen4ExpTextRMSNorm` | `linear=Qwen4ExpTextGatedDeltaNet, qsa=Qwen4ExpTextAttention, gqa=Qwen4ExpTextAttention` | — | — | — | — | — | — | — | — | — | — | — | `linear=linear_attn` | ✓ | `bilinear` | ✓ | — | `Qwen4ExpTextGatedResidual` | `hyper_connection` | `Qwen4ExpTextPLELayer` |
+| `Qwen4MoeForConditionalGeneration` | — | `qwen4_exp` | ✓ | — | `placeholder_scatter` | `visual` | — | — | — | `Qwen4MoeTextSparseMoeBlock` | — | — | `Qwen4MoeTextDecoderLayer` | — | — | — | — | — | — | — | `Qwen4MoeVisionBlock` | `Qwen4MoeVisionModel` | `Qwen4MoeVisionPatchMerger` | `blocks` | — | `Qwen4MoeTextMLP` | `Qwen4MoeTextRMSNorm` | `linear=Qwen4MoeTextGatedDeltaNet, qsa=Qwen4MoeTextAttention, gqa=Qwen4MoeTextAttention` | — | — | — | — | — | — | — | — | — | — | — | `linear=linear_attn` | ✓ | `bilinear` | ✓ | — | `Qwen4MoeTextGatedResidual` | `hyper_connection` | `Qwen4MoeTextPLELayer` |
 
 <!-- END GENERATED: architectures -->

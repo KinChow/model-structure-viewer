@@ -162,34 +162,35 @@ export function etaDisclosureModel({ english = false } = {}) {
   };
 }
 
-/**
- * M11-P1-5：checkpoint 真值获取过程的上界面模型。数据全部来自
- * structure.source（modelStructure.js 写入），不做推断。
- * 关键场景：请求 huggingface 失败后静默切到 modelscope——
- * checkpoint_truth 仍为 "available"，但 config_endpoint ≠
- * checkpoint_truth_endpoint 且 checkpoint_truth_error 保留真实异常文本。
- * @param {{checkpoint_truth?: string, checkpoint_truth_error?: string|null,
- *           config_endpoint?: string|null, checkpoint_truth_endpoint?: string|null}|null|undefined} source
- */
+/** Report checkpoint provenance and whether it can contribute to the graph. */
 export function checkpointTruthModel(source, { english = false } = {}) {
   const status = source?.checkpoint_truth || null;
   const error = source?.checkpoint_truth_error || null;
   const configEndpoint = source?.config_endpoint || null;
   const truthEndpoint = source?.checkpoint_truth_endpoint || null;
   const fallback = truthEndpoint != null && configEndpoint != null && truthEndpoint !== configEndpoint;
-  const show = Boolean(error) || fallback || status === "unavailable" || status === "empty";
+  const unverified = status === "unverified";
+  const show = Boolean(error) || fallback || unverified || status === "unavailable" || status === "empty";
   if (!show) return { show: false, status, error, configEndpoint, truthEndpoint, fallback, tone: null, headline: null, meta: null };
   const language = lang({ english });
-  const tone = status === "available" ? "warn" : "error";
-  const headline = fallback
+  const tone = status === "available" || unverified ? "warn" : "error";
+  const headline = unverified
+    ? t(language, "cost.checkpoint.unverified")
+    : fallback && status === "available"
     ? t(language, "cost.checkpoint.fallback", { truthEndpoint, configEndpoint })
     : status === "empty"
       ? t(language, "cost.checkpoint.empty")
       : t(language, "cost.checkpoint.unavailable");
-  const meta = [configEndpoint, truthEndpoint].filter(Boolean).length > 0
+  const configRevision = source?.config_commit || source?.config_revision;
+  const truthRevision = source?.checkpoint_truth_commit || source?.checkpoint_truth_revision;
+  const provenance = (endpoint, revision, unknownKey) => {
+    const name = endpoint ?? t(language, unknownKey);
+    return revision ? `${name}@${revision}` : name;
+  };
+  const meta = configEndpoint || truthEndpoint
     ? t(language, "cost.checkpoint.meta", {
-      configEndpoint: configEndpoint ?? t(language, "cost.checkpoint.configUnknown"),
-      truthEndpoint: truthEndpoint ?? t(language, "cost.checkpoint.truthMissing"),
+      configEndpoint: provenance(configEndpoint, configRevision, "cost.checkpoint.configUnknown"),
+      truthEndpoint: provenance(truthEndpoint, truthRevision, "cost.checkpoint.truthMissing"),
     })
     : null;
   return { show: true, status, error, configEndpoint, truthEndpoint, fallback, tone, headline, meta };
@@ -252,17 +253,18 @@ export function diagnosticsModel(diagnostics, { english = false } = {}) {
     ?? diagnostics?.graph_ambiguous_truth_matches
     ?? [];
   const strategy = diagnostics?.strategy || "no-truth";
-  const adapted = strategy === "template+truth" || strategy === "template+header-truth";
+  const adapted = ["template+truth", "template+truth-file", "template+header-truth"].includes(strategy);
   // M11-P0-3：collectDiagnostics 产出的模板级信号此前零消费者——不支持的
   // 模型静默画出假图。§3.3：unsupported 必须显式告警。
   const unsupported = diagnostics?.unsupported ?? [];
   const warnings = diagnostics?.warnings ?? [];
+  const skeleton = strategy === "skeleton-truth" || strategy === "skeleton-truth-file";
   return {
     strategy,
     // §4.5：skeleton-truth = 未适配结构，图来自 checkpoint 骨架，无语义绑定
     banner: adapted ? null : {
-      skeleton: strategy === "skeleton-truth",
-      text: strategy === "skeleton-truth"
+      skeleton,
+      text: skeleton
         ? t(language, "cost.diag.skeletonBanner")
         : strategy === "no-truth"
           ? t(language, "cost.diag.noTruthBanner")

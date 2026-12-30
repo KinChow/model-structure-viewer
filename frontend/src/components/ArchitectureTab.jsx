@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import StructureDiagram from "../diagram/ReactFlowStructureDiagram";
 import EmptyState from "./EmptyState";
 import { PUBLIC_CHIPS } from "../cost/chips/public.js";
@@ -88,6 +88,7 @@ function ArchitectureTab({
   chips = PUBLIC_CHIPS,
   onAddChip,
   compactControls = false,
+  costAvailable = true,
   // M10-E：props 收敛——diagram 聚合画布/分组联动透传，cost 聚合部署与对比分析的状态及 setter。
   diagram = {},
   cost = {},
@@ -120,6 +121,8 @@ function ArchitectureTab({
     onMachineChange,
     activeLoads,
     nodeLensResult,
+    config,
+    nodeCosts,
     comparisonMode: controlledComparisonMode,
     onComparisonModeChange,
     compareChipId: controlledCompareChipId,
@@ -140,9 +143,10 @@ function ArchitectureTab({
   const [formulaHoveredPath, setFormulaHoveredPath] = useState(null);
   const [diagramHoveredPath, setDiagramHoveredPath] = useState(null);
   const [formulaOpen, setFormulaOpen] = useState(false);
-  const compareScrollGroup = useRef(new Map());
+  const scrollSync = useMemo(() => ({ group: new Map() }), []);
   const advancedOpen = !compactControls;
   const [canvasFocus, setCanvasFocus] = useState(false);
+  const exitCanvasFocus = useCallback(() => setCanvasFocus(false), []);
   const [exportStatus, setExportStatus] = useState(null);
   const exportTimer = useRef(null);
   useEffect(() => () => { if (exportTimer.current) clearTimeout(exportTimer.current); }, []);
@@ -167,7 +171,7 @@ function ArchitectureTab({
   const changeComparePlan = (next) => onComparePlanChange?.(next);
   const changeEfficiency = (next) => onEfficiencyChange?.(next);
   const formulaLinks = useMemo(() => collectFormulaLinks(structure?.graph), [structure]);
-  const chip = chips.find((entry) => entry.id === chipId) || chips[0];
+  const chip = costAvailable ? (chips.find((entry) => entry.id === chipId) || chips[0]) : null;
   const candidateChip = chips.find((entry) => entry.id === compareChipId) || chips[1] || chips[0];
   const primaryScenario = useMemo(
     () => ({ chip, plan }),
@@ -193,12 +197,14 @@ function ArchitectureTab({
         phase,
         batch: load.batch,
         sequence: load.sequence,
+        config,
+        nodeCosts,
         plan: compareScenario.plan,
         efficiency,
         frameworkProfile,
       })
       : null,
-    [structure, compareScenario, phase, load.batch, load.sequence, efficiency, frameworkProfile],
+    [structure, compareScenario, phase, load.batch, load.sequence, efficiency, frameworkProfile, config, nodeCosts],
   );
   // M10-E：基准 lens 派生上移至 DetailWorkspace（与其输入 state 同址），经 cost.nodeLensResult 传入，
   // 消除原先「useMemo 计算 → effect 回写父组件 state」的双份状态。
@@ -294,8 +300,8 @@ function ArchitectureTab({
     onFit,
     activeLenses,
     focusMode: canvasFocus,
-    onExitFocus: () => setCanvasFocus(false),
-    scrollSync: { group: compareScrollGroup.current },
+    onExitFocus: exitCanvasFocus,
+    scrollSync,
     language,
     focusPath,
     onFocusPathChange,
@@ -312,7 +318,7 @@ function ArchitectureTab({
         <div className="toolbar-actions">
           <button type="button" onClick={() => setCanvasFocus((value) => !value)}>{canvasFocus ? ui.exitFocus : ui.focus}</button>
           {(focusPath || focusTopLevelPath(selectedPath)) && <button type="button" onClick={() => onFocusPathChange?.(focusPath ? null : focusTopLevelPath(selectedPath))}>{focusPath ? ui.closeModule : ui.openModule}</button>}
-          {advancedOpen && <div className="toolbar-analysis" aria-label={ui.analysis}>
+          {costAvailable && advancedOpen && <div className="toolbar-analysis" aria-label={ui.analysis}>
           {!compactControls && <label className="lens-control">GPU<select value={chip?.id || ""} onChange={(event) => changeChip(event.target.value)}>{chips.map((entry) => <option key={entry.id} value={entry.id}>{chipOptionText(entry)}</option>)}</select></label>}
           {!compactControls && <>
             {activeMode === "pd" && <label className="lens-control">{ui.phase}<select value={phase} onChange={(event) => changePhase(event.target.value)}><option value="prefill">Prefill</option><option value="decode">Decode</option></select></label>}
@@ -361,14 +367,14 @@ function ArchitectureTab({
           {exportStatus && <span className="export-status" role="status" aria-live="polite">{exportStatus === "ok" ? ui.exportOk : exportStatus === "empty" ? ui.exportEmpty : ui.exportFail}</span>}
         </div>
       </div>
-      <div className="diagram-lens-status" aria-label="Active Cost Lens">
+      {costAvailable && <div className="diagram-lens-status" aria-label="Active Cost Lens">
         <span className="lens-status-mode">{activeMode === "pd" ? "PD" : english ? "Centralized" : "集中式"}</span>
         <span>{chip?.name || "Unknown GPU"}</span>
         {activeMode === "pd" && <span>{phase}</span>}
         <span>{activeNodes?.[activeMode === "pd" ? phase : "centralized"] || 1} {activeNodes?.[activeMode === "pd" ? phase : "centralized"] === 1 ? (english ? "node" : "节点") : (english ? "nodes" : "节点")} × {gpusPerNode} GPU</span>
         <span>TP{plan.tp} / PP{plan.pp || 1} / EP{plan.ep} / DP{plan.dp || 1}</span>
         <span>{english ? "Cost Lens" : "成本 Lens"}: {["compute", "memory", "vram"].filter((id) => activeLenses.has(id)).map((id) => id === "vram" ? "VRAM" : id === "memory" ? (english ? "Memory traffic" : "访存流量") : "Compute").join(" · ") || "None"}</span>
-      </div>
+      </div>}
       <div className="diagram-legend" aria-label={language === "en" ? "Node and edge legend" : "节点与连线图例"}>{[["model", language === "en" ? "Container" : "容器"], ["embedding", "Embedding"], ["attention", "Attention"], ["mlp", "MLP / MoE"], ["output", language === "en" ? "Output" : "输出"]].map(([kind, label]) => <span key={kind}><i className={`legend-dot ${kind}`} />{label}</span>)}<span><i className="legend-frame structure" />{language === "en" ? "Structure containers" : "结构容器"}</span><span><i className="legend-line dataflow" />{language === "en" ? "Data flow" : "数据流"}</span><span><i className="legend-line selected-path" />{language === "en" ? "Selected path" : "选中路径"}</span><span><i className="legend-dot selected-node" />{language === "en" ? "Path nodes" : "路径节点"}</span></div>
       {formulaLinks.length > 0 && <div className={`formula-strip${formulaOpen ? " is-open" : ""}`} aria-label={language === "en" ? "Formula index" : "公式索引"}>
         <button type="button" className="formula-strip-toggle" aria-expanded={formulaOpen} aria-controls="formula-index-items" onClick={() => setFormulaOpen((value) => !value)}>

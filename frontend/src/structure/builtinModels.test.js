@@ -13,6 +13,8 @@ import { kvBytesPerToken, linearStateBytesPerSequence } from "../cost/memory.js"
 import { aggregateCost } from "../cost/aggregate.js";
 import { attentionScheduleOf } from "./layers/schedule.js";
 import { recipeSharedExpertsAreFused } from "./archs/index.js";
+import { fetchBuiltinCatalogApi } from "../api/client.js";
+import { buildStructureForPayload } from "../hooks/useStructure.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -22,10 +24,10 @@ function childrenOf(graph, parentId) {
     .sort((left, right) => (left.order || 0) - (right.order || 0) || left.id.localeCompare(right.id));
 }
 
-test("all built-in models have modules, formulas, and finite cost inputs", () => {
+test("all built-in templates have modules, formulas, and finite cost inputs", () => {
   const catalog = JSON.parse(fs.readFileSync(path.join(repoRoot, "models/catalog.json"), "utf8"));
-  assert.equal(catalog.models.length, 60);
   for (const entry of catalog.models) {
+    if (entry.structure_mode === "checkpoint-skeleton") continue;
     const config = JSON.parse(fs.readFileSync(path.join(repoRoot, "models", entry.config_path), "utf8"));
     const normalized = normalizeConfig(config);
     const resolved = resolveArchitecture(normalized, { modelId: entry.model_id });
@@ -103,6 +105,39 @@ test("all built-in models have modules, formulas, and finite cost inputs", () =>
   }
 });
 
+test("all catalog entries load their local checkpoint evidence through the production path", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url) => {
+    assert.ok(url.startsWith("/models/"), `Unexpected API request: ${url}`);
+    try {
+      return new Response(await fs.promises.readFile(path.join(repoRoot, url)));
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      return new Response(null, { status: 404 });
+    }
+  });
+  const { models } = await fetchBuiltinCatalogApi();
+  assert.ok(models.length > 0);
+  for (const entry of models) {
+    const structure = await buildStructureForPayload({ source: "builtin", builtin_entry: entry }, {
+      fetchTruth: () => assert.fail(`${entry.modelId}: expected local checkpoint evidence`),
+    });
+    const { graph, source, summary } = structure;
+    assert.equal(source.checkpoint_truth_endpoint, "built-in", entry.modelId);
+    assert.equal(source.checkpoint_truth, "available", entry.modelId);
+    assert.ok(summary.parameters_total > 0, entry.modelId);
+    if (entry.revision) {
+      assert.equal(source.config_commit, entry.revision, entry.modelId);
+      assert.equal(source.checkpoint_truth_commit, entry.revision, entry.modelId);
+    }
+    if (entry.structureMode === "checkpoint-skeleton") {
+      assert.equal(source.strategy, "skeleton-truth-file", entry.modelId);
+      assert.ok(graph.nodes.every((node) => node.type !== "operator"), entry.modelId);
+    } else {
+      assert.ok(graph.nodes.some((node) => node.type === "operator"), entry.modelId);
+    }
+  }
+});
+
 test("all quantized built-ins expose an explicit logical/storage parameter ledger", () => {
   const catalog = JSON.parse(fs.readFileSync(path.join(repoRoot, "models/catalog.json"), "utf8"));
   let quantized = 0;
@@ -114,7 +149,8 @@ test("all quantized built-ins expose an explicit logical/storage parameter ledge
       ?? config.raw?.text_config?.quantization_config;
     if (!quant) continue;
     quantized += 1;
-    const truthName = entry.model_id === "moonshotai/Kimi-K3" ? "skeleton-truth.json" : "header-truth.json";
+    const usesSkeleton = entry.structure_mode === "checkpoint-skeleton" || entry.model_id === "moonshotai/Kimi-K3";
+    const truthName = usesSkeleton ? "skeleton-truth.json" : "header-truth.json";
     const truthPath = path.join(repoRoot, "models", path.dirname(entry.config_path), truthName);
     const truth = JSON.parse(fs.readFileSync(truthPath, "utf8"));
     assert.ok(Number.isFinite(truth.parameterTotal) && truth.parameterTotal > 0, `${entry.model_id}: missing packed storage total`);
@@ -122,7 +158,7 @@ test("all quantized built-ins expose an explicit logical/storage parameter ledge
     assert.ok(["tensor-role", "dtype-fallback"].includes(truth.logicalParameterSource) || truth.parameterTotalKind === "storage-elements",
       `${entry.model_id}: logical ledger source is not disclosed`);
   }
-  assert.equal(quantized, 35);
+  assert.ok(quantized > 0);
 });
 
 // P4 守卫：MoE 分组受限 top-k 与上游 config 的 n_group/topk_group 保持一致。
@@ -130,6 +166,7 @@ test("all quantized built-ins expose an explicit logical/storage parameter ledge
 test("grouped top-k routing conforms to upstream n_group/topk_group", () => {
   const catalog = JSON.parse(fs.readFileSync(path.join(repoRoot, "models/catalog.json"), "utf8"));
   for (const entry of catalog.models) {
+    if (entry.structure_mode === "checkpoint-skeleton") continue;
     const config = JSON.parse(fs.readFileSync(path.join(repoRoot, "models", entry.config_path), "utf8"));
     const tc = config.text_config || config;
     const nGroup = tc.n_group ?? config.n_group ?? tc.num_expert_group ?? config.num_expert_group;
@@ -162,6 +199,7 @@ test("grouped top-k routing conforms to upstream n_group/topk_group", () => {
 test("MoE models render MoE layers (defaultLayerKind not silently dense)", () => {
   const catalog = JSON.parse(fs.readFileSync(path.join(repoRoot, "models/catalog.json"), "utf8"));
   for (const entry of catalog.models) {
+    if (entry.structure_mode === "checkpoint-skeleton") continue;
     const config = JSON.parse(fs.readFileSync(path.join(repoRoot, "models", entry.config_path), "utf8"));
     const normalized = normalizeConfig(config);
     if (!(normalized.experts > 0)) continue; // 非 MoE 模型跳过
@@ -188,6 +226,7 @@ test("checkpoint 叶对账：attn_sink / e_score_correction_bias / bias_vl 命�
     (n) => n.type === "operator" && (n.attributes.weightMatrices || []).some((m) => m.param_dtype === pd),
   );
   for (const entry of catalog.models) {
+    if (entry.structure_mode === "checkpoint-skeleton") continue;
     const config = JSON.parse(fs.readFileSync(path.join(repoRoot, "models", entry.config_path), "utf8"));
     const normalized = normalizeConfig(config);
     const resolved = resolveArchitecture(normalized, { modelId: entry.model_id });

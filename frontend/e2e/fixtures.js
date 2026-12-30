@@ -30,3 +30,24 @@ export async function waitForLayout(page, timeout = 60_000) {
   await expect(page.locator(".react-flow-diagram"))
     .toHaveAttribute("data-layout-ready", "true", { timeout });
 }
+
+// Search and select by the published graph path so tests can inspect a node
+// or its edges even when it starts outside the canvas viewport.
+export async function focusDiagramNode(page, node) {
+  const search = page.locator(".search-box input");
+  await search.fill(node.name);
+  const path = `${node.id} · ${node.type}`;
+  await page.getByRole("option").filter({ has: page.getByText(path, { exact: true }) }).click();
+  await search.fill("");
+  await waitForLayout(page);
+  await expect(page.locator(`.react-flow__node[data-id="${node.id}"], .react-flow__node[data-id="frame-${node.id}"]`)).toHaveCount(1);
+}
+
+export async function expectDiagramEdge(page, graph, edge) {
+  expect(edge).toBeTruthy();
+  const route = page.locator(`.react-flow__edge[data-id="${edge.id}"] path.react-flow__edge-path`);
+  if (!(await route.count())) {
+    await focusDiagramNode(page, graph.nodes.find((node) => node.id === edge.target));
+  }
+  await expect(route).toHaveAttribute("d", /^M/);
+}

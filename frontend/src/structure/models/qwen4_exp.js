@@ -39,7 +39,7 @@ function fcEmbeddingFcHidden(id, normalized) {
   ];
 }
 
-function qwen4ExpMultiTokenPredictor(id, normalized) {
+function qwen4MultiTokenPredictor(id, normalized, layerPath) {
   const shapes = tensorShapes(normalized);
   const dims = tensorDims(normalized);
   const count = mtpModuleCount(normalized);
@@ -61,8 +61,8 @@ function qwen4ExpMultiTokenPredictor(id, normalized) {
         ["fc_embedding", "embedding_expand"],
         ["embedding_expand", "input_add"],
         ["fc_hidden", "input_add"],
-        ["input_add", "layer"],
-        ["layer", "hyper_connection_mixer"],
+        ["input_add", layerPath],
+        [layerPath, "hyper_connection_mixer"],
       ],
       ...shapeFlow(shapes.hidden, shapes.hidden),
     },
@@ -76,7 +76,7 @@ function qwen4ExpMultiTokenPredictor(id, normalized) {
         checkpoint_module: false, formula: "R_i = fc_hidden(norm(R)_i) + fc_embedding(norm(E))",
       }, { input: [-1, -1, normalized.hiddenSize * normalized.hyperConnectionCount],
         output: [-1, -1, normalized.hiddenSize * normalized.hyperConnectionCount] }),
-      mtpBlock(`${id}.layer`, normalized, {
+      mtpBlock(`${id}.${layerPath}`, normalized, {
         layerKind,
         attentionKind: "qsa",
         layerIndex: normalized.layers || 0,
@@ -88,15 +88,20 @@ function qwen4ExpMultiTokenPredictor(id, normalized) {
   ), dims.hidden, dims.hidden);
 }
 
-function qwen4ExpDraft(normalized) {
-  if (!mtpModuleCount(normalized)) return null;
-  return qwen4ExpMultiTokenPredictor("mtp", normalized);
-}
-
-export function assembleQwen4Exp(resolved, normalized) {
-  const draft = qwen4ExpDraft(normalized);
+function assembleQwen4Network(resolved, normalized, draftLayerPath) {
+  const draft = mtpModuleCount(normalized)
+    ? qwen4MultiTokenPredictor("mtp", normalized, draftLayerPath) : null;
   const opts = { draft };
   return normalized.hasVision
     ? multimodalDecoderNetwork(resolved, normalized, opts)
     : textDecoderNetwork(resolved, normalized, opts);
+}
+
+export function assembleQwen4Exp(resolved, normalized) {
+  return assembleQwen4Network(resolved, normalized, "layer");
+}
+
+export function assembleQwen4Moe(resolved, normalized) {
+  // The production checkpoint stores the draft decoder under mtp.layers.0.
+  return assembleQwen4Network(resolved, normalized, "layers.0");
 }

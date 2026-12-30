@@ -4,13 +4,15 @@ import {
   fetchBuiltinSourceRefApi,
 } from "../api/client.js";
 import { fetchHfConfigDirect, resolveEndpoint, revisionForEndpoint } from "../api/hf.js";
-import { fetchCheckpointTruth } from "../cost/weights.js";
+import { fetchCheckpointTruth } from "./checkpointTruth.js";
+import { readLocalSafetensorsHeaders } from "./safetensorsReader.js";
 import { issueError } from "../i18n/format.js";
 
 export const CHECKPOINT_TRUTH_STATUS = {
   AVAILABLE: "available",
   EMPTY: "empty",
   UNAVAILABLE: "unavailable",
+  UNVERIFIED: "unverified",
   NOT_REQUESTED: "not-requested",
 };
 
@@ -19,6 +21,10 @@ const REMOTE_REQUEST_TIMEOUT_MS = 10000;
 function remoteEndpoints(endpoint) {
   const primary = endpoint || "huggingface";
   return primary === "huggingface" ? ["huggingface", "modelscope"] : [primary];
+}
+
+function commitId(value) {
+  return /^[\da-f]{40}$/i.test(value || "") ? value.toLowerCase() : null;
 }
 
 function statusForTruth(truth) {
@@ -37,11 +43,24 @@ function statusForProvidedTruth(truth) {
   return statusForTruth(truth);
 }
 
-function withTimeout(promise, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("checkpoint metadata request timed out")), timeoutMs);
-    Promise.resolve(promise).then(resolve, reject).finally(() => clearTimeout(timer));
-  });
+async function withTimeout(request, signal, label) {
+  signal?.throwIfAborted();
+  const controller = new AbortController();
+  const cancel = () => controller.abort(signal.reason);
+  signal?.addEventListener("abort", cancel, { once: true });
+  const timer = setTimeout(
+    () => controller.abort(new Error(`${label} request timed out`)),
+    REMOTE_REQUEST_TIMEOUT_MS,
+  );
+  try {
+    const aborted = new Promise((_, reject) => {
+      controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
+    });
+    return await Promise.race([request(controller.signal), aborted]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+  }
 }
 
 export function createModelArtifacts({
@@ -53,7 +72,11 @@ export function createModelArtifacts({
   checkpointTruthStatus = statusForProvidedTruth(checkpointTruth),
   checkpointTruthError = null,
   configEndpoint = null,
+  configRevision = revision,
+  configCommit = null,
   checkpointTruthEndpoint = null,
+  checkpointTruthRevision = null,
+  checkpointTruthCommit = null,
   sourceRef = null,
 }) {
   if (!config || typeof config !== "object" || Array.isArray(config)) throw issueError("model.invalidConfig");
@@ -66,40 +89,36 @@ export function createModelArtifacts({
     checkpointTruthStatus,
     checkpointTruthError,
     configEndpoint,
+    configRevision,
+    configCommit,
     checkpointTruthEndpoint,
+    checkpointTruthRevision,
+    checkpointTruthCommit,
     sourceRef,
   };
 }
 
 /** Resolve a deferred checkpoint lookup without rebuilding the config path. */
-export async function resolveDeferredCheckpointTruth(artifacts, { fetchTruth = fetchCheckpointTruth } = {}) {
+export async function resolveDeferredCheckpointTruth(artifacts, { fetchTruth = fetchCheckpointTruth, signal } = {}) {
   if (!artifacts?.deferredTruth) return artifacts;
-  const { modelId, endpoint, revision } = artifacts.deferredTruth;
-  return withRemoteTruth(
-    { config: artifacts.config, source: artifacts.source },
-    {
-      modelId,
-      endpoint,
-      revision,
-      fetchTruth,
-      configEndpoint: artifacts.configEndpoint || "built-in",
-      sourceRef: artifacts.sourceRef || null,
-    },
-  );
+  const { endpoint } = artifacts.deferredTruth;
+  return withRemoteTruth(artifacts, { endpoint, fetchTruth, signal });
 }
 
-async function loadRemoteTruth({ modelId, endpoint, revision, fetchTruth }) {
+async function loadRemoteTruth({ modelId, endpoint, revision, fetchTruth, signal }) {
   if (!modelId) {
     return { truth: null, status: CHECKPOINT_TRUTH_STATUS.NOT_REQUESTED, error: null };
   }
   const { hubUrl, resolvePrefix } = resolveEndpoint(endpoint);
   try {
     const truth = await withTimeout(
-      fetchTruth({ modelId, revision, hubUrl, resolvePrefix }),
-      REMOTE_REQUEST_TIMEOUT_MS,
+      (requestSignal) => fetchTruth({ modelId, revision, hubUrl, resolvePrefix, signal: requestSignal }),
+      signal,
+      "Checkpoint metadata",
     );
     return { truth, status: statusForTruth(truth), error: null };
   } catch (error) {
+    signal?.throwIfAborted();
     return {
       truth: null,
       status: CHECKPOINT_TRUTH_STATUS.UNAVAILABLE,
@@ -108,53 +127,60 @@ async function loadRemoteTruth({ modelId, endpoint, revision, fetchTruth }) {
   }
 }
 
-async function withRemoteTruth(data, { modelId, endpoint, revision, fetchTruth, configEndpoint = endpoint, sourceRef = null }) {
+async function withRemoteTruth(artifacts, { endpoint, fetchTruth, signal }) {
+  const { modelId, revision, configCommit } = artifacts;
   let checkpoint = null;
-  let checkpointEndpoint = null;
+  let checkpointTruthEndpoint = null;
+  let checkpointTruthRevision = null;
   let lastError = null;
   for (const candidate of remoteEndpoints(endpoint)) {
-    const candidateRevision = revisionForEndpoint(candidate, revision);
-    const result = await loadRemoteTruth({ modelId, endpoint: candidate, revision: candidateRevision, fetchTruth });
-    if (result.status === CHECKPOINT_TRUTH_STATUS.AVAILABLE) {
-      checkpoint = result;
-      checkpointEndpoint = candidate;
-      revision = candidateRevision;
+    const candidateRevision = configCommit || revisionForEndpoint(candidate, revision);
+    checkpointTruthEndpoint = candidate;
+    checkpointTruthRevision = candidateRevision;
+    if (candidate !== endpoint && !configCommit) {
+      // A branch name on a mirror does not identify the config's snapshot.
+      checkpoint = { truth: null, status: CHECKPOINT_TRUTH_STATUS.UNVERIFIED };
       break;
     }
-    lastError = result.error;
-    if (!checkpoint || (checkpoint.status === CHECKPOINT_TRUTH_STATUS.UNAVAILABLE && result.status === CHECKPOINT_TRUTH_STATUS.EMPTY)) {
-      checkpoint = result;
-    }
+    checkpoint = await loadRemoteTruth({ modelId, endpoint: candidate, revision: candidateRevision, fetchTruth, signal });
+    if (checkpoint.status === CHECKPOINT_TRUTH_STATUS.AVAILABLE) break;
+    lastError = checkpoint.error || lastError;
   }
   if (lastError && checkpoint?.status === CHECKPOINT_TRUTH_STATUS.EMPTY) {
     checkpoint = { ...checkpoint, status: CHECKPOINT_TRUTH_STATUS.UNAVAILABLE };
   }
-  const sourceKind = data.source?.kind || "model config";
   return createModelArtifacts({
-    config: data.config,
-    modelId,
-    revision,
-    source: sourceKind,
+    ...artifacts,
     checkpointTruth: checkpoint?.truth || null,
     checkpointTruthStatus: checkpoint?.status || CHECKPOINT_TRUTH_STATUS.UNAVAILABLE,
-    checkpointTruthError: lastError || checkpoint?.error || null,
-    configEndpoint,
-    checkpointTruthEndpoint: checkpointEndpoint,
-    sourceRef,
+    checkpointTruthError: lastError,
+    checkpointTruthEndpoint,
+    checkpointTruthRevision,
+    checkpointTruthCommit: checkpoint?.status === CHECKPOINT_TRUTH_STATUS.AVAILABLE
+      ? configCommit : null,
   });
 }
 
-async function loadRemoteConfig({ modelId, endpoint, revision, fetchHfConfig }) {
+async function loadRemoteConfig({ modelId, endpoint, revision, fetchHfConfig, signal }) {
   const failures = [];
   for (const candidate of remoteEndpoints(endpoint)) {
     const candidateRevision = revisionForEndpoint(candidate, revision);
     try {
+      let configCommit = commitId(candidateRevision);
       const config = await withTimeout(
-        fetchHfConfig({ modelId, revision: candidateRevision, endpoint: candidate }),
-        REMOTE_REQUEST_TIMEOUT_MS,
+        (requestSignal) => fetchHfConfig({
+          modelId,
+          revision: candidateRevision,
+          endpoint: candidate,
+          signal: requestSignal,
+          onCommit: (value) => { configCommit = commitId(value) || configCommit; },
+        }),
+        signal,
+        "Model config",
       );
-      return { config, endpoint: candidate, revision: candidateRevision };
+      return { config, endpoint: candidate, revision: candidateRevision, configCommit };
     } catch (error) {
+      signal?.throwIfAborted();
       failures.push(`${candidate}: ${error.message}`);
     }
   }
@@ -176,11 +202,14 @@ export async function loadModelArtifacts(
     fetchTruth = fetchCheckpointTruth,
     deferCheckpointTruth = false,
     onProgress,
+    signal,
   } = {},
 ) {
+  signal?.throwIfAborted();
   onProgress?.("reading");
   if (payload.source === "local") throw issueError("model.localDirectoryRequired");
   if (payload.source === "config") {
+    if (payload.files) return loadLocalDirectory(payload.files, { signal, onProgress });
     return createModelArtifacts({
       config: payload.config_json,
       modelId: payload.model_id,
@@ -193,51 +222,56 @@ export async function loadModelArtifacts(
   if ((payload.source === "builtin" || payload.source === "auto") && (payload.builtin_entry || payload.model_id)) {
     try {
       onProgress?.("reading");
-      const data = await fetchBuiltinConfig({ entry: payload.builtin_entry, modelId: payload.model_id });
+      const data = await fetchBuiltinConfig({ entry: payload.builtin_entry, modelId: payload.model_id, signal });
+      signal?.throwIfAborted();
       const modelId = data.model_id || payload.model_id;
       // catalog 的 source 是对象（`{kind, ...}`），展示层只消费 kind 字符串。
       const sourceKind = data.source?.kind || 'built-in config';
       const endpoint = payload.endpoint || "huggingface";
-      const revision = revisionForEndpoint(endpoint, payload.revision);
-      const sourceRef = await loadBuiltinSourceRef(fetchBuiltinSourceRef, payload, modelId);
-      // 离线 sidecar 优先于远程 header：skeleton-truth.json（折叠树）或
-      // header-truth.json（只存 parameterTotal）。有则立即 AVAILABLE，不再下权重。
-      if (fetchBuiltinSkeletonTruth) {
-        try {
-          const skeletonTruth = await fetchBuiltinSkeletonTruth({ entry: payload.builtin_entry, modelId: payload.model_id });
-          if (skeletonTruth?.skeleton || (Number.isFinite(skeletonTruth?.parameterTotal) && skeletonTruth.parameterTotal > 0)) {
-            const kind = skeletonTruth.skeleton ? "skeleton-truth" : "header-truth";
-            const artifacts = createModelArtifacts({
-              config: data.config,
-              modelId,
-              revision,
-              source: `${sourceKind} + ${kind}`,
-              checkpointTruth: skeletonTruth,
-              checkpointTruthStatus: statusForTruth(skeletonTruth),
-              sourceRef,
-            });
-            return { ...artifacts, payload };
-          }
-        } catch {
-          // 取证文件读取失败不阻断模型加载（诚实降级为无真值 / 远程）
-        }
-      }
-      if (deferCheckpointTruth) {
-        const artifacts = createModelArtifacts({
+      const revision = data.revision || revisionForEndpoint(endpoint, payload.revision);
+      const configCommit = commitId(data.revision);
+      const request = { entry: data.entry || payload.builtin_entry, modelId, signal };
+      const [sourceRef, skeletonTruth] = await Promise.all([
+        loadOptionalArtifact(fetchBuiltinSourceRef, request),
+        loadOptionalArtifact(fetchBuiltinSkeletonTruth, request),
+      ]);
+      signal?.throwIfAborted();
+      const sidecarCommit = commitId(skeletonTruth?.revision);
+      const sidecarMatches = !configCommit || configCommit === sidecarCommit;
+      if (sidecarMatches && statusForTruth(skeletonTruth) === CHECKPOINT_TRUTH_STATUS.AVAILABLE) {
+        const kind = skeletonTruth.skeleton ? "skeleton-truth" : "header-truth";
+        return createModelArtifacts({
           config: data.config,
           modelId,
           revision,
-          source: sourceKind,
-          checkpointTruthStatus: CHECKPOINT_TRUTH_STATUS.NOT_REQUESTED,
+          source: `${sourceKind} + ${kind}`,
           configEndpoint: "built-in",
+          configRevision: data.revision ?? null,
+          configCommit,
+          checkpointTruthEndpoint: "built-in",
+          checkpointTruthRevision: skeletonTruth.revision ?? null,
+          checkpointTruthCommit: sidecarCommit,
+          checkpointTruth: skeletonTruth,
           sourceRef,
         });
-        onProgress?.("building");
-        return { ...artifacts, deferredTruth: { modelId, endpoint, revision } };
+      }
+      const artifacts = createModelArtifacts({
+        config: data.config,
+        modelId,
+        revision,
+        source: sourceKind,
+        configEndpoint: "built-in",
+        configRevision: data.revision ?? null,
+        configCommit,
+        sourceRef,
+      });
+      if (deferCheckpointTruth) {
+        return { ...artifacts, deferredTruth: { endpoint } };
       }
       onProgress?.("metadata");
-      return withRemoteTruth(data, { modelId, endpoint, revision, fetchTruth, configEndpoint: "built-in", sourceRef });
+      return withRemoteTruth(artifacts, { endpoint, fetchTruth, signal });
     } catch (error) {
+      signal?.throwIfAborted();
       if (payload.source !== "auto") throw error;
     }
   }
@@ -249,31 +283,52 @@ export async function loadModelArtifacts(
       endpoint: payload.endpoint,
       revision: payload.revision,
       fetchHfConfig,
+      signal,
     });
     onProgress?.("metadata");
-    return withRemoteTruth(
-      {
-        config: remoteConfig.config,
-        source: { kind: `hf config (${remoteConfig.endpoint})` },
-      },
-      {
-        modelId: payload.model_id,
-        endpoint: remoteConfig.endpoint,
-        revision: remoteConfig.revision,
-        fetchTruth,
-        configEndpoint: remoteConfig.endpoint,
-      },
-    );
+    return withRemoteTruth(createModelArtifacts({
+      config: remoteConfig.config,
+      modelId: payload.model_id,
+      revision: remoteConfig.revision,
+      source: `hf config (${remoteConfig.endpoint})`,
+      configEndpoint: remoteConfig.endpoint,
+      configCommit: remoteConfig.configCommit,
+    }), { endpoint: remoteConfig.endpoint, fetchTruth, signal });
   }
 
   throw issueError("model.invalidSource", { source: String(payload.source || "") });
 }
 
-async function loadBuiltinSourceRef(fetchBuiltinSourceRef, payload, modelId) {
-  if (!fetchBuiltinSourceRef) return null;
+async function loadOptionalArtifact(fetchArtifact, request) {
   try {
-    return await fetchBuiltinSourceRef({ entry: payload.builtin_entry, modelId }) || null;
+    return await fetchArtifact?.(request) || null;
   } catch {
+    request.signal?.throwIfAborted();
     return null;
+  }
+}
+
+async function loadLocalDirectory(files, { signal, onProgress }) {
+  const configFile = files.find((file) => file.name === "config.json");
+  if (!configFile) throw issueError("model.missingLocalConfig");
+  let config;
+  try {
+    config = JSON.parse(await configFile.text());
+  } catch (error) {
+    throw issueError("model.localReadFailed", { detail: error.message });
+  }
+  signal?.throwIfAborted();
+  const artifacts = createModelArtifacts({ config, source: "local directory" });
+  onProgress?.("metadata");
+  try {
+    const checkpointTruth = await readLocalSafetensorsHeaders(files, { signal });
+    return {
+      ...artifacts,
+      checkpointTruth,
+      checkpointTruthStatus: statusForProvidedTruth(checkpointTruth),
+    };
+  } catch {
+    signal?.throwIfAborted();
+    return { ...artifacts, checkpointTruthStatus: CHECKPOINT_TRUTH_STATUS.UNAVAILABLE };
   }
 }

@@ -1,13 +1,12 @@
-import { expect, test, waitForLayout } from "./fixtures.js";
+import { expect, test, waitForLayout, expectDiagramEdge, focusDiagramNode } from "./fixtures.js";
 import fs from "node:fs";
 import { buildStructureFromArtifacts } from "../src/structure/buildStructure.js";
 
 test("K3 NoPE, gate fan-in and vision 2D RoPE render in the production view", async ({ page }, testInfo) => {
   test.setTimeout(180000);
   const config = JSON.parse(fs.readFileSync(new URL("../../models/moonshotai/Kimi-K3/config.json", import.meta.url), "utf8"));
-  // K3 currently has no offline header/skeleton sidecar: the real built-in
-  // route is config-backed. Header binding is tested separately, not fabricated here.
-  const { graph } = buildStructureFromArtifacts({ config, modelId: "moonshotai/Kimi-K3" });
+  const checkpointTruth = JSON.parse(fs.readFileSync(new URL("../../models/moonshotai/Kimi-K3/skeleton-truth.json", import.meta.url), "utf8"));
+  const { graph } = buildStructureFromArtifacts({ config, checkpointTruth, modelId: "moonshotai/Kimi-K3" });
   const nodes = new Map(graph.nodes.map(n => [n.canonical_id, n]));
   const prefix = "layers.3.self_attn";
   await page.route(/https:\/\/(?:www\.)?(?:huggingface\.co|hf-mirror\.com|modelscope\.cn)\//, route => route.abort());
@@ -17,6 +16,8 @@ test("K3 NoPE, gate fan-in and vision 2D RoPE render in the production view", as
   await expect(page.locator(".react-flow-diagram")).toHaveAttribute("data-graph-version", "2", { timeout: 30000 });
   await page.getByRole("button", { name: "展开全部", exact: true }).click();
   await waitForLayout(page);
+  await expect(page.locator(".react-flow-diagram")).toHaveAttribute("data-layout-node-count", String(graph.nodes.length));
+  expect(await page.locator(".react-flow__node").count()).toBeLessThan(graph.nodes.length / 2);
   const pairs = [
     [`${prefix}.g_proj`, `${prefix}.output_gate`],
     [`${prefix}.sdpa`, `${prefix}.output_gate`],
@@ -31,11 +32,11 @@ test("K3 NoPE, gate fan-in and vision 2D RoPE render in the production view", as
     for (const [from, to] of pairs) {
       const edge = graph.edges.find(e => e.source_canonical_id === from && e.target_canonical_id === to);
       expect(edge, `${from} -> ${to}`).toBeTruthy();
-      await expect(page.locator(`.react-flow__edge[data-id="${edge.id}"] path.react-flow__edge-path`))
-        .toHaveAttribute("d", /^M/, { timeout: 30000 });
+      await expectDiagramEdge(page, graph, edge);
     }
   };
   await checkEdges();
+  await focusDiagramNode(page, nodes.get(`${prefix}.output_gate`));
   await expect(page.locator(".react-flow__edge title").filter({ hasText: "gate logits" }).first()).toHaveCount(1);
   await expect(page.locator(".react-flow__edge title").filter({ hasText: "shared key channels (NoPE)" }).first()).toHaveCount(1);
   const gate = page.locator(`.react-flow__node[data-id="${nodes.get(`${prefix}.output_gate`).id}"]`);
@@ -71,5 +72,7 @@ test("K3 NoPE, gate fan-in and vision 2D RoPE render in the production view", as
   await expect(page.locator(".cost-summary")).toContainText("MACs / forward");
   const pending = page.waitForEvent("download");
   await page.getByRole("button", { name: "SVG", exact: true }).click();
-  await (await pending).saveAs(testInfo.outputPath("kimi-mla-export.svg"));
+  const svgPath = testInfo.outputPath("kimi-mla-export.svg");
+  await (await pending).saveAs(svgPath);
+  expect(fs.readFileSync(svgPath, "utf8")).toContain("rf-node-title");
 });

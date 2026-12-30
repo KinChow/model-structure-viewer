@@ -9,8 +9,7 @@ import { useExport } from "./hooks/useExport";
 import { computeMatches } from "./diagram/match";
 import { PUBLIC_CHIPS } from "./cost/chips/public.js";
 import { loadLocalChipOverrides, mergeChipCatalog } from "./cost/chips/loadLocal.js";
-import { readLocalSafetensorsHeaders } from "./cost/safetensorsReader.js";
-import { graphChildren, graphViewNode } from "./structure/graph/selectors.js";
+import { graphCollapsiblePaths, graphNodeAt } from "./structure/graph/selectors.js";
 import { formatSourceLabel } from './formatters.js';
 import { formatIssue } from "./i18n/format.js";
 
@@ -20,36 +19,12 @@ function DetailWorkspaceFallback({ theme, language }) {
   return <div className={`detail-page theme-${theme}`}><div className="detail-loading-overlay" role="status" aria-live="polite"><span className="detail-loading-dot" aria-hidden="true" /><span>{language === "en" ? "Preparing model view" : "正在准备模型视图"}<i aria-hidden="true">...</i></span></div></div>;
 }
 
-function findNodeByPath(source, path) {
-  return source?.nodes && path ? graphViewNode(source, path) : null;
-}
-
-function hasChildren(node, graph) {
-  return graph?.nodes ? graphChildren(graph, node.path || node.id).length > 0 : false;
-}
-
-function collectCollapsiblePaths(root, graph) {
-  const paths = new Set();
-  function visit(node, path) {
-    if (hasChildren(node, graph)) paths.add(path);
-    graphChildren(graph, path).forEach((child) => visit(child, child.id));
-  }
-  if (root) visit(root, "root");
-  return paths;
-}
-
-function parentPath(path) {
-  const idx = path.lastIndexOf(".");
-  return idx === -1 ? null : path.slice(0, idx);
-}
-
 function ancestorCollapsiblePaths(graph, path) {
   const paths = [];
-  let current = parentPath(path);
-  while (current) {
-    const node = findNodeByPath(graph, current);
-    if (node && hasChildren(node, graph)) paths.push(current);
-    current = parentPath(current);
+  let current = graphNodeAt(graph, path);
+  while (current?.parent_id != null) {
+    current = graphNodeAt(graph, current.parent_id);
+    if (current) paths.push(current.id);
   }
   return paths;
 }
@@ -57,11 +32,11 @@ function ancestorCollapsiblePaths(graph, path) {
 function App() {
   const { models: builtinModels, refresh: refreshBuiltinModels } = useBuiltinModels();
   const hf = useHfSearch();
-  const { structure, build, loading, loadingPhase, error: structureError } = useStructure();
+  const { structure, frameworkProfile: builtProfile, build, loading, loadingPhase, error: structureError } = useStructure();
   const exporter = useExport();
 
   const [modelId, setModelId] = useState("deepseek-ai/DeepSeek-V3.1");
-  const [revision, setRevision] = useState("main");
+  const [revision, setRevision] = useState(() => new URLSearchParams(window.location.search).get("revision") || "main");
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [fitNonce, setFitNonce] = useState(0);
@@ -78,7 +53,8 @@ function App() {
     const fw = new URLSearchParams(window.location.search).get("fw");
     return FRAMEWORK_PROFILES.includes(fw) ? fw : "neutral";
   });
-  const lastPayloadRef = useRef(null);
+  const pendingModel = useRef(null);
+  const openedModel = useRef(null);
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("source") === "local") {
       setParseError({ code: "model.localDirectoryRequired" });
@@ -108,40 +84,37 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const error = formatIssue(language, parseError || structureError || hf.error || exporter.error || chipError);
+  const searchError = drawerOpen ? hf.error : null;
+  const error = formatIssue(language, parseError || searchError || structureError || exporter.error || chipError);
   const sourceLabel = formatSourceLabel(structure?.source, language);
-  const allCollapsiblePaths = useMemo(
-    () => structure?.graph ? collectCollapsiblePaths(graphViewNode(structure.graph, structure.graph.root_id || "root"), structure.graph) : new Set(),
-    [structure]
-  );
-
   const matchedPaths = useMemo(
     () => computeMatches(structure?.graph, searchTerm),
     [structure, searchTerm]
   );
   const matchResults = useMemo(
     () => [...matchedPaths].map((path) => {
-      const node = findNodeByPath(structure?.graph, path);
+      const node = graphNodeAt(structure?.graph, path);
       return { path, name: node?.name || path, type: node?.type || "node" };
     }),
     [matchedPaths, structure]
   );
 
-  function handleSelectNode(path) {
+  const handleSelectNode = useCallback((path) => {
     setSelectedNodePath(path);
     setDrawerOpen(false);
     if (!path || !structure) return;
     const ancestors = ancestorCollapsiblePaths(structure.graph, path);
     if (ancestors.length > 0) {
       setLayersExpandedPaths((previous) => {
+        if (ancestors.every((ancestor) => previous.has(ancestor))) return previous;
         const next = new Set(previous);
         ancestors.forEach((ancestor) => next.add(ancestor));
         return next;
       });
     }
-  }
+  }, [structure]);
 
-  function handleToggleLayerPath(path) {
+  const handleToggleLayerPath = useCallback((path) => {
     setSelectedNodePath(path);
     setLayersExpandedPaths((prev) => {
       const next = new Set(prev);
@@ -149,10 +122,10 @@ function App() {
       else next.add(path);
       return next;
     });
-  }
+  }, []);
 
   function handleExpandAllLayers() {
-    setLayersExpandedPaths(new Set(allCollapsiblePaths));
+    setLayersExpandedPaths(graphCollapsiblePaths(structure?.graph));
   }
 
   function handleCollapseAllLayers() {
@@ -169,81 +142,61 @@ function App() {
     });
   }
 
-  async function handleGenerate(overrides = {}) {
-    setParseError("");
-    let configJson = null;
-    const activeSource = overrides.source ?? "hf";
-    const activeModelId = overrides.modelId ?? modelId;
-    const activeEndpoint = overrides.endpoint ?? "huggingface";
-    const checkpointTruth = overrides.checkpointTruth ?? null;
-    const sourceLabelOverride = overrides.sourceLabel ?? null;
-    if (activeSource === "config") {
-      configJson = overrides.configJson ?? null;
-      if (!configJson || typeof configJson !== "object" || Array.isArray(configJson)) {
-        setParseError({ code: "model.invalidConfig" });
-        return;
-      }
-    }
-    const payload = {
-      source: activeSource,
-      endpoint: activeEndpoint,
-      model_id: activeSource === "config" ? null : activeModelId.trim(),
-      config_json: configJson,
-      checkpoint_truth: checkpointTruth,
-      source_label: sourceLabelOverride,
+  function handleGenerate(overrides = {}) {
+    const source = overrides.source ?? "hf";
+    return openModel({
+      source,
+      endpoint: overrides.endpoint ?? "huggingface",
+      model_id: source === "config" ? null : (overrides.modelId ?? modelId).trim(),
+      files: overrides.files,
+      builtin_entry: overrides.builtinEntry,
       revision,
       detail_level: "compressed",
-    };
-    lastPayloadRef.current = payload;
-    const data = await build(payload, { frameworkProfile });
-    if (data) {
+    }, frameworkProfile);
+  }
+
+  async function openModel(payload, profile) {
+    setParseError("");
+    const request = { payload };
+    pendingModel.current = request;
+    const data = await build(payload, { frameworkProfile: profile });
+    if (pendingModel.current !== request) return;
+    pendingModel.current = null;
+    if (!data) return;
+
+    const modelChanged = openedModel.current !== payload;
+    openedModel.current = payload;
+    if (modelChanged) {
       exporter.reset();
       setZoom(1);
       setFitNonce((value) => value + 1);
       setSelectedNodePath(null);
       setLayersExpandedPaths(new Set(["root"]));
       setSearchTerm("");
-      if (activeModelId && activeModelId.trim() && activeSource !== "config") {
-        const params = new URLSearchParams({ model: activeModelId.trim(), source: activeSource });
-        if (activeSource === "hf" && activeEndpoint) params.set("endpoint", activeEndpoint);
-        if (frameworkProfile && frameworkProfile !== "neutral") params.set("fw", frameworkProfile);
-        window.history.replaceState(null, "", `?${params.toString()}`);
+    }
+    const params = new URLSearchParams();
+    if (payload.model_id) {
+      params.set("model", payload.model_id);
+      params.set("source", payload.source);
+      if (payload.source === "hf") {
+        params.set("endpoint", payload.endpoint);
+        if (payload.revision !== "main") params.set("revision", payload.revision);
       }
     }
+    if (profile !== "neutral") params.set("fw", profile);
+    const query = params.toString();
+    window.history.replaceState(null, "", query ? `?${query}` : window.location.pathname);
   }
 
-  // 切换框架预设：更新 URL 的 fw 参数并用同一 payload 重建结构（ssm dtype 在构建期解析）。
-  const handleFrameworkProfileChange = useCallback((next) => {
+  function handleFrameworkProfileChange(next) {
     if (!FRAMEWORK_PROFILES.includes(next)) return;
     setFrameworkProfile(next);
-    const params = new URLSearchParams(window.location.search);
-    if (next && next !== "neutral") params.set("fw", next); else params.delete("fw");
-    const qs = params.toString();
-    window.history.replaceState(null, "", qs ? `?${qs}` : window.location.pathname);
-    if (lastPayloadRef.current) void build(lastPayloadRef.current, { frameworkProfile: next });
-  }, [build]);
+    const payload = pendingModel.current?.payload || openedModel.current;
+    if (payload) void openModel(payload, next);
+  }
 
-  async function handleOpenLocalFiles(files) {
-    if (files.length === 0) return;
-    // ref: https://developer.mozilla.org/en-US/docs/Web/API/HTMLInputElement/webkitdirectory
-    // File.name 是基础文件名；不能把 tokenizer_config.json 误当模型配置。
-    const configFile = files.find((file) => file.name === "config.json");
-    if (!configFile) {
-      setParseError(language === "en" ? "No config.json found in the selected model directory" : "所选模型目录中没有找到 config.json");
-      return;
-    }
-    try {
-      const config = JSON.parse(await configFile.text());
-      let checkpointTruth = null;
-      try {
-        checkpointTruth = await readLocalSafetensorsHeaders(files);
-      } catch {
-        checkpointTruth = null;
-      }
-      await handleGenerate({ source: "config", configJson: config, checkpointTruth, sourceLabel: "local directory" });
-    } catch (err) {
-      setParseError({ code: "model.localReadFailed", params: { detail: err.message } });
-    }
+  function handleOpenLocalFiles(files) {
+    if (files.length) void handleGenerate({ source: "config", files: [...files] });
   }
 
   function handleLanguageChange(next) {
@@ -286,7 +239,7 @@ function App() {
         <Suspense fallback={<DetailWorkspaceFallback theme={theme} language={language} />}>
           <DetailWorkspace
             structure={structure}
-            frameworkProfile={frameworkProfile}
+            frameworkProfile={builtProfile}
             sourceLabel={sourceLabel}
             language={language}
             theme={theme}
@@ -315,7 +268,7 @@ function App() {
             loadingPhase={loadingPhase}
           />
         </Suspense>
-        {error && <div className="error detail-error">{error}</div>}
+        {error && <div className="error detail-error" role="alert">{error}</div>}
         <Drawer
           open={drawerOpen}
           onClose={handleCloseDrawer}
@@ -327,7 +280,7 @@ function App() {
           onFrameworkProfileChange={handleFrameworkProfileChange}
           builtinModels={builtinModels}
           onRefreshBuiltinModels={refreshBuiltinModels}
-          onPickBuiltinModel={(entry) => { void handleGenerate({ source: "builtin", modelId: entry.modelId }); setDrawerOpen(false); }}
+          onPickBuiltinModel={(entry) => { void handleGenerate({ source: "builtin", modelId: entry.modelId, builtinEntry: entry }); setDrawerOpen(false); }}
           searchQuery={hf.query}
           onSearchQueryChange={hf.setQuery}
           searchResults={hf.results}

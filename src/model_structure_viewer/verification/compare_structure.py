@@ -16,23 +16,24 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
+from importlib.resources import files
 from typing import Any
 
 
-_RULES_FIXTURE = Path(__file__).parent / "fixtures" / "canonical_path_contract.json"
+class ReconciliationRulesError(RuntimeError):
+    """The installed package cannot supply its verification rules."""
 
 
 def load_reconciliation_rules() -> dict[str, Any]:
-    """读包内契约 fixture 的 reconciliation_rules（P0-2）。
-
-    规则是**生产逻辑输入**（triage 决定 diff 分桶），所以随包分发而非留在
-    tests/；路径对样部分仍是前后端共享样例、不共享代码（§6.4）。
-    """
+    fixture = files(__package__).joinpath("fixtures", "canonical_path_contract.json")
     try:
-        return json.loads(_RULES_FIXTURE.read_text(encoding="utf-8")).get("reconciliation_rules") or {}
-    except (OSError, ValueError):
-        return {}
+        document = json.loads(fixture.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ReconciliationRulesError("Unable to read packaged reconciliation rules") from exc
+    rules = document.get("reconciliation_rules") if isinstance(document, dict) else None
+    if not isinstance(rules, dict) or not rules:
+        raise ReconciliationRulesError("Packaged reconciliation rules are missing or invalid")
+    return rules
 
 
 # wrapper 段集合：与前端 graphTruth.js PATH_WRAPPERS 对样（fixture 锚定，

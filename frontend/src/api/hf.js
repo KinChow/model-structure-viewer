@@ -51,13 +51,16 @@ export async function fetchHfConfigDirect({
   revision,
   endpoint = "huggingface",
   fetchImpl = fetch,
+  onCommit,
+  signal,
 }) {
   const { hubUrl, defaultRevision, resolvePrefix } = resolveEndpoint(endpoint);
   const rev = revision || defaultRevision;
   const normalizedModelId = normalizeModelId(modelId, endpoint);
   const url = `${hubUrl}${resolvePrefix}/${normalizedModelId}/resolve/${encodeURIComponent(rev)}/config.json`;
-  const res = await fetchImpl(url);
+  const res = await fetchImpl(url, { signal });
   if (!res.ok) throw new Error(`model config HTTP ${res.status}`);
+  onCommit?.(res.headers?.get("x-repo-commit"));
   return res.json();
 }
 

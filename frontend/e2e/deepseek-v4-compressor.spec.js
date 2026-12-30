@@ -1,4 +1,4 @@
-import { expect, test, waitForLayout } from "./fixtures.js";
+import { expect, test, waitForLayout, expectDiagramEdge } from "./fixtures.js";
 import fs from "node:fs";
 import { buildStructureFromArtifacts } from "../src/structure/buildStructure.js";
 
@@ -24,7 +24,7 @@ for (const variant of variants) {
     await page.getByLabel("model id").fill(modelId);
     await page.getByRole("button", { name: "打开模型", exact: true }).click();
     await expect(page.locator(".react-flow-diagram")).toHaveAttribute("data-graph-version", "2");
-    const before = await page.locator(".react-flow__edge").count();
+    const before = Number(await page.locator(".react-flow-diagram").getAttribute("data-layout-node-count"));
     await page.getByRole("button", { name: "展开全部", exact: true }).click();
     await waitForLayout(page);
     const compressor = graph.nodes.find(n =>
@@ -49,10 +49,10 @@ for (const variant of variants) {
     for (const [from, to] of pairs) {
       const edge = graph.edges.find(e => e.source_canonical_id === from && e.target_canonical_id === to);
       expect(edge, `${from} -> ${to}`).toBeTruthy();
-      await expect(page.locator(`.react-flow__edge[data-id="${edge.id}"] path.react-flow__edge-path`))
-        .toHaveAttribute("d", /^M/, { timeout: 60_000 });
+      await expectDiagramEdge(page, graph, edge);
     }
-    await expect.poll(() => page.locator(".react-flow__edge").count()).toBeGreaterThan(before);
+    await expect(page.locator(".react-flow-diagram")).toHaveAttribute("data-layout-node-count", String(graph.nodes.length));
+    expect(graph.nodes.length).toBeGreaterThan(before);
     await page.screenshot({ path: testInfo.outputPath("compressor-expanded.png") });
     await page.getByRole("button", { name: "收起全部", exact: true }).click();
     await waitForLayout(page);

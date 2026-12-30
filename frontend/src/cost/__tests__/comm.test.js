@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { communicationBytesByFormulaGroup, expertAllToAllBytes, nodeCommunicationBytes, pdKvTransferBytes, pipelineP2PBytes, planCommunicationBytes, ringAllReduceBytes } from "../comm.js";
+import { computeNodeCosts } from "../compute.js";
 import { materializeStructureGraph } from "../../structure/graph/materializeStructureGraph.js";
 
 // P7（步骤 7）：planCommunicationBytes 只收 Graph IR——夹具 tree root 统一转图。
@@ -235,4 +236,25 @@ test("planCommunicationBytes preserves option > camel plan > snake plan > off pr
   assert.equal(bytes({ enforceSharedExpertsFusion: true }, false), 16);
   assert.equal(bytes({ enforceSharedExpertsFusion: false, enforce_shared_experts_fusion: true }), 16);
   assert.equal(bytes({ enforceSharedExpertsFusion: true }, undefined, "vllm"), 16);
+});
+
+
+test("shared workload rows preserve model traffic and formula groups", () => {
+  const graph = toGraph({
+    id: "model",
+    repeat: 2,
+    children: [{
+      id: "proj", type: "operator", attributes: { operator_id: "linear", communication_role: "tp_attention_output" },
+    }],
+  });
+  const config = { hiddenSize: 4 };
+  const input = { graph, config, plan: { tp: 2, pp: 2 } };
+  const nodeCosts = computeNodeCosts(graph, config);
+  const separate = planCommunicationBytes(input);
+  assert.deepEqual(planCommunicationBytes({ ...input, nodeCosts, includeGroups: true }), {
+    ...separate,
+    byGroup: communicationBytesByFormulaGroup(input),
+  });
+  assert.equal(separate.nodeOps, 2);
+  assert.equal(separate.ppOps, 1);
 });

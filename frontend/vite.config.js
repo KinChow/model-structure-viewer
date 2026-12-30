@@ -69,4 +69,7 @@ export default defineConfig({
   // 相对 base：静态部署（GitHub Pages 子路径等）下资源可解析
   base: "./",
   plugins: [react(), modelsStaticPlugin()],
+  // The worker is first imported after a model opens. Prebundle its
+  // dependency with the app so discovery cannot reload the canvas.
+  optimizeDeps: { include: ["elkjs/lib/elk-worker.min.js"] },
 });

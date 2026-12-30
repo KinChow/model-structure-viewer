@@ -279,3 +279,13 @@ def test_canonical_path_contract_fixture_pairs_reconcile():
             f"{pair['backend']} <-> {pair['frontend']}: {backend_key!r} != {frontend_key!r}"
         )
         assert backend_key, f"契约样例不应折叠到空键: {pair['backend']}"
+
+
+def test_missing_reconciliation_rules_raise_explicit_error(tmp_path, monkeypatch):
+    import pytest
+
+    from model_structure_viewer.verification import compare_structure
+
+    monkeypatch.setattr(compare_structure, "files", lambda package: tmp_path)
+    with pytest.raises(compare_structure.ReconciliationRulesError, match="packaged reconciliation rules"):
+        compare_structure.load_reconciliation_rules()

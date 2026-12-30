@@ -42,8 +42,9 @@ test("W3-C：调度函数 + recipe* 与搬迁前方案字段逐值相等（parit
   const fixture = JSON.parse(fs.readFileSync(fixturePath, "utf8"));
   const derived = buildPlanFromDerive();
   const fields = [...PLAN_FIELDS, "indexerSchedule"];
-  assert.deepEqual(Object.keys(derived).sort(), Object.keys(fixture).sort());
+  // The migration fixture covers only the models that existed before derivation moved.
   for (const model of Object.keys(fixture)) {
+    assert.ok(Object.hasOwn(derived, model), `${model} 缺少搬迁前的 plan 对照`);
     assert.deepEqual(
       Object.fromEntries(fields.map((f) => [f, derived[model][f] ?? null])),
       Object.fromEntries(fields.map((f) => [f, fixture[model][f] ?? null])),

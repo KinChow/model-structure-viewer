@@ -8,6 +8,8 @@
 - `config_path`：仓库内 `models/<org>/<model>/config.json` 的路径。
 - `model_type`、`architectures`：模型识别和 registry 解析输入。
 - `release_time`：公开模型仓库创建时间的代理值。
+- `revision`：记录配置和检查点证据对应的上游提交。
+- `structure_mode`：缺省使用组网模板，`checkpoint-skeleton` 使用固定版本的检查点骨架。
 - `metadata_files`、`verified` 和 `validation_report`：轻量元数据和验证状态。
 
 新增模型的最小流程是：添加配置和必要元数据，运行 catalog 生成，补充架构 alias/builder（如果现有结构不能复用），运行前端组网验证，再更新模型专项说明。
@@ -19,10 +21,8 @@
 `ModelRegistry` 用 `architectures[0]` 精确键 + 显式字段派生逐层方案，不用
 `model_type` 子串），量化正交剔除（只影响 bytes 与参数字节）。
 
-下表保留 W1 阶段 **59 个模型、16 个结构类**的历史分类。当前 catalog 已有
-60 个模型，新增的 `DeepseekV41ForCausalLM` 不在该历史表中；完整当前清单见下方
-生成段，不能用本表的代表模型检查替代全 catalog 验收。开发单元是**部件**
-（W1 清单为 22 个），结构类只是部件的组合。
+下表保留 W1 阶段 **59 个模型、16 个结构类**的历史分类。当前清单及检查点骨架标记见下方
+生成段。开发单元是**部件**（W1 清单为 22 个），结构类由部件组合而成。
 
 ### 部件清单（22 个）
 
@@ -81,9 +81,9 @@
 <!-- BEGIN GENERATED: details-models -->
 
 > **本节由 `node scripts/gen-model-reference.mjs` 生成，请勿手改。**
-> 当前 `models/catalog.json` 收录 60 个内置模型，按 `architectures[0]` 分组。
+> 当前 `models/catalog.json` 收录 69 个内置模型，按 `architectures[0]` 分组。
 
-## 当前已支持模型（60 个，按 architectures[0]）
+## 当前已支持模型（69 个，按 architectures[0]）
 
 ### `Qwen3_5ForConditionalGeneration`：15 个
 
@@ -144,21 +144,34 @@
 - `deepseek-ai/DeepSeek-V4-Pro`
 - `deepseek-ai/DeepSeek-V4-Pro-0813`
 
+### `DeepseekV41ForCausalLM`：3 个
+
+- `deepseek-ai/DeepSeek-V4.1-Flash`
+- `deepseek-ai/DeepSeek-V4.1-Flash-1017`
+- `deepseek-ai/DeepSeek-V4.1-Flash-1214`
+
+### `GlmLoopForConditionalGeneration`：3 个
+
+- `zai-org/GLM-5.4`（检查点骨架）
+- `zai-org/GLM-5.4-BF16`（检查点骨架）
+- `zai-org/GLM-5.4-FP8`（检查点骨架）
+
 ### `KimiK25ForConditionalGeneration`：3 个
 
 - `moonshotai/Kimi-K2.5`
 - `moonshotai/Kimi-K2.6`
 - `moonshotai/Kimi-K2.7-Code`
 
+### `MiniMaxM3SparseForConditionalGeneration`：3 个
+
+- `MiniMaxAI/MiniMax-M3`
+- `MiniMaxAI/MiniMax-M3-MXFP8`
+- `MiniMaxAI/MiniMax-M3.1-Flash`
+
 ### `Glm5NextForConditionalGeneration`：2 个
 
 - `zai-org/GLM-5.3-Flash`
 - `zai-org/GLM-5.3-Flash-BF16`
-
-### `MiniMaxM3SparseForConditionalGeneration`：2 个
-
-- `MiniMaxAI/MiniMax-M3`
-- `MiniMaxAI/MiniMax-M3-MXFP8`
 
 ### `Qwen3_5MoeForCausalLM`：2 个
 
@@ -170,17 +183,22 @@
 - `Qwen/Qwen3.8-Flash-Next`
 - `Qwen/Qwen3.8-Flash-Next-FP8`
 
+### `Qwen4MoeForConditionalGeneration`：2 个
+
+- `Qwen/Qwen4-35B-A3B`
+- `Qwen/Qwen4-35B-A3B-FP8`
+
 ### `DeepseekV32ForCausalLM`：1 个
 
 - `deepseek-ai/DeepSeek-V3.2`
 
-### `DeepseekV41ForCausalLM`：1 个
-
-- `deepseek-ai/DeepSeek-V4.1-Flash`
-
 ### `Glm4MoeForCausalLM`：1 个
 
 - `zai-org/GLM-4.7`
+
+### `KimiK31ForConditionalGeneration`：1 个
+
+- `moonshotai/Kimi-K3.1-Pro`（检查点骨架）
 
 ### `KimiK3ForConditionalGeneration`：1 个
 
@@ -214,16 +232,17 @@ npm --prefix frontend run verify:models
 
 ## 发布时间
 
-`release_time` 当前保存为 ISO 8601 UTC 字符串。它优先使用 ModelScope 的 `Data.CreatedTime`；ModelScope 没有对应仓库时使用 Hugging Face 镜像 API 的 `createdAt`。这是仓库创建时间代理值，不等同于官方公告或论文发布时间。
+`release_time` 保存为 ISO 8601 UTC 字符串，表示公开模型仓库的创建时间。历史条目使用 ModelScope 或 Hugging Face 镜像快照，2026-12-30 新增条目使用 Hugging Face Hub API。
 
 详细查询时间、接口和字段边界见 [`release_metadata.md`](models/release_metadata.md)。
 
 ## 目录与缓存边界
 
-内置静态资源只发布：
+内置静态资源包含：
 
 - `config.json`
 - `catalog.json`
+- 可用的 `source-ref.json`、`header-truth.json` 和 `skeleton-truth.json`
 
 网页运行时按远程端点读取 safetensors header，不下载权重数据区。后端缓存和本地模型目录可以保留 `README.md`、自定义 Python 代码等验证辅助文件；`auto_fetch_remote_code=false` 时不会联网获取这些代码。
 

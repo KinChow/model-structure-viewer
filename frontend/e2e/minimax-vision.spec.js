@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { expect, test, waitForLayout } from "./fixtures.js";
+import { expect, test, waitForLayout, expectDiagramEdge, focusDiagramNode } from "./fixtures.js";
 import { buildStructureFromArtifacts } from "../src/structure/buildStructure.js";
 
 for (const variant of ["MiniMax-M3", "MiniMax-M3-MXFP8"]) {
@@ -28,14 +28,13 @@ for (const variant of ["MiniMax-M3", "MiniMax-M3-MXFP8"]) {
       "vision_tower.layers.0.residual_attn",
       "vision_tower.layers.0.residual_mlp",
     ]) {
-      await expect(page.locator(`.react-flow__node[data-id="${node(id).id}"]`)).toHaveCount(1);
+      await focusDiagramNode(page, node(id));
     }
     const edge = graph.edges.find(e =>
       e.source_canonical_id === "vision_tower.layers.0.self_attn.v_reshape"
       && e.target_canonical_id === "vision_tower.layers.0.self_attn.sdpa");
     expect(edge).toBeTruthy();
-    await expect(page.locator(`.react-flow__edge[data-id="${edge.id}"] path.react-flow__edge-path`))
-      .toHaveAttribute("d", /^M/);
+    await expectDiagramEdge(page, graph, edge);
     await page.locator(".react-flow-diagram").screenshot({
       path: testInfo.outputPath(`${variant}-${testInfo.project.name}-vision.png`),
     });

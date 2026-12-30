@@ -83,3 +83,20 @@ test("logical parameter total is separate from packed storage count", () => {
   });
   assert.equal(logicalOverride.memory.weightBytes, 64);
 });
+
+test("weight ledger follows the graph snapshot and keeps checkpoint and what-if precedence", () => {
+  const graph = toGraph({
+    id: "linear",
+    type: "operator",
+    attributes: { weightMatrices: [{ class: "tp", out: 8, in: 4 }] },
+  });
+  const weight = (options = {}) => aggregateModelMemory({ graph, ...options }).memory.weightBytes;
+  assert.equal(weight(), 64);
+  assert.equal(weight({ parameterCount: { U8: 16 } }), 16);
+  assert.equal(weight({ parameterCount: { U8: 16 }, logicalParameterTotal: 32, weightBytesPerParameter: 4 }), 128);
+  graph.nodes = graph.nodes.map((node) => ({
+    ...node, weight_shapes: { weight: [8, 4] }, dtype: "F8_E4M3",
+  }));
+  assert.equal(weight(), 32);
+  assert.equal(weight({ weightBytesPerParameter: 4 }), 0);
+});

@@ -1,5 +1,6 @@
 import { buildElkHierarchyEdges } from "./elkHierarchyEdges.js";
-import { buildLayoutProjection, VIRTUAL_ROOT } from "./layoutProjection.js";
+import { buildLayoutProjection } from "./layoutProjection.js";
+import { layoutWithSubgraphReuse } from "./elkSubgraphReuse.js";
 
 let elkPromise;
 
@@ -8,14 +9,20 @@ function getElk() {
     elkPromise = (typeof Worker === "undefined"
       ? import("elkjs/lib/elk.bundled.js")
       : import("elkjs/lib/elk-api.js")).then(({ default: Elk }) => {
-      if (typeof Worker === "undefined") return new Elk();
+      if (typeof Worker === "undefined") return new Elk({ algorithms: ["layered"] });
       return new Elk({
-        workerFactory: () => new Worker(new URL("elkjs/lib/elk-worker.min.js", import.meta.url), { type: "classic" }),
+        algorithms: ["layered"],
+        workerFactory: () => new Worker(new URL("./elkLayoutWorker.js", import.meta.url), { type: "module" }),
       });
     });
   }
   return elkPromise;
 }
+
+const PORT_LAYOUT = {
+  "elk.portConstraints": "FIXED_SIDE",
+  "elk.portAlignment.default": "CENTER",
+};
 
 const BASE = {
   "elk.algorithm": "layered",
@@ -50,16 +57,15 @@ function isAuxiliaryNode(node) {
 /**
  * Production all-ELK layout.
  *
- * This function gives ELK one
- * compound graph containing the visible Graph IR and layout-only lanes. No
- * post-layout coordinate mutation and no secondary router are allowed here.
+ * Project the visible Graph IR and layout-only lanes into an ELK compound
+ * graph. ELK supplies both local geometry and the routes between compounds.
  * The old compatibility layout remains available in elkLayout.js for
  * comparison and rollback, but is no longer used by the UI.
  */
 export async function layoutGraphWithElkOnly(graph) {
   const elk = await getElk();
   const projection = buildLayoutProjection(graph, { topLevelFlow: "linear" });
-  const nodeByPath = new Map(graph.nodes.map((node) => [node.path, node]));
+  const nodeByPath = projection.nodeByPath;
   const virtualById = new Map(projection.virtualNodes.map((node) => [node.id, node]));
   const parentByPath = projection.layoutParentByPath;
   const childrenByParent = projection.layoutChildrenByParent;
@@ -97,81 +103,86 @@ export async function layoutGraphWithElkOnly(graph) {
     for (const part of parts) addDirect(owner, part);
   }
 
-  const addPorts = (shape, id, parentDirection) => {
-    const sides = sidesOf(parentDirection);
-    const bridgePorts = (hierarchy.portsByNode.get(id) || []).map(({ id: bridgeId, direction: bridgeDirection, side }) => ({
-      id: bridgeId,
-      layoutOptions: {
-        "elk.port.side": side || (bridgeDirection === "in" ? sides.in : sides.out),
-      },
-    }));
-    shape.ports = [
-      { id: portId(id, "in"), layoutOptions: { "elk.port.side": sides.in } },
-      { id: portId(id, "out"), layoutOptions: { "elk.port.side": sides.out } },
-      ...bridgePorts,
-    ];
-    shape.layoutOptions = {
-      ...(shape.layoutOptions || {}),
-      "elk.portConstraints": "FIXED_SIDE",
-      "elk.portAlignment.default": "CENTER",
-    };
-    return shape;
-  };
-
-  const makeEdge = (edge) => {
+  // ELK only uses identifiers to relate layout elements. Keep Graph IR paths
+  // on the main thread, where they also identify canvas and inspector nodes.
+  const pathByElkId = [];
+  const elkIdByPath = new Map();
+  function elkId(path) {
+    let id = elkIdByPath.get(path);
+    if (id === undefined) {
+      id = String(pathByElkId.length);
+      pathByElkId.push(path);
+      elkIdByPath.set(path, id);
+    }
+    return id;
+  }
+  function makeEdge(edge, orderId) {
     const source = edge.source.includes("::") ? edge.source : portId(edge.source, "out");
     const target = edge.target.includes("::") ? edge.target : portId(edge.target, "in");
-    return { id: edge.id, sources: [source], targets: [target] };
-  };
+    return { id: orderId ?? elkId(edge.id), sources: [elkId(source)], targets: [elkId(target)] };
+  }
+
+  let orderEdgeCount = 0;
+  function edgesFor(owner, children) {
+    const projected = directEdgesByOwner.get(owner) || [];
+    const edges = projected.map((edge) => makeEdge(edge));
+    if (children.length > 1 && !projected.some((edge) => edge.evidence === "declared")) {
+      const pairs = new Set(projected.map((edge) => `${edge.source}=>${edge.target}`));
+      for (let index = 1; index < children.length; index += 1) {
+        const source = children[index - 1];
+        const target = children[index];
+        if (!pairs.has(`${source}=>${target}`)) {
+          edges.push(makeEdge({ source, target }, `__elk_order__${orderEdgeCount++}`));
+        }
+      }
+    }
+    return edges;
+  }
+
+  const portOptions = Object.fromEntries(["NORTH", "SOUTH", "EAST", "WEST"]
+    .map((side) => [side, { "elk.port.side": side }]));
+  function portsFor(id) {
+    const sides = sidesOf(directionOf(rawParent(id)));
+    const ports = [];
+    for (const direction of ["in", "out"]) {
+      const port = elkId(portId(id, direction));
+      ports.push({ id: port, layoutOptions: portOptions[sides[direction]] });
+    }
+    for (const bridge of hierarchy.portsByNode.get(id) || []) {
+      ports.push({ id: elkId(bridge.id), layoutOptions: portOptions[bridge.side || sides[bridge.direction]] });
+    }
+    return ports;
+  }
 
   function shapeFor(id) {
-    const virtual = virtualById.get(id);
+    const virtual = isVirtual(id);
     const node = nodeByPath.get(id);
-    const direction = directionOf(id);
     const children = childrenOf(id);
-    const projectedEdges = directEdgesByOwner.get(id) || [];
-    const realPairs = new Set(
-      projectedEdges
-        .filter((edge) => edge.source && edge.target && !edge.source.includes("::") && !edge.target.includes("::"))
-        .map((edge) => `${edge.source}=>${edge.target}`),
-    );
-    const semanticFlow = projectedEdges.some((edge) => edge.evidence === "declared");
-    const orderEdges = semanticFlow ? [] : children.slice(0, -1)
-      .map((source, index) => ({
-        id: `__elk_order__${id}__${index}`,
-        source,
-        target: children[index + 1],
-      }))
-      .filter((edge) => !realPairs.has(`${edge.source}=>${edge.target}`));
-    const childShapes = children.map((child) => shapeFor(child));
-    const shape = {
-      id,
-      ...(node && !children.length ? {
-        width: node.width,
-        height: nodeHeight(node),
-      } : {}),
-      layoutOptions: {
-        ...BASE,
-        "elk.direction": direction,
-        ...(id !== "root" && !virtual && rawParent(id) === "root"
-          ? { "elk.partitioning.partition": isAuxiliaryNode(node) ? "1" : "0" }
-          : {}),
-        "elk.padding": virtual
-          ? "[top=28,left=28,bottom=28,right=28]"
-          : "[top=54,left=40,bottom=40,right=40]",
-      },
-      children: childShapes,
-      edges: [
-        ...projectedEdges.map(makeEdge),
-        ...orderEdges.map(makeEdge),
-      ],
-    };
-    addPorts(shape, id, directionOf(rawParent(id)));
+    const shape = { id: elkId(id), ports: portsFor(id) };
+    const edges = edgesFor(id, children);
+    if (children.length) shape.children = children.map(shapeFor);
+    else if (node) {
+      shape.width = node.width;
+      shape.height = nodeHeight(node);
+    }
+    if (edges.length) shape.edges = edges;
+    // A leaf contributes fixed dimensions and ports to its owner's solver.
+    // Layering and spacing settings belong on the compound being laid out.
+    let options = children.length ? {
+      ...PORT_LAYOUT,
+      ...BASE,
+      "elk.direction": directionOf(id),
+      "elk.padding": virtual ? "[top=28,left=28,bottom=28,right=28]" : "[top=54,left=40,bottom=40,right=40]",
+    } : PORT_LAYOUT;
+    if (id !== "root" && !virtual && rawParent(id) === "root") {
+      options = { ...options, "elk.partitioning.partition": isAuxiliaryNode(node) ? "1" : "0" };
+    }
+    shape.layoutOptions = options;
     return shape;
   }
 
   const model = shapeFor("root");
-  const result = await elk.layout({
+  const input = {
     id: "__elk_only_root__",
     layoutOptions: {
       ...BASE,
@@ -181,50 +192,41 @@ export async function layoutGraphWithElkOnly(graph) {
       "elk.padding": "24",
     },
     children: [model],
+  };
+  const geometry = typeof Worker === "undefined"
+    ? await layoutWithSubgraphReuse(input, (subgraph) => elk.layout(subgraph))
+    : await elk.layout(input);
+  const { nodeIds, boxes, edgeIds, routeOffsets, coordinates } = geometry;
+  const positions = new Map();
+  const frames = [];
+  nodeIds.forEach((elkNodeId, index) => {
+    const id = pathByElkId[elkNodeId];
+    const offset = index * 4;
+    const x = boxes[offset];
+    const y = boxes[offset + 1];
+    positions.set(id, { x, y });
+    if (isVirtual(id) || childrenOf(id).length === 0) return;
+    const node = nodeByPath.get(id);
+    frames.push({
+      id, x, y, width: boxes[offset + 2], height: boxes[offset + 3],
+      label: id === "root"
+        ? "model"
+        : `${node.displayName} · ${node.node?.type || "module"}${node.repeat > 1 ? ` · ×${node.repeat}` : ""}`,
+      classLabel: id === "root" ? (node.node?.attributes?.class || node.node?.name || null) : null,
+      depth: node.depth,
+      edgeAnchorOffset: node.depth === 1 ? 70 : null,
+      kind: "graph-group",
+    });
   });
 
-  const positions = new Map();
-  const dimensions = new Map();
-  const frames = [];
   const routes = new Map();
-  const walk = (shape, offsetX = 0, offsetY = 0) => {
-    const x = offsetX + (shape.x || 0);
-    const y = offsetY + (shape.y || 0);
-    if (shape.id !== "__elk_only_root__" && shape.id !== VIRTUAL_ROOT) {
-      positions.set(shape.id, { x, y });
-      dimensions.set(shape.id, { width: shape.width || 0, height: shape.height || 0 });
+  edgeIds.forEach((elkEdgeId, index) => {
+    const points = [];
+    for (let offset = routeOffsets[index]; offset < routeOffsets[index + 1]; offset += 2) {
+      points.push({ x: coordinates[offset], y: coordinates[offset + 1] });
     }
-    if (shape.id !== "__elk_only_root__" && shape.edges) {
-      for (const edge of shape.edges) {
-        if (edge.id.startsWith("__elk_order__")) continue;
-        const points = (edge.sections || []).flatMap((section) => [
-          section.startPoint,
-          ...(section.bendPoints || []),
-          section.endPoint,
-        ].filter(Boolean).map((point) => ({ x: x + point.x, y: y + point.y })));
-        if (points.length > 1) routes.set(edge.id, points);
-      }
-    }
-    if (shape.id !== "__elk_only_root__" && !isVirtual(shape.id) && shape.children?.length) {
-      const node = nodeByPath.get(shape.id);
-      frames.push({
-        id: shape.id,
-        x,
-        y,
-        width: shape.width,
-        height: shape.height,
-        label: shape.id === "root"
-          ? "model"
-          : `${node.displayName} · ${node.node?.type || "module"}${node.repeat > 1 ? ` · ×${node.repeat}` : ""}`,
-        classLabel: shape.id === "root" ? (node.node?.attributes?.class || node.node?.name || null) : null,
-        depth: node.depth,
-        edgeAnchorOffset: node.depth === 1 ? 70 : null,
-        kind: "graph-group",
-      });
-    }
-    for (const child of shape.children || []) walk(child, x, y);
-  };
-  walk(result);
+    routes.set(pathByElkId[elkEdgeId], points);
+  });
 
   const compoundRoutes = new Map();
   for (const [edgeId, segments] of hierarchy.segmentsByEdge) {

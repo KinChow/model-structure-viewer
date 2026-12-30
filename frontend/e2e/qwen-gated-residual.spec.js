@@ -1,4 +1,4 @@
-import { expect, test, waitForLayout } from "./fixtures.js";
+import { expect, test, waitForLayout, expectDiagramEdge, focusDiagramNode } from "./fixtures.js";
 import fs from "node:fs";
 import { buildStructureFromArtifacts } from "../src/structure/buildStructure.js";
 for (const variant of ["Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next-FP8"]) {
@@ -26,10 +26,10 @@ for (const variant of ["Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next-FP8"]) {
     ]) {
       const edge = graph.edges.find(e => e.source_canonical_id === from && e.target_canonical_id === to);
       expect(edge).toBeTruthy();
-      await expect(page.locator(`.react-flow__edge[data-id="${edge.id}"] path.react-flow__edge-path`))
-        .toHaveAttribute("d", /^M/, { timeout: 30000 });
+      await expectDiagramEdge(page, graph, edge);
     }
     const write = graph.nodes.find(n => n.canonical_id === "layers.0.attn_residual_add");
+    await focusDiagramNode(page, write);
     const card = page.locator(`.react-flow__node[data-id="${write.id}"] .rf-model-node`);
     await card.focus(); await page.keyboard.press("Enter");
     await expect(card).toHaveAttribute("aria-selected", "true");
@@ -40,6 +40,7 @@ for (const variant of ["Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next-FP8"]) {
     await expect(card).toHaveCount(0);
     await page.getByRole("button", { name: "展开全部", exact: true }).click();
     await waitForLayout(page);
+    await focusDiagramNode(page, write);
     await expect(card).toHaveCount(1, { timeout: 30000 });
     const search = page.getByPlaceholder("搜索节点名称 / 类型 / class...");
     await search.fill("Gated Residual final read");

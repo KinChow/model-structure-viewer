@@ -13,7 +13,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { fetchCheckpointTruth, mtpTensorCount } from "../frontend/src/cost/weights.js";
+import { fetchCheckpointTruth } from "../frontend/src/model/checkpointTruth.js";
+import { mtpTensorCount } from "../frontend/src/model/checkpointTensors.js";
+import { readSafetensorsHeaders } from "../frontend/src/model/safetensorsReader.js";
+import { buildSkeleton } from "../frontend/src/structure/truth/skeleton.js";
 import {
   logicalParameterSummaryFromTensors,
   logicalParameterTotalFromHeader,
@@ -64,12 +67,49 @@ async function fetchHeader(modelId) {
   throw lastError || new Error("all header endpoints failed");
 }
 
+async function fetchPinnedHeader({ model_id: modelId, revision }) {
+  const indexUrl = `https://huggingface.co/${modelId}/resolve/${revision}/model.safetensors.index.json`;
+  const response = await fetchWithTimeout(indexUrl);
+  if (!response.ok) throw new Error(`checkpoint index HTTP ${response.status}`);
+  const indexText = await response.text();
+  const weightMap = JSON.parse(indexText).weight_map ?? {};
+  const expectedNames = new Set(Object.keys(weightMap));
+  if (expectedNames.size === 0) throw new Error("checkpoint index contains no tensors");
+  const truth = await readSafetensorsHeaders({
+    modelId,
+    revision,
+    fetchImpl: async (url, options) => {
+      if (url === indexUrl) return new Response(indexText);
+      const res = await fetchWithTimeout(url, options);
+      const requested = options.headers.Range.slice("bytes=".length);
+      const returned = res.headers.get("content-range");
+      if (res.status !== 206 || !returned?.startsWith(`bytes ${requested}/`)) {
+        await res.body?.cancel();
+        throw new Error(`unexpected checkpoint range response: ${res.status} ${returned}`);
+      }
+      return res;
+    },
+  });
+  for (const { name } of truth.tensors) {
+    if (!expectedNames.delete(name)) throw new Error(`unexpected checkpoint tensor: ${name}`);
+  }
+  if (expectedNames.size) throw new Error(`${expectedNames.size} indexed checkpoint tensors are missing`);
+  return {
+    ...truth,
+    source: indexUrl,
+    revision,
+    method: "range-verified",
+    shard_count: new Set(Object.values(weightMap)).size,
+  };
+}
+
 if (only && entries.length === 0) {
   entries.push({ model_id: only, config_path: `${only}/config.json` });
 }
 
 function sidecarPath(entry) {
-  return path.join(repoRoot, "models", path.dirname(entry.config_path), "header-truth.json");
+  const filename = entry.structure_mode === "checkpoint-skeleton" ? "skeleton-truth.json" : "header-truth.json";
+  return path.join(repoRoot, "models", path.dirname(entry.config_path), filename);
 }
 
 async function exists(filePath) {
@@ -97,7 +137,8 @@ async function processEntry(entry) {
     return;
   }
   try {
-    const truth = await fetchHeader(modelId);
+    const truth = entry.revision ? await fetchPinnedHeader(entry) : await fetchHeader(modelId);
+    const checkpointOnly = entry.structure_mode === "checkpoint-skeleton";
     let hiddenLayers;
     let config;
     try {
@@ -110,22 +151,29 @@ async function processEntry(entry) {
     const logicalRoleSummary = logicalParameterSummaryFromTensors(truth.tensors, quant);
     const logicalParameterTotal = logicalParameterTotalFromHeader(truth, quant);
     const payload = {
-      generated: "safetensors header (fetch-header-truth)",
-      source: `https://huggingface.co/${modelId}/`,
+      generated: entry.revision
+        ? "Pinned safetensors headers verified against the published shard index"
+        : "safetensors header (fetch-header-truth)",
+      source: truth.source ?? `https://huggingface.co/${modelId}/`,
+      revision: truth.revision,
       endpoint: truth.endpoint,
       method: truth.method || "hub",
       tensor_count: Array.isArray(truth.tensors) ? truth.tensors.length : null,
+      shard_count: truth.shard_count,
       mtp_tensor_count: mtpTensorCount(truth.tensors, { hiddenLayers }),
       parameterTotal: truth.parameterTotal,
       parameterCount: truth.parameterCount || null,
       logicalParameterTotal,
       logicalParameterCount: logicalRoleSummary?.logicalParameterCount || null,
-      logicalParameterSource: logicalRoleSummary
-        ? "tensor-role"
-        : (quant ? "dtype-fallback" : "storage-equals-logical"),
+      ...(entry.revision
+        ? { parameterTotalKind: logicalParameterTotal !== truth.parameterTotal ? "storage-elements" : "logical-elements" }
+        : { logicalParameterSource: logicalRoleSummary
+          ? "tensor-role"
+          : (quant ? "dtype-fallback" : "storage-equals-logical") }),
+      ...(checkpointOnly ? { skeleton: buildSkeleton(truth.tensors) } : {}),
     };
     await fs.mkdir(path.dirname(dest), { recursive: true });
-    await fs.writeFile(dest, `${JSON.stringify(payload, null, 2)}\n`);
+    await fs.writeFile(dest, `${JSON.stringify(payload, null, checkpointOnly ? undefined : 2)}\n`);
     report.wrote.push({
       model_id: modelId,
       parameterTotal: payload.parameterTotal,
@@ -133,7 +181,7 @@ async function processEntry(entry) {
       mtp_tensor_count: payload.mtp_tensor_count,
       method: payload.method,
     });
-    console.log(`✓ ${modelId}  parameterTotal=${payload.parameterTotal.toLocaleString("en-US")}  tensors=${payload.tensor_count}  mtp=${payload.mtp_tensor_count}  method=${payload.method}  via=${payload.endpoint}`);
+    console.log(`✓ ${modelId}  parameterTotal=${payload.parameterTotal.toLocaleString("en-US")}  tensors=${payload.tensor_count}  mtp=${payload.mtp_tensor_count}  method=${payload.method}  via=${payload.endpoint ?? "huggingface"}`);
   } catch (error) {
     report.failed.push({ model_id: modelId, error: error.message });
     console.log(`✗ ${modelId}: ${error.message}`);

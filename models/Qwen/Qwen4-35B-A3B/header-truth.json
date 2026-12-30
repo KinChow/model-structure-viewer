@@ -1,0 +1,17 @@
+{
+  "generated": "Pinned safetensors headers verified against the published shard index",
+  "source": "https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/c93e56b88723044caa5fb44d752795e41f7a0cc8/model.safetensors.index.json",
+  "revision": "c93e56b88723044caa5fb44d752795e41f7a0cc8",
+  "method": "range-verified",
+  "tensor_count": 1466,
+  "shard_count": 33,
+  "mtp_tensor_count": 31,
+  "parameterTotal": 56823261843,
+  "parameterCount": {
+    "BF16": 56823261808,
+    "I64": 35
+  },
+  "logicalParameterTotal": 56823261843,
+  "logicalParameterCount": null,
+  "parameterTotalKind": "logical-elements"
+}

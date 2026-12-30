@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { expect, test, waitForLayout } from "./fixtures.js";
+import { expect, test, waitForLayout, expectDiagramEdge, focusDiagramNode } from "./fixtures.js";
 import { buildStructureFromArtifacts } from "../src/structure/buildStructure.js";
 
 for (const variant of ["Qwen3.8-27B", "Qwen3.8-Flash-Next"]) {
@@ -27,13 +27,12 @@ for (const variant of ["Qwen3.8-27B", "Qwen3.8-Flash-Next"]) {
       "visual.blocks.0.mlp.linear_fc1",
       "visual.merger.linear_fc1",
       "visual.merger.linear_fc2",
-    ]) await expect(page.locator(`.react-flow__node[data-id="${node(id).id}"]`)).toHaveCount(1);
+    ]) await focusDiagramNode(page, node(id));
     const edge = graph.edges.find(e =>
       e.source_canonical_id === "visual.rotary_pos_emb"
       && e.target_canonical_id === "visual.blocks.0");
     expect(edge?.relation).toBe("index-control");
-    await expect(page.locator(`.react-flow__edge[data-id="${edge.id}"] path.react-flow__edge-path`))
-      .toHaveAttribute("d", /^M/);
+    await expectDiagramEdge(page, graph, edge);
     await page.locator(".react-flow-diagram").screenshot({
       path: testInfo.outputPath(`${variant}-${testInfo.project.name}-vision.png`),
     });

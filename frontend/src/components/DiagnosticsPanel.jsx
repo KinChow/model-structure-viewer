@@ -1,4 +1,5 @@
 import { checkpointTruthModel, diagnosticsModel } from "../cost/ui.js";
+import { isCheckpointOnly } from "../diagnostics.js";
 import { formatQuantity } from "../formatters.js";
 import { t } from "../i18n/format.js";
 
@@ -39,11 +40,12 @@ export default function DiagnosticsPanel({ structure, language = "zh" }) {
     : boundTensors > 0
       ? (english ? `Bound ${boundTensors} / ${diagnostics.total_tensors} tensors` : `已绑定 ${boundTensors} / ${diagnostics.total_tensors} 张量`)
       : (english ? `Aggregate header truth: ${diagnostics.total_tensors} tensors` : `聚合 header 真值：${diagnostics.total_tensors} 张量`);
+  const checkpointOnly = isCheckpointOnly(structure);
   const hasDiagnostics = Boolean(model && (model.banner || model.gapCount || model.ambiguousCount || model.unsupportedCount || model.warningCount || truth.show));
   if (!hasDiagnostics && !truth.show && !tensorSummary && !sourceRefSummary) return null;
 
   return <section className="diagnostics-panel" aria-label={english ? "Diagnostics" : "诊断"}>
-    {model?.unsupportedCount > 0 && <div className="diagnostics-banner diagnostics-banner-error" data-unsupported="1">{english ? "Unsupported structure" : "不支持的结构"}：{model.unsupported.map((entry) => diagText(entry, language)).join(" ")}</div>}
+    {!checkpointOnly && model?.unsupportedCount > 0 && <div className="diagnostics-banner diagnostics-banner-error" data-unsupported="1">{english ? "Unsupported structure" : "不支持的结构"}：{model.unsupported.map((entry) => diagText(entry, language)).join(" ")}</div>}
     {truth.show && <div className={`diagnostics-banner${truth.tone === "error" ? " diagnostics-banner-error" : " diagnostics-banner-warn"}`} data-truth-source="1">{truth.headline}{truth.error && <span> · {truth.error}</span>}{truth.meta && <span> · {truth.meta}</span>}</div>}
     {model?.banner && <div className={`diagnostics-banner${model.banner.skeleton ? " diagnostics-banner-warn" : ""}`}>{model.banner.text}</div>}
     {model?.warningCount > 0 && <details className="diagnostics-group diagnostics-group-warn"><summary>{english ? `Structure warnings (${model.warningCount})` : `结构告警（${model.warningCount}）`}</summary><ul>{model.warnings.map((entry) => <li key={entry.code}>{entry.code}: {diagText(entry, language)}</li>)}</ul></details>}

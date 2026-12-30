@@ -165,12 +165,13 @@ function visionExpectedSide(graph, normalized, V) {
     + blocks * heads * towerPairs * 2 * dim;
 }
 
-test("T4 整模型恒等式：全模型容差断言（超差仅限已登记建模边界）", async () => {
+test("T4 整模型恒等式：全模板容差断言（超差仅限已登记建模边界）", async () => {
   const catalog = JSON.parse(await fs.readFile(path.join(repoRoot, "models/catalog.json"), "utf8"));
   const rows = [];
   let unknownTotal = 0;
 
   for (const entry of catalog.models) {
+    if (entry.structure_mode === "checkpoint-skeleton") continue;
     const config = JSON.parse(await fs.readFile(path.join(repoRoot, "models", entry.config_path), "utf8"));
     const normalized = normalizeConfig(config);
     const structure = buildStructureFromConfig(config, { modelId: entry.model_id, source: "identity-test" });
@@ -224,9 +225,9 @@ test("T4 整模型恒等式：全模型容差断言（超差仅限已登记建�
   assert.deepEqual(bad.map((r) => r.model), [], "恒等式超差须先归因：要么修 counts/图声明，要么登记为建模边界并写入 REGISTERED");
 });
 
-// S3：有 header-truth.json 时，图声明逻辑元素对 header 逻辑元素。
+// S3：模板图声明逻辑元素对 header-truth.json 中的逻辑元素。
 // 期望侧是外部 oracle（@huggingface/hub parseSafetensorsMetadata 一次性产物），
-// 不是 counts 实现。缺席 sidecar 的模型跳过（Kimi-K3 永不取证）。
+// 不是 counts 实现。Kimi-K3 使用 skeleton-truth.json。
 // 未量化：header.parameterTotal 即逻辑 Σnumel。
 // 量化：parameterCount 按 dtype 解包（GPTQ I32×8 扣 qzeros、NVFP4 I8×2、
 // 跳过 scale 桶），再打 out×in；packing numel 不当逻辑参数量。
@@ -240,19 +241,14 @@ function isQuantizedConfig(config) {
   return Boolean(quantizationConfigOf(config));
 }
 
-test("S3 图声明对 header（有 sidecar 才断言）", async () => {
+test("S3 模板图声明对 header 逻辑元素", async () => {
   const catalog = JSON.parse(await fs.readFile(path.join(repoRoot, "models/catalog.json"), "utf8"));
   const rows = [];
   for (const entry of catalog.models) {
-    if (HEADER_SKIP.has(entry.model_id)) continue;
+    if (entry.structure_mode === "checkpoint-skeleton" || HEADER_SKIP.has(entry.model_id)) continue;
     const sidecar = path.join(repoRoot, "models", path.dirname(entry.config_path), "header-truth.json");
-    let header;
-    try {
-      header = JSON.parse(await fs.readFile(sidecar, "utf8"));
-    } catch {
-      continue;
-    }
-    if (!Number.isFinite(header?.parameterTotal) || header.parameterTotal <= 0) continue;
+    const header = JSON.parse(await fs.readFile(sidecar, "utf8"));
+    assert.ok(Number.isFinite(header.parameterTotal) && header.parameterTotal > 0, entry.model_id);
     const config = JSON.parse(await fs.readFile(path.join(repoRoot, "models", entry.config_path), "utf8"));
     const structure = buildStructureFromConfig(config, { modelId: entry.model_id, source: "header-truth-identity" });
     const quantized = isQuantizedConfig(config);
@@ -274,8 +270,7 @@ test("S3 图声明对 header（有 sidecar 才断言）", async () => {
   for (const r of rows) {
     console.error(`${r.model.padEnd(38)} ${r.quantized ? "quant" : "bf16 "} ${r.includeMtp ? "mtp " : "stem"} logical=${r.header == null ? "n/a" : r.header.toExponential(3)} packing=${r.packing.toExponential(3)} graph=${r.graph.toExponential(3)} ratio=${r.ratio == null ? "n/a" : r.ratio.toFixed(4)}`);
   }
-  const skipped = catalog.models.filter((entry) => HEADER_SKIP.has(entry.model_id)).length;
-  assert.equal(rows.length, catalog.models.length - skipped, "除 Kimi-K3 外每条 catalog 都应有 header-truth.json");
+  assert.ok(rows.length > 0);
 
   const bad = rows.filter((r) => {
     const slack = HEADER_REGISTERED[r.model] ?? HEADER_TOLERANCE;

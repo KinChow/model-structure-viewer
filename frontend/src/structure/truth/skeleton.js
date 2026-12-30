@@ -7,7 +7,7 @@
 // - 数字路径段（layers.0 / experts.3）识别为 ModuleList，折叠为 repeat 节点（结构一致才折叠）。
 // - 同模块多参数（weight / qweight / qzeros / scales / bias）聚合成同一节点的 weight_shapes。
 // - node.params = 本节点自有参数的元素计数（Σ prod(shape)），不含子树；
-//   子字节量化张量按存储元素计数（真实参数量换算交给 @huggingface/hub，见 cost/weights.js）。
+//   子字节量化张量按存储元素计数（真实参数量换算交给 @huggingface/hub，见 model/checkpointTruth.js）。
 // - 参数量换算必须用库，这里只做结构建树与元素计数，不处理打包容器。
 
 /**

@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { buildStructureFromArtifacts } from "../structure/buildStructure.js";
 import { loadModelArtifacts, resolveDeferredCheckpointTruth } from "../model/loadModelArtifacts.js";
 
@@ -7,9 +7,11 @@ export async function buildStructureForPayload(payload, {
   fetchBuiltinConfig,
   fetchTruth,
   onBackgroundUpdate,
+  onBackgroundError,
   onProgress,
   fetchBuiltinSkeletonTruth,
   frameworkProfile,
+  signal,
 } = {}) {
   const artifacts = await loadModelArtifacts(payload, {
     fetchHfConfig,
@@ -18,55 +20,67 @@ export async function buildStructureForPayload(payload, {
     fetchBuiltinSkeletonTruth,
     deferCheckpointTruth: Boolean(onBackgroundUpdate && (payload.source === "builtin" || payload.source === "auto")),
     onProgress,
+    signal,
   });
+  signal?.throwIfAborted();
   onProgress?.("building");
   const structure = buildStructureFromArtifacts(artifacts, { frameworkProfile });
   if (artifacts.deferredTruth) {
-    void resolveDeferredCheckpointTruth(artifacts, { fetchTruth }).then((updatedArtifacts) => {
-      onBackgroundUpdate?.(buildStructureFromArtifacts(updatedArtifacts, { frameworkProfile }));
-    });
+    void resolveDeferredCheckpointTruth(artifacts, { fetchTruth, signal })
+      .then((updatedArtifacts) => {
+        if (!signal?.aborted) onBackgroundUpdate(buildStructureFromArtifacts(updatedArtifacts, { frameworkProfile }));
+      })
+      .catch((err) => {
+        if (!signal?.aborted) onBackgroundError?.(err);
+      });
   }
   return structure;
 }
 
 export function useStructure() {
-  const [structure, setStructure] = useState(null);
+  const [built, setBuilt] = useState(null);
   const [loading, setLoading] = useState(false);
   const [loadingPhase, setLoadingPhase] = useState("reading");
   const [error, setError] = useState("");
-  const requestRef = useRef(0);
+  const requestRef = useRef(null);
+  useEffect(() => () => requestRef.current?.abort(), []);
 
   const build = useCallback(async (payload, buildOptions = {}) => {
-    const requestId = requestRef.current + 1;
-    requestRef.current = requestId;
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
+    const { signal } = controller;
     setError("");
     setLoadingPhase("reading");
     setLoading(true);
     try {
       const data = await buildStructureForPayload(payload, {
         frameworkProfile: buildOptions.frameworkProfile,
+        signal,
         onBackgroundUpdate: (updated) => {
-          if (requestId === requestRef.current) setStructure(updated);
+          if (!signal.aborted) setBuilt({ structure: updated, frameworkProfile: buildOptions.frameworkProfile });
+        },
+        onBackgroundError: (err) => {
+          if (!signal.aborted) setError(err?.issue || err?.message || String(err));
         },
         onProgress: (phase) => {
-          if (requestId === requestRef.current) setLoadingPhase(phase);
+          if (!signal.aborted) setLoadingPhase(phase);
         },
       });
-      if (requestId !== requestRef.current) return null;
-      setStructure(data);
+      if (signal.aborted) return null;
+      setBuilt({ structure: data, frameworkProfile: buildOptions.frameworkProfile });
       return data;
     } catch (err) {
-      if (requestId !== requestRef.current) return null;
-      setStructure(null);
-      setError(err.issue || err.message);
+      if (signal.aborted) return null;
+      setError(err?.issue || err?.message || String(err));
       return null;
     } finally {
-      if (requestId === requestRef.current) {
+      if (!signal.aborted) {
         setLoading(false);
         setLoadingPhase("ready");
       }
     }
   }, []);
 
-  return { structure, build, loading, loadingPhase, error };
+  return { ...built, build, loading, loadingPhase, error };
 }

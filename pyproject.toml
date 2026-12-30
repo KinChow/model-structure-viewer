@@ -30,6 +30,9 @@ msv = "model_structure_viewer.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"model_structure_viewer.verification" = ["fixtures/*.json"]
+
 [tool.setuptools.dynamic]
 version = { attr = "model_structure_viewer.__version__" }
 

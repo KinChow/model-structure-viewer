@@ -1,12 +1,12 @@
 import fs from "node:fs";
-import { expect, test } from "./fixtures.js";
+import { expect, test, focusDiagramNode, expectDiagramEdge } from "./fixtures.js";
 import { normalizeConfig } from "../src/structure/config/normalize.js";
 import { buildStructureFromArtifacts } from "../src/structure/buildStructure.js";
 
 const root = new URL("../../models/", import.meta.url);
 const read = url => fs.existsSync(url) ? JSON.parse(fs.readFileSync(url, "utf8")) : null;
 const entries = read(new URL("catalog.json", root)).models.filter(entry =>
-  normalizeConfig(read(new URL(entry.config_path, root))).hasVision);
+  entry.structure_mode !== "checkpoint-skeleton" && normalizeConfig(read(new URL(entry.config_path, root))).hasVision);
 const families = [...new Map(entries.map(entry => {
   const type = normalizeConfig(read(new URL(entry.config_path, root))).modelType;
   return [type, entry];
@@ -74,13 +74,13 @@ async function openAndCheck(page, entry, testInfo, deep = false) {
       const postNorm = get("mm_projector.post_norm");
       expect(postNorm).toBeTruthy();
       expect(get("mm_projector.pre_norm")).toBeFalsy();
-      await expect(tile(postNorm)).toHaveCount(1);
+      await focusDiagramNode(page, postNorm);
       const projection = get("mm_projector.proj.2");
       const edge = graph.edges.find(e => e.source === projection.id && e.target === postNorm.id);
       expect(edge).toBeTruthy();
-      await expect(page.locator(`.react-flow__edge[data-id="${edge.id}"] path.react-flow__edge-path`))
-        .toHaveAttribute("d", /^M/, { timeout: 30000 });
+      await expectDiagramEdge(page, graph, edge);
     }
+    await focusDiagramNode(page, fusion);
     await expect(page.locator(".react-flow__edge title").filter({ hasText: "visual features" }).first()).toHaveCount(1);
     await expect(page.locator(".react-flow__edge title").filter({ hasText: "placeholder positions" }).first()).toHaveCount(1);
     await tile(fusion).locator(".rf-model-node").focus();
@@ -104,13 +104,13 @@ test.beforeEach(async ({ page }) => {
   await page.route(/https:\/\/(?:www\.)?(?:huggingface\.co|hf-mirror\.com|modelscope\.cn)\//, route => route.abort());
 });
 
-test("desktop production loading of all 39 multimodal entries", async ({ page }, testInfo) => {
+test("desktop production loading of all multimodal templates", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop-chrome");
   test.setTimeout(1200_000);
   const results = [];
   for (const entry of entries) results.push(await openAndCheck(page, entry, testInfo,
     families.some(family => family.model_id === entry.model_id)));
-  expect(results).toHaveLength(39);
+  expect(results).toHaveLength(entries.length);
   fs.writeFileSync(testInfo.outputPath("multimodal-entry-report.json"), JSON.stringify(results, null, 2));
 });
 

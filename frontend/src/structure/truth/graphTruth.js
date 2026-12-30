@@ -223,7 +223,7 @@ function gapNodeDefinition(node, used) {
 
 function appendGapDefinition(definition, parentId, path, order, nodes, edges) {
   const node = definition.node;
-  nodes.push({
+  const graphNode = {
     id: path,
     canonical_id: node.id,
     module_id: node.id,
@@ -242,11 +242,18 @@ function appendGapDefinition(definition, parentId, path, order, nodes, edges) {
     output_shape: null,
     value_source: definition.ownGap ? "checkpoint" : null,
     tensor_names: definition.ownGap ? node.tensor_names : null,
-  });
-  const childPaths = definition.children.map((child, index) => appendGapDefinition(child, path, `${path}.${index}`, index, nodes, edges));
-  for (let index = 0; index + 1 < childPaths.length; index += 1) {
-    const source = nodes.find((candidate) => candidate.id === childPaths[index]);
-    const target = nodes.find((candidate) => candidate.id === childPaths[index + 1]);
+  };
+  nodes.push(graphNode);
+  appendGapChildren(definition.children, path, nodes, edges);
+  return graphNode;
+}
+
+function appendGapChildren(definitions, parentId, nodes, edges) {
+  const children = definitions.map((child, index) =>
+    appendGapDefinition(child, parentId, `${parentId}.${index}`, index, nodes, edges));
+  for (let index = 0; index + 1 < children.length; index += 1) {
+    const source = children[index];
+    const target = children[index + 1];
     edges.push({
       id: `${source.id}~${target.id}`,
       source: source.id,
@@ -257,12 +264,13 @@ function appendGapDefinition(definition, parentId, path, order, nodes, edges) {
       evidence: "module-order",
     });
   }
-  return path;
 }
 
 export function appendGraphGaps(graph, skeleton, usedTruthIds) {
-  const definition = gapNodeDefinition(skeleton, new Set(usedTruthIds));
-  if (!definition) return graph;
+  const used = new Set(usedTruthIds);
+  const gapChildren = skeleton.params === 0 && skeleton.children?.length ? skeleton.children : [skeleton];
+  const definitions = gapChildren.map((child) => gapNodeDefinition(child, used)).filter(Boolean);
+  if (!definitions.length) return graph;
   const rootNodes = graph.nodes.filter((node) => node.parent_id === graph.root_id);
   const gapPath = `${graph.root_id}.${rootNodes.length}`;
   const gapContainer = {
@@ -287,19 +295,24 @@ export function appendGraphGaps(graph, skeleton, usedTruthIds) {
   };
   const nodes = [...graph.nodes, gapContainer];
   const edges = [...graph.edges];
-  const gapChildren = skeleton.params === 0 && skeleton.children?.length ? skeleton.children : [skeleton];
-  const definitions = gapChildren.map((child) => gapNodeDefinition(child, new Set(usedTruthIds))).filter(Boolean);
-  const childPaths = definitions.map((child, index) => appendGapDefinition(child, gapPath, `${gapPath}.${index}`, index, nodes, edges));
-  for (let index = 0; index + 1 < childPaths.length; index += 1) {
-    const source = nodes.find((candidate) => candidate.id === childPaths[index]);
-    const target = nodes.find((candidate) => candidate.id === childPaths[index + 1]);
-    edges.push({ id: `${source.id}~${target.id}`, source: source.id, target: target.id, source_canonical_id: source.canonical_id, target_canonical_id: target.canonical_id, kind: "dataflow", evidence: "module-order" });
-  }
+  appendGapChildren(definitions, gapPath, nodes, edges);
   if (rootNodes.length) {
     const source = rootNodes[rootNodes.length - 1];
     edges.push({ id: `${source.id}~${gapPath}`, source: source.id, target: gapPath, source_canonical_id: source.canonical_id, target_canonical_id: gapContainer.canonical_id, kind: "dataflow", evidence: "module-order" });
   }
   return { ...graph, nodes, edges };
+}
+
+function describeCheckpointRoot(graph, name) {
+  const node = graph.nodes.find((candidate) => candidate.id === graph.root_id);
+  if (!node) return;
+  Object.assign(node, {
+    canonical_id: "skeleton",
+    module_id: "skeleton",
+    name: name || "Model",
+    type: "model",
+    attributes: { ...node.attributes, structure_scope: "checkpoint-skeleton" },
+  });
 }
 
 export function enrichGraphWithTruth(graph, truth, {
@@ -318,13 +331,7 @@ export function enrichGraphWithTruth(graph, truth, {
   if (truth?.skeleton) {
     const truthGraph = skeletonTruthGraph(truth.skeleton);
     if (!hasBuilder) {
-      const root = truthGraph.nodes.find((node) => node.id === truthGraph.root_id);
-      if (root) {
-        root.canonical_id = "skeleton";
-        root.module_id = "skeleton";
-        root.name = modelName || architecture || "Model";
-        root.type = "model";
-      }
+      describeCheckpointRoot(truthGraph, modelName || architecture);
       return {
         graph: truthGraph,
         diagnostics: {
@@ -370,13 +377,7 @@ export function enrichGraphWithTruth(graph, truth, {
   });
   const truthGraph = skeletonTruthGraph(skeleton);
   if (!hasBuilder) {
-    const root = truthGraph.nodes.find((node) => node.id === truthGraph.root_id);
-    if (root) {
-      root.canonical_id = "skeleton";
-      root.module_id = "skeleton";
-      root.name = modelName || architecture || "Model";
-      root.type = "model";
-    }
+    describeCheckpointRoot(truthGraph, modelName || architecture);
     return {
       graph: truthGraph,
       diagnostics: {

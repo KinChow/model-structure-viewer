@@ -158,6 +158,26 @@ def test_walk_splits_decoder_layers_when_mlp_vs_moe_child_differs():
     assert any(node.repeat == 4 and node.type == "layer-group" for node in experts)
 
 
+def test_walk_keeps_nested_shapes_and_repeat_counts():
+    import torch
+
+    from model_structure_viewer.structure.introspect import _build_graph_draft
+
+    class Block(torch.nn.Module):
+        def __init__(self, width, experts=1):
+            super().__init__()
+            self.experts = torch.nn.ModuleList(
+                torch.nn.Linear(4, width, device="meta") for _ in range(experts)
+            )
+
+    model = torch.nn.ModuleList([Block(8), Block(16), Block(16, 2), Block(16, 3)])
+    graph = collapse_graph(_build_graph_draft(model).finalize())
+    assert len([node for node in graph.nodes if node.parent_id == graph.root_id]) == 4
+    weights = [node for node in graph.nodes if node.weight_shapes]
+    assert [node.weight_shapes["weight"] for node in weights] == [[8, 4], [16, 4], [16, 4], [16, 4]]
+    assert [node.repeat for node in weights] == [None, None, 2, 3]
+
+
 def test_walk_keeps_expanded_module_list_when_collapse_disabled():
     import torch
 

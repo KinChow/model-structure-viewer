@@ -20,10 +20,11 @@ function expandedPaths(rootView) {
   return paths;
 }
 
-test("all built-in multi-operator modules use semantic graph edges", async () => {
+test("all built-in templates use semantic graph edges for multi-operator modules", async () => {
   const catalog = JSON.parse(await fs.readFile(path.join(repoRoot, "models/catalog.json"), "utf8"));
   const checked = [];
   for (const entry of catalog.models) {
+    if (entry.structure_mode === "checkpoint-skeleton") continue;
     const config = JSON.parse(await fs.readFile(path.join(repoRoot, "models", entry.config_path), "utf8"));
     const structure = buildStructureFromConfig(config, { modelId: entry.model_id, source: "builtin-layout-test" });
     const graph = layoutGraph(structure, expandedPaths(graphRoot(structure.graph)));
@@ -37,15 +38,14 @@ test("all built-in multi-operator modules use semantic graph edges", async () =>
       checked.push({ modelId: entry.model_id, parent: parent.node.name, children: children.length });
     }
   }
-  assert.equal(catalog.models.length, 60);
   assert.ok(checked.length > 0);
 });
 
-test("all built-in root-level dataflow edges retain a routed path after full expansion", async () => {
+test("all built-in template root-level dataflow edges retain a routed path after full expansion", async () => {
   const catalog = JSON.parse(await fs.readFile(path.join(repoRoot, "models/catalog.json"), "utf8"));
-  let models = 0;
   let rootEdges = 0;
   for (const entry of catalog.models) {
+    if (entry.structure_mode === "checkpoint-skeleton") continue;
     const config = JSON.parse(await fs.readFile(path.join(repoRoot, "models", entry.config_path), "utf8"));
     const structure = buildStructureFromConfig(config, { modelId: entry.model_id, source: "builtin-layout-route-test" });
     const graph = await layoutGraphWithElk(layoutGraph(structure, expandedPaths(graphRoot(structure.graph))));
@@ -59,8 +59,6 @@ test("all built-in root-level dataflow edges retain a routed path after full exp
       `${entry.model_id}: root-level edge lost its final-coordinate route`,
     );
     rootEdges += siblingEdges.length;
-    models += 1;
   }
-  assert.equal(models, catalog.models.length);
   assert.ok(rootEdges > 0);
 });

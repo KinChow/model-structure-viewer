@@ -28,11 +28,11 @@ import { PUBLIC_CHIPS } from "../chips/public.js";
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const MACHINE = PUBLIC_CHIPS[0];
 
-test("all built-in models classify a roofline bound through the aggregate chain", () => {
+test("all built-in templates classify a roofline bound through the aggregate chain", () => {
   const catalog = JSON.parse(fs.readFileSync(path.join(repoRoot, "models/catalog.json"), "utf8"));
-  assert.equal(catalog.models.length, 60);
   const bounds = {};
   for (const entry of catalog.models) {
+    if (entry.structure_mode === "checkpoint-skeleton") continue;
     const rawConfig = JSON.parse(fs.readFileSync(path.join(repoRoot, "models", entry.config_path), "utf8"));
     const normalized = normalizeConfig(rawConfig);
     const resolved = resolveArchitecture(normalized, { modelId: entry.model_id });

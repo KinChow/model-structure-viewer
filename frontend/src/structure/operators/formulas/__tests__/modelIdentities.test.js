@@ -195,6 +195,7 @@ test("N2-4 锚 1：weightMatrices 声明与叶 counts.bytes.weights 单源（容
   let declaredLeaves = 0;
 
   for (const entry of catalog.models) {
+    if (entry.structure_mode === "checkpoint-skeleton") continue;
     const raw = JSON.parse(fs.readFileSync(path.join(repoRoot, "models", entry.config_path), "utf8"));
     const { normalized, structure } = buildStructure(raw, entry.model_id);
     walkLeaves(treeView(structure), (node) => {
@@ -277,6 +278,7 @@ test("P2 护栏：带权重叶的 weightMatrices 声明覆盖（棘轮，只许�
   let declaredLeaves = 0;
 
   for (const entry of catalog.models) {
+    if (entry.structure_mode === "checkpoint-skeleton") continue;
     const raw = JSON.parse(fs.readFileSync(path.join(repoRoot, "models", entry.config_path), "utf8"));
     const { normalized, structure } = buildStructure(raw, entry.model_id);
     walkLeaves(treeView(structure), (node) => {
@@ -592,7 +594,7 @@ function indexNodesByCanonicalId(graph, map) {
 
 const lastDim = (shape) => (Array.isArray(shape) && shape.length > 0 ? shape[shape.length - 1] : undefined);
 
-test("W5 恒等式：激活流形状连续性（全内置模型声明边）", () => {
+test("W5 恒等式：激活流形状连续性（全内置模板声明边）", () => {
   const catalog = JSON.parse(fs.readFileSync(path.join(repoRoot, "models/catalog.json"), "utf8"));
   const classes = new Map();
   let total = 0;
@@ -600,6 +602,7 @@ test("W5 恒等式：激活流形状连续性（全内置模型声明边）", ()
   let noShape = 0;
 
   for (const entry of catalog.models) {
+    if (entry.structure_mode === "checkpoint-skeleton") continue;
     const raw = JSON.parse(fs.readFileSync(path.join(repoRoot, "models", entry.config_path), "utf8"));
     const { structure } = buildStructure(raw, entry.model_id);
     const nodes = new Map();

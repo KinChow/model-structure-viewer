@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   BaseEdge,
@@ -28,6 +28,8 @@ const DATAFLOW_MARKER = { type: MarkerType.ArrowClosed, width: 10, height: 10, c
 const PROGRAMMATIC_MIN_ZOOM = 0.35;
 const PROGRAMMATIC_MAX_ZOOM = 1.2;
 const HEADER_CENTER_Y = 14;
+const VIEWPORT_RENDER_THRESHOLD = 600;
+const NO_ROUTING_OBSTACLES = [];
 const HoverContext = createContext({ activeRelationPath: null, onHover: null });
 
 
@@ -103,7 +105,7 @@ function MsvNode({ data, selected }) {
         {showGroupToggle && node.isCollapsible && <button type="button" className="layer-group-toggle" onClick={(event) => { event.stopPropagation(); onToggle(node.path); }} aria-label={node.isExpanded ? t(english ? "en" : "zh", "diagram.collapse") : t(english ? "en" : "zh", "diagram.expand")}>{node.isExpanded ? "−" : "+"}</button>}
       </div>
       <div className="rf-node-badges">
-        {nodeBadges(node.node || node, english ? "en" : "zh").map((badge) => (
+        {nodeBadges(node.node || node, english ? "en" : "zh", node.childCount).map((badge) => (
           <span key={badge.kind} className={badge.kind === "children" ? "diagram-children-count" : "diagram-repeat"}>{badge.text}</span>
         ))}
         {node.node?.attributes?.range && <span className="diagram-range">{node.node.attributes.range}</span>}
@@ -238,6 +240,20 @@ function boxInViewport(box, viewport, pane) {
   return left >= 0 && top >= 0 && right <= width && bottom <= height;
 }
 
+// Predeclare the ports of fixed-size tiles so React Flow can cull nodes
+// on their first render and draw routes whose endpoints are offscreen.
+function diagramHandles(width, height, depth, anchor = null) {
+  if (depth > 1) return [
+    { id: "target", type: "target", position: Position.Top, x: width / 2, y: 0, width: 0, height: 0 },
+    { id: "source", type: "source", position: Position.Bottom, x: width / 2, y: height, width: 0, height: 0 },
+  ];
+  const y = anchor ?? height / 2;
+  return [
+    { id: "target", type: "target", position: Position.Left, x: 0, y, width: 0, height: 0 },
+    { id: "source", type: "source", position: Position.Right, x: width, y, width: 0, height: 0 },
+  ];
+}
+
 function ReactFlowCanvas({ graph, props }) {
   const { fitView, setCenter, setViewport, getNode, getViewport, zoomTo } = useReactFlow();
   const paneWidth = useStore((state) => state.width);
@@ -246,7 +262,7 @@ function ReactFlowCanvas({ graph, props }) {
   const lastFitNonce = useRef(props.fitNonce);
   const lastModelKey = useRef(null);
   const lastFocusedPath = useRef(null);
-  const lastFocusedSignature = useRef(null);
+  const lastFocusedGraph = useRef(null);
   // 大模型（如 K3 4000+ 节点）下，选中/高亮会让整个 nodes 数组重建。若每个节点的
   // data 都是新引用，ReactFlow 会把全部自定义节点重渲一遍（选一个节点 → O(N) 重排/重绘）。
   // 这里按 path 缓存 data 对象：仅当该节点的实际输入变化时才重建引用，否则复用。
@@ -263,14 +279,15 @@ function ReactFlowCanvas({ graph, props }) {
   const renderEdges = useMemo(() => graph.edges.filter((edge) => edge.kind === "dataflow"), [graph.edges]);
   const matched = props.matchedPaths instanceof Set ? props.matchedPaths : EMPTY_SET;
   const activeRelationPath = props.externalHoveredPath ?? props.hoveredPath ?? props.selectedPath;
+  const renderInViewport = graph.nodes.length >= VIEWPORT_RENDER_THRESHOLD;
+  const nodeByPath = useMemo(() => new Map(graph.nodes.map((node) => [node.path, node])), [graph.nodes]);
   const selectNode = useCallback((path) => {
-    const modelNode = graph.nodes.find((node) => node.path === path);
+    const modelNode = nodeByPath.get(path);
     props.onSelectNode?.(path);
     if (modelNode?.isCollapsible && !modelNode.isExpanded) props.onToggleGroup?.(path);
-  }, [graph.nodes, props.onSelectNode, props.onToggleGroup]);
+  }, [nodeByPath, props.onSelectNode, props.onToggleGroup]);
   const relatedDataflowEdges = useMemo(() => relatedDataflowEdgeIds(graph.edges, activeRelationPath), [graph.edges, activeRelationPath]);
   const nodes = useMemo(() => {
-    const nodeByPath = new Map(graph.nodes.map((node) => [node.path, node]));
     const frameByPath = new Map(graph.containerFrames.map((frame) => [frame.id, frame]));
     // data 引用稳定化：输入签名未变就复用上一帧的 data 对象（见上方 ref 注释）。
     const dataCache = nodeDataCacheRef.current;
@@ -307,6 +324,7 @@ function ReactFlowCanvas({ graph, props }) {
         width: frame.width,
         height: frame.height,
         measured: { width: frame.width, height: frame.height },
+        handles: renderInViewport ? diagramHandles(frame.width, frame.height, frame.depth, frame.edgeAnchorOffset) : undefined,
         style: { width: frame.width, height: frame.height },
         data: stableData(
           `frame-${frame.id}`,
@@ -332,6 +350,7 @@ function ReactFlowCanvas({ graph, props }) {
         width: node.width,
         height: nodeHeight,
         measured: { width: node.width, height: nodeHeight },
+        handles: renderInViewport ? diagramHandles(node.width, nodeHeight, node.depth) : undefined,
         style: { width: node.width, height: nodeHeight },
         data: stableData(
           node.path,
@@ -348,14 +367,13 @@ function ReactFlowCanvas({ graph, props }) {
     // 丢弃本帧未出现的缓存键（折叠/切模型后不存在的节点），避免缓存无限增长。
     for (const key of [...dataCache.keys()]) if (!seen.has(key)) dataCache.delete(key);
     return [...frames, ...modelNodes];
-  }, [graph, props.english, props.showGroupToggle, props.onToggleGroup, props.nodeLens, props.activeLenses, props.searchActive, props.comparisonPaths, props.selectedPath, matched, selectNode]);
+  }, [graph, nodeByPath, renderInViewport, props.english, props.showGroupToggle, props.onToggleGroup, props.nodeLens, props.activeLenses, props.searchActive, props.comparisonPaths, props.selectedPath, matched, selectNode]);
   const edges = useMemo(() => {
     const framePaths = new Set(graph.containerFrames.map((frame) => frame.id));
     const targetId = (path) => framePaths.has(path) ? `frame-${path}` : path;
     // 边的样式只需要源节点。此前每条边都做 graph.nodes.find（O(N)），
     // 整体 O(N·E)：K3 这种 4000+ 节点/边的图里，任一次选中/高亮触发 edges 重建都要
     // 几十亿次比较，主线程卡死数秒。改为一次性建 path→node 映射，降到 O(E)。
-    const nodeByPath = new Map(graph.nodes.map((node) => [node.path, node]));
     return renderEdges.map((edge) => {
       const presentation = edgePresentation(edge, nodeByPath.get(edge.source), { english: props.english });
       return {
@@ -376,12 +394,9 @@ function ReactFlowCanvas({ graph, props }) {
         data: { ...edge, evidence: presentation.evidence, originalSource: edge.originalSource || edge.source, originalTarget: edge.originalTarget || edge.target, flowDirection: (parentPath(edge.source)?.split(".").length || 0) > 1 ? "vertical" : "horizontal", related: relatedDataflowEdges.has(edge.id), width: presentation.width, presentationClass: presentation.className, hint: edge.relation && RELATION_HINT[edge.relation] ? RELATION_HINT[edge.relation][props.english ? "en" : "zh"] : presentation.hint },
       };
     });
-  }, [renderEdges, relatedDataflowEdges, graph.nodes, graph.containerFrames, props.english]);
+  }, [renderEdges, relatedDataflowEdges, nodeByPath, graph.containerFrames, props.english]);
   const modelKey = graph.nodes.find((node) => node.path === "root")?.fullName || graph.nodes[0]?.fullName || "";
-  const layoutSignature = useMemo(
-    () => [...graph.containerFrames, ...graph.nodes].map((node) => `${node.path || node.id}:${node.x || 0}:${node.y || 0}:${node.width || 0}:${node.height || 0}`).join("|"),
-    [graph.containerFrames, graph.nodes],
-  );
+  const usesSmartEdges = edges.some((edge) => edge.type === "msvEdge");
   useEffect(() => {
     if (!graph.layoutReady) return;
     const modelChanged = modelKey !== lastModelKey.current;
@@ -390,14 +405,14 @@ function ReactFlowCanvas({ graph, props }) {
     lastModelKey.current = modelKey;
     lastFitNonce.current = props.fitNonce;
     lastFocusedPath.current = props.selectedPath;
-    lastFocusedSignature.current = layoutSignature;
+    lastFocusedGraph.current = graph;
     void fitView({
       padding: 0.12,
       duration: 260,
       minZoom: PROGRAMMATIC_MIN_ZOOM,
       maxZoom: PROGRAMMATIC_MAX_ZOOM,
     });
-  }, [graph.layoutReady, modelKey, props.fitNonce, layoutSignature, fitView]);
+  }, [graph, modelKey, props.fitNonce, props.selectedPath, fitView]);
   useEffect(() => {
     if (props.zoom === lastZoom.current) return;
     const ratio = props.zoom / Math.max(lastZoom.current, 0.1);
@@ -409,19 +424,19 @@ function ReactFlowCanvas({ graph, props }) {
   useEffect(() => {
     if (!graph.layoutReady || !props.selectedPath) return;
     if (props.fitNonce !== lastFitNonce.current) return;
-    const alreadyFocused = lastFocusedPath.current === props.selectedPath && lastFocusedSignature.current === layoutSignature;
+    const alreadyFocused = lastFocusedPath.current === props.selectedPath && lastFocusedGraph.current === graph;
     if (alreadyFocused) return;
     const node = getNode(reactFlowId(props.selectedPath, graph.containerFrames));
     if (!node) return;
     const box = absoluteNodeBox(node, getNode);
     if (!box.width || !box.height) return;
     lastFocusedPath.current = props.selectedPath;
-    lastFocusedSignature.current = layoutSignature;
+    lastFocusedGraph.current = graph;
     const viewport = getViewport();
     const headerBox = { x: box.x, y: box.y, width: box.width, height: Math.min(box.height, HEADER_CENTER_Y * 2) };
     if (boxInViewport(headerBox, viewport, { width: paneWidth, height: paneHeight })) return;
     setCenter(box.x + box.width / 2, box.y + HEADER_CENTER_Y, { duration: 200, zoom: viewport.zoom });
-  }, [graph.layoutReady, layoutSignature, props.selectedPath, props.fitNonce, getNode, getViewport, setCenter, graph.containerFrames, paneWidth, paneHeight]);
+  }, [graph, props.selectedPath, props.fitNonce, getNode, getViewport, setCenter, paneWidth, paneHeight]);
   function handleMove(_, viewport) {
     const group = props.scrollSync?.group;
     if (!group || !props.scrollSyncId || group.busy) return;
@@ -430,8 +445,8 @@ function ReactFlowCanvas({ graph, props }) {
     group.busy = false;
   }
   const hoverContext = useMemo(() => ({ activeRelationPath, onHover: props.onHoverPathChange }), [activeRelationPath, props.onHoverPathChange]);
-  return <HoverContext.Provider value={hoverContext}><SmartEdgeProvider nodes={nodes}>
-    <ReactFlow nodes={nodes} edges={edges} nodeTypes={RF_NODE_TYPES} edgeTypes={RF_EDGE_TYPES} minZoom={0.1} maxZoom={2.5} onMove={handleMove} onNodeClick={(_, node) => selectNode(node.id.replace(/^frame-/, ""))} onEdgeClick={(_, edge) => { if (edge.data?.kind === "dataflow") selectNode(edge.data.originalTarget || edge.target.replace(/^frame-/, "")); }} onPaneClick={() => props.onHoverPathChange?.(null)}>
+  return <HoverContext.Provider value={hoverContext}><SmartEdgeProvider nodes={usesSmartEdges ? nodes : NO_ROUTING_OBSTACLES}>
+    <ReactFlow nodes={nodes} edges={edges} onlyRenderVisibleElements={renderInViewport} nodeTypes={RF_NODE_TYPES} edgeTypes={RF_EDGE_TYPES} minZoom={0.1} maxZoom={2.5} onMove={handleMove} onNodeClick={(_, node) => selectNode(node.id.replace(/^frame-/, ""))} onEdgeClick={(_, edge) => { if (edge.data?.kind === "dataflow") selectNode(edge.data.originalTarget || edge.target.replace(/^frame-/, "")); }} onPaneClick={() => props.onHoverPathChange?.(null)}>
       <Background gap={20} size={1} color={props.english ? "#d7e1ea" : "#253042"} />
       <MiniMap pannable zoomable nodeColor={(node) => node.type === "groupFrame" ? "#8291a2" : "#93a0b2"} />
       <Controls position="top-left" showInteractive={false} />
@@ -439,7 +454,7 @@ function ReactFlowCanvas({ graph, props }) {
   </SmartEdgeProvider></HoverContext.Provider>;
 }
 
-export default function ReactFlowStructureDiagram(props) {
+function ReactFlowStructureDiagram(props) {
   const baseGraph = useMemo(
     () => buildFocusedLayoutGraph(props.structure, props.expandedGroups, props.focusPath),
     [props.structure, props.expandedGroups, props.focusPath],
@@ -447,6 +462,11 @@ export default function ReactFlowStructureDiagram(props) {
   const [graph, setGraph] = useState(baseGraph);
   const [layoutError, setLayoutError] = useState(null);
   const [hoveredPath, setHoveredPath] = useState(null);
+  const onHoverPathChange = useCallback((path) => {
+    setHoveredPath(path);
+    props.onHoverPathChange?.(path);
+  }, [props.onHoverPathChange]);
+  const layoutQueue = useRef({ running: false, pending: null });
   useEffect(() => {
     const onKeyDown = (event) => {
       const target = event.target;
@@ -472,21 +492,43 @@ export default function ReactFlowStructureDiagram(props) {
   }, [graph.nodes, props]);
   useEffect(() => {
     let active = true;
-    // Keep the current compound graph visible while ELK computes the next
-    // one. Publishing the provisional graph first creates a visible second
-    // layer during expand/collapse because React Flow measures both states.
-    layoutGraphWithElkOnly(baseGraph).then((next) => {
-      if (active) {
-        setGraph({ ...normalizeFocusedElkGraph(next), layoutSource: baseGraph });
-        setLayoutError(null);
+    const queue = layoutQueue.current;
+    const layout = async () => {
+      try {
+        const next = await layoutGraphWithElkOnly(baseGraph);
+        if (active) {
+          setGraph({ ...normalizeFocusedElkGraph(next), layoutSource: baseGraph });
+          setLayoutError(null);
+        }
+      } catch (error) {
+        if (active) setLayoutError(String(error?.message || error));
       }
-    }).catch((error) => {
-      if (active) setLayoutError(String(error?.message || error));
-    });
-    return () => { active = false; };
+    };
+    // Keep the last completed layout visible and replace queued intermediate layouts.
+    queue.pending = layout;
+    if (!queue.running) {
+      queue.running = true;
+      void (async () => {
+        try {
+          while (queue.pending) {
+            const next = queue.pending;
+            queue.pending = null;
+            await next();
+          }
+        } finally {
+          queue.running = false;
+        }
+      })();
+    }
+    return () => {
+      active = false;
+      if (queue.pending === layout) queue.pending = null;
+    };
   }, [baseGraph]);
-  return <div className="diagram-frame react-flow-diagram" data-graph-version={graph.graphVersion || "legacy"} data-layout-ready={graph.layoutReady && graph.layoutSource === baseGraph ? "true" : "false"} data-focus-path={props.focusPath || ""} data-active-lenses={[...props.activeLenses].join(",")}>
+  return <div className="diagram-frame react-flow-diagram" data-graph-version={graph.graphVersion || "legacy"} data-layout-ready={graph.layoutReady && graph.layoutSource === baseGraph ? "true" : "false"} data-layout-node-count={graph.nodes.length} data-focus-path={props.focusPath || ""} data-active-lenses={[...props.activeLenses].join(",")}>
     {layoutError && <div className="diagram-layout-error" role="alert" title={layoutError}>{props.language === "en" ? "Diagram routing failed" : "图连线路由失败"}: {layoutError}</div>}
-    <ReactFlowProvider><ReactFlowCanvas graph={graph} props={{ ...props, english: props.language === "en", hoveredPath, onHoverPathChange: (path) => { setHoveredPath(path); props.onHoverPathChange?.(path); } }} /></ReactFlowProvider>
+    <ReactFlowProvider><ReactFlowCanvas graph={graph} props={{ ...props, english: props.language === "en", hoveredPath, onHoverPathChange }} /></ReactFlowProvider>
   </div>;
 }
+
+export default memo(ReactFlowStructureDiagram);

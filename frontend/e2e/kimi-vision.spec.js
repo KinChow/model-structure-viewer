@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { expect, test } from "./fixtures.js";
+import { expect, test, expectDiagramEdge, focusDiagramNode } from "./fixtures.js";
 import { buildStructureFromArtifacts } from "../src/structure/buildStructure.js";
 
 test("Kimi-K3 published MoonViT path renders in Chrome", async ({ page }, testInfo) => {
@@ -27,14 +27,13 @@ test("Kimi-K3 published MoonViT path renders in Chrome", async ({ page }, testIn
     "vision_tower.encoder.blocks.0.mlp.fc0",
     "vision_tower.encoder.final_layernorm",
   ]) {
-    await expect(page.locator(`.react-flow__node[data-id="${node(id).id}"]`)).toHaveCount(1);
+    await focusDiagramNode(page, node(id));
   }
   const edge = graph.edges.find(e =>
     e.source_canonical_id === "vision_tower.encoder.rope_2d"
     && e.target_canonical_id === "vision_tower.encoder.blocks.0");
   expect(edge?.relation).toBe("index-control");
-  await expect(page.locator(`.react-flow__edge[data-id="${edge.id}"] path.react-flow__edge-path`))
-    .toHaveAttribute("d", /^M/);
+  await expectDiagramEdge(page, graph, edge);
   await page.locator(".react-flow-diagram").screenshot({
     path: testInfo.outputPath(`kimi-k3-vision-${testInfo.project.name}.png`),
   });

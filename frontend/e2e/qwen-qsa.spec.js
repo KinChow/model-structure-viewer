@@ -1,4 +1,4 @@
-import { expect, test, waitForLayout } from "./fixtures.js";
+import { expect, test, waitForLayout, expectDiagramEdge, focusDiagramNode } from "./fixtures.js";
 import fs from "node:fs";
 import { buildStructureFromArtifacts } from "../src/structure/buildStructure.js";
 
@@ -32,10 +32,12 @@ for (const modelId of ["Qwen/Qwen3.8-Flash-Next", "Qwen/Qwen3.8-Flash-Next-FP8"]
       const edge = structure.graph.edges.find(edge => edge.source === node(from).id && edge.target === node(to).id);
       expect(edge, `${from} -> ${to}`).toBeTruthy();
       // Verify the actual rendered SVG path, not merely the in-memory graph.
-      await expect(page.locator(`.react-flow__edge[data-id="${edge.id}"] path.react-flow__edge-path`))
-        .toHaveAttribute("d", /^M/, { timeout: 30000 });
+      await expectDiagramEdge(page, structure.graph, edge);
     }
+    await expectDiagramEdge(page, structure.graph, structure.graph.edges.find(edge =>
+      edge.label === "visible tail" && edge.target === node("indexer.tail_append").id));
     await expect(page.locator(".react-flow__edge title").filter({ hasText: "visible tail" }).first()).toHaveCount(1);
+    await focusDiagramNode(page, node("indexer.key_block_mean_pool"));
     const pool = page.locator(`.react-flow__node[data-id="${node("indexer.key_block_mean_pool").id}"]`);
     const norm = page.locator(`.react-flow__node[data-id="${node("indexer.k_layernorm").id}"]`);
     const poolBox = await pool.boundingBox(), normBox = await norm.boundingBox();
@@ -69,8 +71,11 @@ for (const modelId of ["Qwen/Qwen3.8-Flash-Next", "Qwen/Qwen3.8-Flash-Next-FP8"]
     await expect(pool).toHaveCount(0);
     await page.getByRole("button", { name: "展开全部", exact: true }).click();
     await waitForLayout(page);
+    await focusDiagramNode(page, node("indexer.key_block_mean_pool"));
     await expect(pool).toHaveCount(1, { timeout: 30000 });
     await page.getByRole("button", { name: "中 / EN" }).click();
+    await expectDiagramEdge(page, structure.graph, structure.graph.edges.find(edge =>
+      edge.label === "visible tail" && edge.target === node("indexer.tail_append").id));
     await expect(page.locator(".react-flow__edge title").filter({ hasText: "visible tail" }).first()).toHaveCount(1);
     await page.locator(".detail-cost-toggle > button").click();
     await expect(page.locator(".cost-summary")).toContainText("MACs / forward");
@@ -106,6 +111,8 @@ test("local header binding does not render a bound tensor again as a checkpoint 
   await expect(page.locator(".detail-page")).toBeVisible({ timeout: 30000 });
   await page.getByRole("button", { name: "展开全部", exact: true }).click();
   await waitForLayout(page);
+  const { graph } = buildStructureFromArtifacts({ config });
+  await focusDiagramNode(page, graph.nodes.find(node => node.name === "index query zero-centered RMSNorm"));
   await expect(page.locator(".rf-node-title").filter({ hasText: "index query zero-centered RMSNorm" }).first()).toHaveCount(1);
   await page.locator(".detail-aux-actions").getByRole("button", { name: "导出", exact: true }).click();
   const panel = page.locator(".export-panel");

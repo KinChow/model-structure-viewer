@@ -1,19 +1,22 @@
 # 维护基线（MAINTENANCE.md）
 
-2026-09-08，W0-W6 七波重构收官后的维护态基准。**任何代码改动前先跑本清单，
+2026-12-31 更新维护态基准（历史起点为 2026-09-08 W0-W6 七波重构收官基线）。**任何代码改动前先跑本清单，
 改动后再跑一遍——两侧全绿才是安全变更。** 棘轮数字只允许向好（下降/收紧）。
 
-提交闸（pre-commit）只跑便宜检查：JSON/YAML 合法性、冲突标记、大文件，以及本清单第 1 条 `check_principles.sh`。安装见 [`CONTRIBUTING.md`](../CONTRIBUTING.md)。hook 通过 ≠ 安全变更；改代码前后仍须跑完下面五重。
+提交闸（pre-commit）只跑便宜检查：JSON/YAML 合法性、冲突标记、大文件，以及本清单第 1 条 `check_principles.sh`。安装见 [`CONTRIBUTING.md`](../CONTRIBUTING.md)。hook 通过 ≠ 安全变更；改代码前后仍须跑完下面六重 oracle。
 
-## 五重 oracle（按耗时排序，全跑约 1 分钟）
+## 当前维护基线（2026-12-31，按耗时排序）
 
 | # | 命令（cwd） | 守护什么 | 基线 |
 |---|---|---|---|
 | 1 | `bash scripts/check_principles.sh`（根） | 原则护栏：§8.1 家族名棘轮、§3.2 显示名全禁、§3.1 counts 完整性、§3.1b fromNode 查表、§3.1d 来源标注、§3.5b /tmp 引用棘轮、P0 root 复活棘轮 | §8.1 ≤6/16 |
-| 2 | `cd frontend && npm test` | 前端单测：四条恒等式**容差 0**、N2-4 锚 1/锚 2、S3 图声明对 header 逻辑元素（量化解包后）、量化 per-matrix、原子 exact、golden、全链路 | 全绿 |
-| 3 | `cd frontend && npm run verify:models` | 59 内置模型结构可构建 | `"failed": 0` |
-| 4 | `.venv/bin/python -m pytest -q`（根） | 后端 transformers 对照、params numel 对账、FlopCounterMode 独立算子抽查 | 184 passed |
-| 5 | `cd frontend && npm run test:e2e` | 浏览器端：图渲染、边 evidence 契约、成本交互（全量内置模型回归仅桌面跑） | 9 passed + 1 skipped |
+| 2 | `cd frontend && npm test` | 前端 Node 单测：四条恒等式**容差 0**、N2-4 锚 1/锚 2、S3 图声明对 header 逻辑元素（量化解包后）、量化 per-matrix、原子 exact、golden、全链路 | **708+** passed |
+| 3 | `cd frontend && npm run verify:models` | **69** 内置模型结构可构建 | `"failed": 0` |
+| 4 | `cd frontend && npm run docs:check` | 机器生成文档段防漂移（`operators_reference.md`、`models_reference.md`、`architectures_reference.md`、`details/models.md`、`cost_counts.md`） | 全一致 |
+| 5 | `coverage run --branch --source=src/model_structure_viewer -m pytest -q && coverage report -m --fail-under=85`（根） | 后端 transformers 对照、params numel 对账、FlopCounterMode 独立算子抽查、9/9 HTTP 路由与 6/6 CLI 子命令契约、子进程 worker 执行器 | **225+** passed，分支覆盖率 **≥85%** |
+| 6 | `cd frontend && npm run test:e2e` | Playwright 浏览器端（desktop-chrome + mobile-chrome）：图渲染、边 evidence 契约、成本交互、全量 69 内置模型回归（仅桌面跑） | 全绿（mobile 按项目 skip 桌面专项） |
+
+> 历史基线归档（2026-09-08，W0-W6 收官）：59 内置模型可构建、184 passed Python pytest、9 passed + 1 skipped Playwright E2E。
 
 e2e 注：2026-09-10 出现两轮全量单用例失败（不同用例/project，隔离单跑均过、
 重试仍红），实证根因 = **长时运行 + 多轮 HMR 的 dev server 状态降级**（节点

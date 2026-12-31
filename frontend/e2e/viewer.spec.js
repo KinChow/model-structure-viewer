@@ -129,11 +129,26 @@ test("每个内置模型都能打开，模板提供可计算图", async ({ page 
     const expand = decoder.getByRole("button", { name: "展开", exact: true });
     if (await expand.count()) {
       const before = await page.locator(".react-flow__edge").count();
+      await waitForLayout(page);
       await fitCanvas();
       await expand.click();
       await waitForLayout(page);
-      await expect(page.locator(".react-flow__node").filter({ hasText: /\(DecoderLayer\)/ }).first()).toBeVisible();
-      await expect.poll(() => page.locator(".react-flow__edge").count()).toBeGreaterThanOrEqual(before);
+      // 展开后若节点被视口裁剪或移出可视区，再次 fit 以确保 DecoderLayer 挂载并进入视口。
+      await fitCanvas();
+      const diagram = page.locator(".react-flow-diagram");
+      const [layoutReady, layoutNodeCount] = await Promise.all([
+        diagram.getAttribute("data-layout-ready"),
+        diagram.getAttribute("data-layout-node-count"),
+      ]);
+      const decoderLayer = page.locator(".react-flow__node").filter({ hasText: /\(DecoderLayer\)/ }).first();
+      await expect(
+        decoderLayer,
+        `${modelId}: expected DecoderLayer node to be visible after expand (layoutReady=${layoutReady}, layoutNodeCount=${layoutNodeCount})`,
+      ).toBeVisible();
+      await expect.poll(
+        () => page.locator(".react-flow__edge").count(),
+        { message: `${modelId}: expected edge count >= ${before} after expand (layoutReady=${layoutReady}, layoutNodeCount=${layoutNodeCount})` },
+      ).toBeGreaterThanOrEqual(before);
     }
     await costToggle.click();
     const costPanel = page.locator(".cost-summary");

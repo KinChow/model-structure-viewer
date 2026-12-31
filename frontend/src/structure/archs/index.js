@@ -1,4 +1,5 @@
-// archs/ —— 每 architectures[0] 的类名 / 路径例外（写在 modeling 之前的过渡表）。
+// structure/archs/ —— declarative architecture recipes & field rules.
+// 每 architectures[0] 的类名 / 路径例外（写在 modeling 之前的过渡表）。
 //
 // 类名与 _modules 键对标 vLLM/SGLang 每个模型文件手写 class Foo / self.mlp，
 // 不从 architectures[0] 剥前缀再拼。checkpoint 绑定按模块路径相等，不再经角色表。

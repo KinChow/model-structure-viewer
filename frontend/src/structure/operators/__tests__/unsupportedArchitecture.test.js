@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildNetwork, SUPPORTED_MODEL_ARCHITECTURES } from "../../models/index.js";
+import { buildNetwork, getModelBuilder, SUPPORTED_MODEL_ARCHITECTURES } from "../../models/index.js";
 import { buildStructureFromConfig } from "../../buildStructure.js";
 import { normalizeConfig } from "../../config/normalize.js";
-import { resolveArchitecture } from "../../registry/resolveArchitecture.js";
+import { hasModelArchitecture, resolveArchitecture } from "../../registry/resolveArchitecture.js";
 import { createStructureIr } from "../../ir/createStructureIr.js";
 
 // P0-2 回归：未知架构兜底路径曾因 buildGenericConfigNetwork 调用未导入的
@@ -40,4 +40,14 @@ test("buildStructureFromConfig completes for a config with no known architecture
   // 修复前：此处抛 ReferenceError networkSpec is not defined。
   const structure = buildStructureFromConfig({ model_type: "mystery", architectures: ["MysteryForCausalLM"] });
   assert.ok(structure, "pipeline should complete");
+});
+
+test("getModelBuilder and hasModelArchitecture only match own MODELS entries", () => {
+  assert.equal(typeof getModelBuilder("Qwen3ForCausalLM"), "function");
+  assert.equal(hasModelArchitecture("Qwen3ForCausalLM"), true);
+  for (const name of ["toString", "constructor", "__proto__", "", null, undefined]) {
+    assert.equal(getModelBuilder(name), null);
+    assert.equal(hasModelArchitecture(name), false);
+    assert.equal(resolveArchitecture({ architecture: name }).resolution, "unsupported");
+  }
 });

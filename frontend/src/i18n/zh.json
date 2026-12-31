@@ -265,7 +265,8 @@
   },
   "http": {
     "status": "HTTP {status}",
-    "detail": "{detail}"
+    "detail": "{detail}",
+    "invalidJson": "{path} 返回的 JSON 无效：{detail}"
   },
   "coverage": {
     "missing": "缺失：",
@@ -288,6 +289,7 @@
     "remoteConfigFailed": "无法从模型源读取 {modelId} 的配置：{detail}",
     "searchFailed": "Hugging Face 搜索失败：{detail}",
     "missingLocalConfig": "所选模型目录中没有找到 config.json。",
-    "localReadFailed": "无法读取所选文件夹中的 config.json：{detail}"
+    "localReadFailed": "无法读取所选文件夹中的 config.json：{detail}",
+    "invalidCatalog": "{path} 处的内置模型目录格式无效。"
   }
 }

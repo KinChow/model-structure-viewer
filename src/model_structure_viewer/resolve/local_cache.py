@@ -243,8 +243,11 @@ class LocalModelCache:
     # ---- IO ------------------------------------------------------------------------
     @staticmethod
     def load_json(path: Path) -> dict[str, Any]:
-        with path.open("r", encoding="utf-8") as handle:
-            payload = json.load(handle)
+        try:
+            with path.open("r", encoding="utf-8") as handle:
+                payload = json.load(handle)
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise ConfigError(f"Invalid JSON in {path}: {exc}") from exc
         if not isinstance(payload, dict):
             raise ConfigError(f"Config JSON must be an object: {path}")
         return payload

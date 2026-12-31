@@ -74,8 +74,8 @@ export function createModelArtifacts({
   source = "config",
   checkpointTruth = null,
   checkpointTruthStatus = statusForProvidedTruth(checkpointTruth),
-  checkpointTruthError = null,
-  checkpointTruthDiagnostic = null,
+  checkpointTruthError = checkpointTruth?.error ?? null,
+  checkpointTruthDiagnostic = checkpointTruth?.diagnostic ?? null,
   configEndpoint = null,
   configRevision = revision,
   configCommit = null,
@@ -85,12 +85,15 @@ export function createModelArtifacts({
   sourceRef = null,
 }) {
   if (!config || typeof config !== "object" || Array.isArray(config)) throw issueError("model.invalidConfig");
+  const effectiveTruth = checkpointTruthStatus === CHECKPOINT_TRUTH_STATUS.AVAILABLE
+    ? checkpointTruth
+    : null;
   return {
     config,
     modelId,
     revision,
     source: typeof source === "string" ? { kind: source } : source,
-    checkpointTruth,
+    checkpointTruth: effectiveTruth,
     checkpointTruthStatus,
     checkpointTruthError,
     checkpointTruthDiagnostic,
@@ -113,7 +116,7 @@ export async function resolveDeferredCheckpointTruth(artifacts, { fetchTruth = f
 
 async function loadRemoteTruth({ modelId, endpoint, revision, fetchTruth, signal }) {
   if (!modelId) {
-    return { truth: null, status: CHECKPOINT_TRUTH_STATUS.NOT_REQUESTED, error: null };
+    return { truth: null, status: CHECKPOINT_TRUTH_STATUS.NOT_REQUESTED, error: null, diagnostic: null };
   }
   const { hubUrl, resolvePrefix } = resolveEndpoint(endpoint);
   try {
@@ -122,13 +125,20 @@ async function loadRemoteTruth({ modelId, endpoint, revision, fetchTruth, signal
       signal,
       "Checkpoint metadata",
     );
-    return { truth, status: statusForTruth(truth), error: null };
+    const status = statusForTruth(truth);
+    return {
+      truth: status === CHECKPOINT_TRUTH_STATUS.AVAILABLE ? truth : null,
+      status,
+      error: truth?.error || null,
+      diagnostic: truth?.diagnostic || null,
+    };
   } catch (error) {
     signal?.throwIfAborted();
     return {
       truth: null,
       status: CHECKPOINT_TRUTH_STATUS.UNAVAILABLE,
       error: error?.message || String(error),
+      diagnostic: null,
     };
   }
 }
@@ -139,18 +149,44 @@ async function withRemoteTruth(artifacts, { endpoint, fetchTruth, signal }) {
   let checkpointTruthEndpoint = null;
   let checkpointTruthRevision = null;
   let lastError = null;
+  let lastDiagnostic = null;
   for (const candidate of remoteEndpoints(endpoint)) {
     const candidateRevision = configCommit || revisionForEndpoint(candidate, revision);
-    checkpointTruthEndpoint = candidate;
-    checkpointTruthRevision = candidateRevision;
     if (candidate !== endpoint && !configCommit) {
       // A branch name on a mirror does not identify the config's snapshot.
-      checkpoint = { truth: null, status: CHECKPOINT_TRUTH_STATUS.UNVERIFIED };
+      // Never overwrite the last actually attempted endpoint/revision, and
+      // preserve an authoritative partial diagnosis (e.g. missing shards).
+      const skippedDiagnostic = {
+        ...(lastDiagnostic || checkpoint?.diagnostic || {}),
+        skippedEndpoint: candidate,
+        ...((lastDiagnostic || checkpoint?.diagnostic) ? {} : { reason: "mirror-skipped-unverified-commit" }),
+      };
+      if (!checkpoint) {
+        checkpoint = {
+          truth: null,
+          status: CHECKPOINT_TRUTH_STATUS.UNVERIFIED,
+          error: null,
+          diagnostic: skippedDiagnostic,
+        };
+      } else if (checkpoint.status === CHECKPOINT_TRUTH_STATUS.PARTIAL) {
+        checkpoint = { ...checkpoint, diagnostic: skippedDiagnostic };
+      } else {
+        checkpoint = {
+          ...checkpoint,
+          truth: null,
+          status: CHECKPOINT_TRUTH_STATUS.UNVERIFIED,
+          diagnostic: skippedDiagnostic,
+        };
+      }
+      lastDiagnostic = skippedDiagnostic;
       break;
     }
+    checkpointTruthEndpoint = candidate;
+    checkpointTruthRevision = candidateRevision;
     checkpoint = await loadRemoteTruth({ modelId, endpoint: candidate, revision: candidateRevision, fetchTruth, signal });
     if (checkpoint.status === CHECKPOINT_TRUTH_STATUS.AVAILABLE) break;
     lastError = checkpoint.error || lastError;
+    lastDiagnostic = checkpoint.diagnostic || lastDiagnostic;
   }
   if (lastError && checkpoint?.status === CHECKPOINT_TRUTH_STATUS.EMPTY) {
     checkpoint = { ...checkpoint, status: CHECKPOINT_TRUTH_STATUS.UNAVAILABLE };
@@ -159,7 +195,8 @@ async function withRemoteTruth(artifacts, { endpoint, fetchTruth, signal }) {
     ...artifacts,
     checkpointTruth: checkpoint?.truth || null,
     checkpointTruthStatus: checkpoint?.status || CHECKPOINT_TRUTH_STATUS.UNAVAILABLE,
-    checkpointTruthError: lastError,
+    checkpointTruthError: checkpoint?.status === CHECKPOINT_TRUTH_STATUS.AVAILABLE ? null : lastError,
+    checkpointTruthDiagnostic: checkpoint?.diagnostic || lastDiagnostic || null,
     checkpointTruthEndpoint,
     checkpointTruthRevision,
     checkpointTruthCommit: checkpoint?.status === CHECKPOINT_TRUTH_STATUS.AVAILABLE

@@ -2,7 +2,7 @@
 // 铁律：config 显式声明恒胜；neutral 不改任何东西（向后兼容）。
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyFrameworkProfile, FRAMEWORK_PROFILES } from "../buildStructure.js";
+import { applyFrameworkProfile, FRAMEWORK_PROFILES, withFrameworkProfile } from "../buildStructure.js";
 
 test("vLLM 预设：config 未声明 ssm dtype → 默认 bf16", () => {
   const n = {};
@@ -38,4 +38,14 @@ test("vLLM KDA 默认 FP32，架构分类由 recipe registry 提供", () => {
     applyFrameworkProfile(config, "vllm");
     assert.equal(config.mambaSsmDtype, "float32", architecture);
   }
+});
+
+test("withFrameworkProfile returns a new normalized object without mutating caller input", () => {
+  const input = Object.freeze({ architecture: "Qwen3_5ForConditionalGeneration" });
+  const vllm = withFrameworkProfile(input, "vllm");
+  assert.equal(vllm.mambaSsmDtype, "bfloat16");
+  assert.equal(input.mambaSsmDtype, undefined);
+
+  const neutral = withFrameworkProfile(input, "neutral");
+  assert.equal(neutral, input);
 });

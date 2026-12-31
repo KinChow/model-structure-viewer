@@ -185,3 +185,125 @@ for (const language of ["zh", "en"]) {
     await page.screenshot({ path: testInfo.outputPath(`local-export-${language}.png`), fullPage: true });
   });
 }
+
+test("内置目录返回 HTML 响应时显示错误提示而非静默空列表", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("msv-language", "zh"));
+  await page.route(/models\/catalog\.json$/, (route) => route.fulfill({
+    status: 200,
+    contentType: "text/html",
+    body: "<html><body>oops</body></html>",
+  }));
+  await page.goto("/");
+  await expect(page.getByRole("alert")).toContainText("JSON");
+});
+
+test("双画布芯片对比在分块预填充与通信延迟下同芯片零瓶颈翻转", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.addInitScript(() => localStorage.setItem("msv-language", "zh"));
+  await page.route(/https:\/\/(?:www\.)?(?:huggingface\.co|modelscope\.cn)\//, (route) => route.abort());
+  await page.goto("/");
+  await page.getByLabel("model id").fill("Qwen/Qwen3.5-0.8B");
+  await page.getByRole("button", { name: "打开模型", exact: true }).click();
+  await expect(page.locator(".detail-page")).toBeVisible({ timeout: 30_000 });
+
+  await page.locator(".detail-cost-toggle > button").click();
+  const cost = page.locator(".cost-summary");
+  await cost.getByRole("button", { name: "展开配置", exact: true }).click();
+
+  // Set TP=2, enable chunked prefill with chunkSize=512, and set comm latency α=10 µs
+  const tpInput = cost.getByLabel("TP", { exact: true });
+  await tpInput.fill("2");
+  await tpInput.press("Enter");
+
+  const chunkedCheckbox = cost.getByLabel("Chunked Prefill", { exact: true });
+  if (!(await chunkedCheckbox.isChecked())) await chunkedCheckbox.check();
+  const chunkSizeInput = cost.getByLabel("Prefill chunk size", { exact: true });
+  await chunkSizeInput.fill("512");
+  await chunkSizeInput.press("Enter");
+
+  await cost.locator('[data-section="assumptions"] > .cost-config-section-toggle').click();
+  const latencyInput = cost.getByLabel(/通信固定延迟/);
+  await latencyInput.fill("10");
+  await latencyInput.press("Enter");
+
+  // Open analysis comparison section and compare against the exact same chip (A100 80GB SXM)
+  const analysisToggle = cost.locator('[data-section="analysis"] > .cost-config-section-toggle');
+  if (await analysisToggle.getAttribute("aria-expanded") === "false") {
+    await analysisToggle.click();
+  }
+  await cost.locator('[data-section="analysis"]').getByRole("button", { name: "芯片", exact: true }).click();
+  const primaryChipValue = await cost.locator("select").first().inputValue();
+  await cost.locator('[data-section="analysis"] select').first().selectOption(primaryChipValue);
+
+  await expect(page.locator(".diagram-compare")).toBeVisible();
+  await expect(page.locator(".lens-flips")).toContainText("当前条件下没有瓶颈类型翻转");
+});
+
+test("内置目录并发刷新乱序返回时旧响应不覆盖新列表", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("msv-language", "zh"));
+  await page.route(/https:\/\/(?:www\.)?(?:huggingface\.co|modelscope\.cn)\//, (route) => route.abort());
+  await page.goto("/");
+  await page.getByLabel("model id").fill("Qwen/Qwen3.5-0.8B");
+  await page.getByRole("button", { name: "打开模型", exact: true }).click();
+  await expect(page.locator(".detail-page")).toBeVisible({ timeout: 30_000 });
+
+  await page.getByRole("button", { name: "模型选项", exact: true }).click();
+  const options = page.getByRole("dialog", { name: "模型选项", exact: true });
+  await expect(options).toBeVisible();
+
+  const waiters = [];
+  await page.route(/models\/catalog\.json$/, (route) => {
+    waiters.push(route);
+  });
+
+  const refreshBtn = options.getByRole("button", { name: "刷新", exact: true });
+  await refreshBtn.click();
+  await expect.poll(() => waiters.length).toBe(1);
+  await refreshBtn.click();
+  await expect.poll(() => waiters.length).toBe(2);
+
+  // Fulfill the newer second request first
+  await waiters[1].fulfill({
+    json: { models: [{ model_id: "org/new", config_path: "org/new/config.json" }] },
+  });
+  await expect(options.locator(".compact-list strong")).toHaveText(["org/new"]);
+
+  // Late fulfillment of the older first request must NOT overwrite org/new
+  try {
+    await waiters[0].fulfill({
+      json: { models: [{ model_id: "org/old", config_path: "org/old/config.json" }] },
+    });
+  } catch {
+    // Aborted request cannot be fulfilled in some browser timings; either way list stays org/new.
+  }
+  await expect(options.locator(".compact-list strong")).toHaveText(["org/new"]);
+});
+
+test("原始配置面板、结构搜索命中与无命中及节点详情切换", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("msv-language", "zh"));
+  await page.route(/https:\/\/(?:www\.)?(?:huggingface\.co|modelscope\.cn)\//, (route) => route.abort());
+  await page.goto("/");
+  await page.getByLabel("model id").fill("Qwen/Qwen3.5-0.8B");
+  await page.getByRole("button", { name: "打开模型", exact: true }).click();
+  await expect(page.locator(".detail-page")).toBeVisible({ timeout: 30_000 });
+
+  // Raw config tab renders JSON and toggles off cleanly
+  const rawBtn = page.locator(".detail-aux-actions").getByRole("button", { name: "原始配置", exact: true });
+  await rawBtn.click();
+  await expect(page.locator(".detail-aux-panel .export-panel textarea")).toHaveValue(/qwen3_5/);
+  await rawBtn.click();
+  await expect(page.locator(".detail-aux-panel")).toHaveCount(0);
+
+  // StructureSearchBox: no-match state, clear, keyboard/click hit selection opens NodeDetailPanel
+  const searchInput = page.locator('.search-box input[role="combobox"]');
+  await searchInput.fill("nonexistent_operator_xyz_999");
+  await expect(page.locator(".search-box .hit-count")).toContainText("0 个匹配");
+  await page.locator(".search-box .clear").click();
+  await expect(searchInput).toHaveValue("");
+
+  await searchInput.fill("embed");
+  await expect(page.locator('.search-results button[role="option"]').first()).toBeVisible();
+  await searchInput.press("ArrowDown");
+  await page.locator('.search-results button[role="option"]').first().click();
+  await expect(page.locator(".detail-inspector-slot .truth-section").first()).toBeVisible();
+});

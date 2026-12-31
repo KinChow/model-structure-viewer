@@ -8,17 +8,45 @@
 // 边界：这里只解析 header 结构（dtype/shape，格式即"8 字节小端 u64 长度 + 纯 JSON"，§11.5），
 // 不做子字节量化的打包换算——parameterCount 按 Σnumel 计（未量化模型即精确值）。
 // 模型级精确参数量优先走 parseSafetensorsMetadata（checkpointTruth.js 库优先）；本路径为浏览器降级。
+// 完整性校验（重复张量、缺片、分片归属不一致、畸形 index）与本地目录路径共享 safetensorsIntegrity.js。
 
-import { isTensorKey } from "./checkpointTensors.js";
 import { normalizeModelId } from "../api/hf.js";
+import {
+  createShardHeaderAccumulator,
+  integrityFailure,
+  normalizeRelativePath,
+  validateUnindexedShardHeaders,
+  validateWeightMapIndex,
+} from "./safetensorsIntegrity.js";
 
 // 与 @huggingface/hub parseSafetensorsMetadata 保持相同上限，避免畸形文件
 // 诱导浏览器申请无界内存。
 const MAX_HEADER_LENGTH = 25_000_000;
+const DEFAULT_REMOTE_CONCURRENCY = 6;
+const SINGLE_FILE_NAMES = new Set(["model.safetensors", "pytorch_model.safetensors"]);
+
+async function mapWithConcurrency(items, concurrency, fn, signal) {
+  const limit = Math.max(1, Math.min(concurrency || DEFAULT_REMOTE_CONCURRENCY, items.length || 1));
+  const results = new Array(items.length);
+  let nextIndex = 0;
+
+  async function worker() {
+    while (true) {
+      signal?.throwIfAborted();
+      const index = nextIndex++;
+      if (index >= items.length) return;
+      results[index] = await fn(items[index], index);
+    }
+  }
+
+  await Promise.all(Array.from({ length: limit }, () => worker()));
+  return results;
+}
 
 /**
- * 读取模型 repo 的全部 safetensors header，归一化为 {tensors, parameterCount, parameterTotal}。
- * @param {{modelId: string, revision?: string, hubUrl?: string, resolvePrefix?: string, fetchImpl?: typeof fetch}} params
+ * 读取模型 repo 的全部 safetensors header，经共享完整性校验后归一化为
+ * {status, tensors, parameterCount, parameterTotal, error, diagnostic}。
+ * @param {{modelId: string, revision?: string, hubUrl?: string, resolvePrefix?: string, fetchImpl?: typeof fetch, maxConcurrency?: number, signal?: AbortSignal}} params
  */
 export async function readSafetensorsHeaders({
   modelId,
@@ -26,37 +54,98 @@ export async function readSafetensorsHeaders({
   hubUrl = "https://huggingface.co",
   resolvePrefix = "",
   fetchImpl = fetch,
+  maxConcurrency = DEFAULT_REMOTE_CONCURRENCY,
   signal,
 }) {
   signal?.throwIfAborted();
   const normalizedModelId = normalizeModelId(modelId, resolvePrefix === "/models" ? "modelscope" : "huggingface");
   const base = `${hubUrl}${resolvePrefix}/${normalizedModelId}/resolve/${encodeURIComponent(revision)}`;
 
-  // 分片 index 存在 → 按 index 的 shard 读；否则单文件
+  // 分片 index 存在 → 按 index 的 shard 读并做完整分片校验；
+  // 仅当远端明确确认无 index（HTTP 404/410）时才降级到单文件 model.safetensors；
+  // 503/500/网络异常/取消不得静默降级，必须保留上游错误。
   const indexUrl = `${base}/model.safetensors.index.json`;
-  let shardFiles = null;
-  try {
-    const res = await fetchImpl(indexUrl, { signal });
-    if (res.ok) {
-      const index = await res.json();
-      shardFiles = [...new Set(Object.values(index.weight_map || {}))];
-    }
-  } catch {
-    signal?.throwIfAborted();
-    // 404/网络异常 → 按单文件处理
-  }
-  if (!shardFiles || shardFiles.length === 0) shardFiles = ["model.safetensors"];
-
-  const tensors = [];
-  for (const shard of shardFiles) {
-    signal?.throwIfAborted();
-    appendHeaderTensors(tensors, await readShardHeader(`${base}/${shard}`, fetchImpl, signal));
-  }
+  let indexPlan = null;
+  const indexRes = await fetchImpl(indexUrl, { signal });
   signal?.throwIfAborted();
-  return summarizeTensors(tensors);
+
+  if (indexRes?.ok && indexRes.status === 200 && typeof indexRes.json === "function") {
+    let index;
+    try {
+      index = await indexRes.json();
+    } catch (error) {
+      signal?.throwIfAborted();
+      return integrityFailure(
+        "unavailable",
+        `Malformed model.safetensors.index.json: ${error.message}`,
+        { reason: "malformed-index", detail: error.message },
+      );
+    }
+    const validatedIndex = validateWeightMapIndex(index);
+    if (validatedIndex.failure) return validatedIndex.failure;
+    indexPlan = validatedIndex;
+  } else if (indexRes?.status !== 404 && indexRes?.status !== 410) {
+    throw new Error(`safetensors index HTTP ${indexRes?.status ?? "unknown"}`);
+  }
+
+  if (indexPlan) {
+    // 逐片校验并在归并后立即释放原始 header JSON，避免并发分片在内存末尾叠加原始头副本。
+    const accumulator = createShardHeaderAccumulator({
+      expectedTensorsByShard: indexPlan.expectedTensorsByShard,
+      expectedOwnerByTensor: indexPlan.expectedOwnerByTensor,
+    });
+    let firstIntegrityFailure = null;
+    const outcomes = await mapWithConcurrency(
+      indexPlan.shardPaths,
+      maxConcurrency,
+      async (shardPath) => {
+        try {
+          const header = await readShardHeader(`${base}/${shardPath}`, fetchImpl, signal);
+          if (!firstIntegrityFailure) {
+            const step = accumulator.addShard(shardPath, header);
+            if (step.failure) firstIntegrityFailure = step.failure;
+          }
+          return { shardPath, error: null };
+        } catch (error) {
+          signal?.throwIfAborted();
+          return { shardPath, error };
+        }
+      },
+      signal,
+    );
+    signal?.throwIfAborted();
+
+    const present = outcomes.filter((item) => item.error === null);
+    const failed = outcomes.filter((item) => item.error !== null);
+    if (failed.length > 0) {
+      if (present.length === 0) {
+        throw failed[0].error;
+      }
+      const missingShards = failed.map((item) => item.shardPath);
+      return integrityFailure(
+        "partial",
+        `Failed to read remote safetensors shard(s): ${missingShards.join(", ")}`,
+        {
+          reason: "missing-shards",
+          missingShards,
+          presentShards: present.map((item) => item.shardPath),
+          expectedShards: indexPlan.shardPaths,
+          details: failed.map((item) => ({ shard: item.shardPath, error: item.error?.message || String(item.error) })),
+        },
+      );
+    }
+
+    if (firstIntegrityFailure) return firstIntegrityFailure;
+    return accumulator.finish();
+  }
+
+  const singleShard = "model.safetensors";
+  const header = await readShardHeader(`${base}/${singleShard}`, fetchImpl, signal);
+  signal?.throwIfAborted();
+  return validateUnindexedShardHeaders([{ shardPath: singleShard, header }]);
 }
 
-/** Read local directory safetensors headers with strict shard & index integrity validation. */
+/** Resolve config.json location and relative directory entries for local folder uploads. */
 export function resolveLocalConfigContext(files = []) {
   const entries = [...(files || [])].map((file) => {
     const rawPath = file?.webkitRelativePath || file?.name || "";
@@ -105,46 +194,13 @@ export function resolveLocalConfigContext(files = []) {
   return { configFile: null, configDir: "", error: null, entries };
 }
 
-function normalizeRelativePath(raw) {
-  const value = String(raw || "").replace(/\\/g, "/").replace(/^\/+/, "");
-  const parts = [];
-  for (const segment of value.split("/")) {
-    if (!segment || segment === ".") continue;
-    parts.push(segment);
-  }
-  return parts.join("/");
-}
-
 function normalizeBaseDir(baseDir) {
   if (!baseDir) return "";
   const clean = normalizeRelativePath(baseDir);
   return clean ? `${clean}/` : "";
 }
 
-function isValidShardRelativePath(rawPath) {
-  if (typeof rawPath !== "string" || !rawPath.trim()) return false;
-  if (rawPath.startsWith("/") || rawPath.startsWith("\\")) return false;
-  const normalized = normalizeRelativePath(rawPath);
-  if (!normalized) return false;
-  const segments = normalized.split("/");
-  if (segments.some((seg) => seg === "..")) return false;
-  if (segments[0].includes(":")) return false;
-  return true;
-}
-
-function localFailure(status, error, diagnostic = {}) {
-  return {
-    status,
-    tensors: [],
-    parameterCount: null,
-    parameterTotal: null,
-    error,
-    diagnostic,
-  };
-}
-
-const SINGLE_FILE_NAMES = new Set(["model.safetensors", "pytorch_model.safetensors"]);
-
+/** Read local directory safetensors headers with strict shard & index integrity validation. */
 export async function readLocalSafetensorsHeaders(files = [], { signal, baseDir } = {}) {
   signal?.throwIfAborted();
   const context = resolveLocalConfigContext(files);
@@ -168,7 +224,7 @@ export async function readLocalSafetensorsHeaders(files = [], { signal, baseDir 
   const indexFiles = filesByLocalPath.get("model.safetensors.index.json") || [];
   if (indexFiles.length > 0) {
     if (indexFiles.length > 1) {
-      return localFailure(
+      return integrityFailure(
         "unavailable",
         "Duplicate model.safetensors.index.json files found in config directory",
         { reason: "duplicate-index", duplicateFiles: ["model.safetensors.index.json"] },
@@ -182,52 +238,20 @@ export async function readLocalSafetensorsHeaders(files = [], { signal, baseDir 
       index = JSON.parse(indexText);
     } catch (error) {
       signal?.throwIfAborted();
-      return localFailure(
+      return integrityFailure(
         "unavailable",
         `Malformed model.safetensors.index.json: ${error.message}`,
         { reason: "malformed-index", detail: error.message },
       );
     }
 
-    if (!index || typeof index !== "object" || Array.isArray(index)
-      || !index.weight_map || typeof index.weight_map !== "object" || Array.isArray(index.weight_map)) {
-      return localFailure(
-        "unavailable",
-        "Malformed model.safetensors.index.json: weight_map must be a non-empty object",
-        { reason: "malformed-index" },
-      );
-    }
-
-    const weightMapEntries = Object.entries(index.weight_map);
-    if (weightMapEntries.length === 0) {
-      return localFailure(
-        "unavailable",
-        "Empty weight_map in model.safetensors.index.json",
-        { reason: "malformed-index" },
-      );
-    }
-
-    const expectedTensorsByShard = new Map();
-    const expectedOwnerByTensor = new Map();
-    for (const [tensorName, shardRaw] of weightMapEntries) {
-      if (!tensorName || !isValidShardRelativePath(shardRaw)) {
-        return localFailure(
-          "unavailable",
-          `Invalid weight_map entry in model.safetensors.index.json for tensor "${tensorName}"`,
-          { reason: "malformed-index", tensor: tensorName, shard: shardRaw },
-        );
-      }
-      const shardPath = normalizeRelativePath(shardRaw);
-      expectedOwnerByTensor.set(tensorName, shardPath);
-      const set = expectedTensorsByShard.get(shardPath) || new Set();
-      set.add(tensorName);
-      expectedTensorsByShard.set(shardPath, set);
-    }
+    const validatedIndex = validateWeightMapIndex(index);
+    if (validatedIndex.failure) return validatedIndex.failure;
 
     const missingShards = [];
     const duplicateShards = [];
     const presentShards = [];
-    for (const shardPath of expectedTensorsByShard.keys()) {
+    for (const shardPath of validatedIndex.shardPaths) {
       const matches = filesByLocalPath.get(shardPath) || [];
       if (matches.length === 0) {
         missingShards.push(shardPath);
@@ -252,78 +276,29 @@ export async function readLocalSafetensorsHeaders(files = [], { signal, baseDir 
       const status = missingShards.length > 0 && duplicateShards.length === 0 && presentShards.length > 0
         ? "partial"
         : "unavailable";
-      return localFailure(status, reasons.join("; "), {
+      return integrityFailure(status, reasons.join("; "), {
         reason: duplicateShards.length > 0 ? "duplicate-shards" : "missing-shards",
         missingShards,
         duplicateShards,
         presentShards: presentShards.map((s) => s.shardPath),
-        expectedShards: [...expectedTensorsByShard.keys()],
+        expectedShards: validatedIndex.shardPaths,
       });
     }
 
-    const tensors = [];
-    const seenTensorOwners = new Map();
+    // 逐片读取、校验并释放原始 header 对象，控制本地大模型的峰值内存。
+    const accumulator = createShardHeaderAccumulator({
+      expectedTensorsByShard: validatedIndex.expectedTensorsByShard,
+      expectedOwnerByTensor: validatedIndex.expectedOwnerByTensor,
+    });
     for (const { shardPath, file } of presentShards) {
       signal?.throwIfAborted();
-      const parsed = await parseValidatedLocalShard(file, shardPath, signal);
-      if (parsed.failure) return parsed.failure;
-      const headerTensors = new Set();
-      for (const tensor of parsed.tensors) {
-        if (seenTensorOwners.has(tensor.name)) {
-          return localFailure(
-            "unavailable",
-            `Duplicate tensor "${tensor.name}" across shards "${seenTensorOwners.get(tensor.name)}" and "${shardPath}"`,
-            {
-              reason: "duplicate-tensor",
-              tensor: tensor.name,
-              shards: [seenTensorOwners.get(tensor.name), shardPath],
-            },
-          );
-        }
-        const expectedOwner = expectedOwnerByTensor.get(tensor.name);
-        if (expectedOwner && expectedOwner !== shardPath) {
-          return localFailure(
-            "unavailable",
-            `Tensor "${tensor.name}" found in "${shardPath}" but index assigns it to "${expectedOwner}"`,
-            {
-              reason: "tensor-mismatch",
-              tensor: tensor.name,
-              shard: shardPath,
-              expectedShard: expectedOwner,
-            },
-          );
-        }
-        seenTensorOwners.set(tensor.name, shardPath);
-        headerTensors.add(tensor.name);
-        tensors.push(tensor);
-      }
-      for (const expectedTensor of expectedTensorsByShard.get(shardPath)) {
-        if (!headerTensors.has(expectedTensor)) {
-          return localFailure(
-            "unavailable",
-            `Tensor "${expectedTensor}" listed in index for "${shardPath}" is missing from shard header`,
-            {
-              reason: "tensor-mismatch",
-              tensor: expectedTensor,
-              shard: shardPath,
-            },
-          );
-        }
-      }
+      const loaded = await loadLocalShardHeader(file, shardPath, signal);
+      if (loaded.failure) return loaded.failure;
+      const step = accumulator.addShard(shardPath, loaded.header);
+      if (step.failure) return step.failure;
     }
     signal?.throwIfAborted();
-    if (tensors.length === 0) {
-      return localFailure("empty", "Safetensors headers contain no tensors", {
-        reason: "empty-header",
-        shards: presentShards.map((s) => s.shardPath),
-      });
-    }
-    return {
-      status: "available",
-      ...summarizeTensors(tensors),
-      error: null,
-      diagnostic: { reason: "ok", shards: presentShards.map((s) => s.shardPath) },
-    };
+    return accumulator.finish();
   }
 
   // No index file in config directory: only accept a single canonical weights file in config directory.
@@ -340,7 +315,7 @@ export async function readLocalSafetensorsHeaders(files = [], { signal, baseDir 
   if (directSafetensors.length > 1) {
     const uniqueNames = [...new Set(directSafetensors.map((d) => d.localPath))];
     const isDuplicate = uniqueNames.length < directSafetensors.length;
-    return localFailure(
+    return integrityFailure(
       "unavailable",
       isDuplicate
         ? `Duplicate safetensors file(s) in config directory: ${uniqueNames.join(", ")}`
@@ -354,7 +329,7 @@ export async function readLocalSafetensorsHeaders(files = [], { signal, baseDir 
 
   const [{ localPath, file }] = directSafetensors;
   if (!SINGLE_FILE_NAMES.has(localPath)) {
-    return localFailure(
+    return integrityFailure(
       "unavailable",
       `Missing model.safetensors.index.json for sharded or non-standard safetensors file: ${localPath}`,
       { reason: "ambiguous-shards", files: [localPath] },
@@ -362,72 +337,26 @@ export async function readLocalSafetensorsHeaders(files = [], { signal, baseDir 
   }
 
   signal?.throwIfAborted();
-  const parsed = await parseValidatedLocalShard(file, localPath, signal);
-  if (parsed.failure) return parsed.failure;
-  if (parsed.tensors.length === 0) {
-    return localFailure("empty", "Safetensors header contains no tensors", {
-      reason: "empty-header",
-      shards: [localPath],
-    });
-  }
-  return {
-    status: "available",
-    ...summarizeTensors(parsed.tensors),
-    error: null,
-    diagnostic: { reason: "ok", shards: [localPath] },
-  };
+  const loaded = await loadLocalShardHeader(file, localPath, signal);
+  if (loaded.failure) return loaded.failure;
+  return validateUnindexedShardHeaders([{ shardPath: localPath, header: loaded.header }]);
 }
 
-async function parseValidatedLocalShard(file, shardPath, signal) {
-  let header;
+async function loadLocalShardHeader(file, shardPath, signal) {
   try {
-    header = await readLocalShardHeader(file, signal);
+    const header = await readLocalShardHeader(file, signal);
+    signal?.throwIfAborted();
+    return { header };
   } catch (error) {
     signal?.throwIfAborted();
     return {
-      failure: localFailure(
+      failure: integrityFailure(
         "unavailable",
         `Failed to read safetensors shard "${shardPath}": ${error.message}`,
         { reason: "corrupt-shard-header", shard: shardPath, detail: error.message },
       ),
     };
   }
-  signal?.throwIfAborted();
-  if (!header || typeof header !== "object" || Array.isArray(header)) {
-    return {
-      failure: localFailure(
-        "unavailable",
-        `Invalid safetensors header in shard "${shardPath}"`,
-        { reason: "corrupt-shard-header", shard: shardPath },
-      ),
-    };
-  }
-  const tensors = [];
-  for (const [name, info] of Object.entries(header)) {
-    if (!isTensorKey(name)) continue;
-    if (!isValidTensorInfo(info)) {
-      return {
-        failure: localFailure(
-          "unavailable",
-          `Malformed tensor "${name}" metadata in shard "${shardPath}"`,
-          { reason: "corrupt-shard-header", shard: shardPath, tensor: name },
-        ),
-      };
-    }
-    tensors.push({ name, dtype: info.dtype, shape: info.shape });
-  }
-  return { tensors };
-}
-
-function isValidTensorInfo(info) {
-  return Boolean(
-    info &&
-      typeof info === "object" &&
-      typeof info.dtype === "string" &&
-      info.dtype.length > 0 &&
-      Array.isArray(info.shape) &&
-      info.shape.every((d) => Number.isInteger(d) && d >= 0),
-  );
 }
 
 async function awaitWithAbort(promise, signal) {
@@ -443,23 +372,6 @@ async function awaitWithAbort(promise, signal) {
   } finally {
     signal.removeEventListener("abort", onAbort);
   }
-}
-
-function appendHeaderTensors(tensors, header) {
-  for (const [name, info] of Object.entries(header)) {
-    if (!isTensorKey(name)) continue;
-    tensors.push({ name, dtype: info.dtype, shape: info.shape });
-  }
-}
-
-function summarizeTensors(tensors) {
-  tensors.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  const parameterCount = {};
-  for (const t of tensors) {
-    const numel = t.shape.reduce((a, b) => a * b, 1);
-    parameterCount[t.dtype] = (parameterCount[t.dtype] || 0) + numel;
-  }
-  return { tensors, parameterCount, parameterTotal: Object.values(parameterCount).reduce((a, b) => a + b, 0) };
 }
 
 /** 读取单个分片：先取 8 字节 header 长度，再取该长度 JSON。 */

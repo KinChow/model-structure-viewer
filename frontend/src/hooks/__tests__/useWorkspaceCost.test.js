@@ -3,7 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { computeWorkspaceCostAnalysis } from "../useWorkspaceCost.js";
+import { computeWorkspaceCostAnalysis, useWorkspaceCost } from "../useWorkspaceCost.js";
+import { mountHook } from "../../__tests__/mountHook.js";
 import { normalizeConfig } from "../../structure/config/normalize.js";
 import { resolveArchitecture } from "../../structure/registry/resolveArchitecture.js";
 import { buildNetwork } from "../../structure/models/index.js";
@@ -175,4 +176,129 @@ test("centralized mode deploymentFit covers fit, topology failure, OOM, and unkn
   assert.equal(unknownCap.deploymentFit.deploymentFit, null);
   assert.equal(unknownCap.deploymentFit.memoryFit, null);
   assert.deepEqual(unknownCap.deploymentFit.reasons, ["unknown-capacity"]);
+});
+
+test("useWorkspaceCost hook wires assumptions state setters, memoized projections, and PD mode", () => {
+  const plans = {
+    prefill: { tp: 2, pp: 1, ep: 1, dp: 1, attnMode: "tp" },
+    decode: { tp: 1, pp: 1, ep: 1, dp: 1, attnMode: "tp" },
+  };
+  const hook = mountHook((props) => useWorkspaceCost(props), {
+    structure: QWEN_08B,
+    machine: A100_80G,
+    phase: "prefill",
+    mode: "centralized",
+    plans,
+    loads: DEFAULT_LOADS,
+    nodes: { centralized: 1, prefill: 1, decode: 1 },
+    gpusPerNode: 2,
+    frameworkProfile: "neutral",
+    efficiency: DEFAULT_EFFICIENCY,
+    visible: true,
+  });
+
+  const initial = hook.result();
+  assert.equal(initial.deploymentFit.deploymentFit, true);
+  assert.equal(initial.assumptions.kvElementBytes, 2);
+  assert.equal(initial.assumptions.interNode, false);
+  assert.equal(initial.assumptions.commLatencyUs, 0);
+  const initialComm = initial.roofline.times.comm;
+
+  // Adjusting commLatencyUs updates roofline comm time through the hook
+  hook.result().assumptions.setCommLatencyUs(50);
+  assert.equal(hook.result().assumptions.commLatencyUs, 50);
+  assert.ok(hook.result().roofline.times.comm > initialComm);
+
+  // Enabling interNode + custom bandwidth updates roofline comm time
+  hook.result().assumptions.setInterNode(true);
+  hook.result().assumptions.setInterNodeBandwidth(10);
+  const slowInterNodeComm = hook.result().roofline.times.comm;
+  hook.result().assumptions.setInterNodeBandwidth(100);
+  assert.ok(hook.result().roofline.times.comm < slowInterNodeComm);
+
+  // Weight what-if mode overrides weightBytes
+  const baselineWeights = hook.result().cost.memory.weightBytes;
+  hook.result().assumptions.setWeightMode("1");
+  assert.ok(hook.result().cost.memory.weightBytes < baselineWeights);
+
+  // Switching to PD mode computes both prefill and decode ledgers + pd transfer
+  hook.render({
+    structure: QWEN_08B,
+    machine: A100_80G,
+    phase: "decode",
+    mode: "pd",
+    plans,
+    loads: DEFAULT_LOADS,
+    nodes: { centralized: 1, prefill: 1, decode: 1 },
+    gpusPerNode: 2,
+    frameworkProfile: "sglang",
+    efficiency: DEFAULT_EFFICIENCY,
+    visible: true,
+  });
+  assert.ok(hook.result().pd);
+  assert.ok(hook.result().pdFit);
+  hook.result().assumptions.setSpeculativeDraftTokens(4);
+  hook.result().assumptions.setSpeculativeMaxRequests(8);
+  assert.equal(hook.result().assumptions.speculativeDraftTokens, 4);
+  assert.equal(hook.result().assumptions.speculativeMaxRequests, 8);
+
+  // Null structure returns null cost cleanly
+  hook.render({
+    structure: null,
+    machine: A100_80G,
+    phase: "prefill",
+    mode: "centralized",
+    plans,
+    loads: DEFAULT_LOADS,
+    nodes: { centralized: 1 },
+    gpusPerNode: 2,
+    frameworkProfile: "neutral",
+    efficiency: DEFAULT_EFFICIENCY,
+    visible: false,
+  });
+  assert.equal(hook.result().cost, null);
+
+  hook.unmount();
+});
+
+test("useWorkspaceCost hook matches pure computeWorkspaceCostAnalysis and honors physical storageBytes", () => {
+  const withPhysicalStorage = {
+    ...QWEN_08B,
+    summary: {
+      ...QWEN_08B.summary,
+      parameters_total: 4096,
+      parameters_by_dtype: { I32: 644, F16: 32 },
+      parameters_storage_total: 676,
+      parameters_storage_bytes: 2640,
+    },
+    source: { ...QWEN_08B.source, checkpoint_truth: "available" },
+  };
+  const props = {
+    structure: withPhysicalStorage,
+    machine: A100_80G,
+    phase: "prefill",
+    mode: "centralized",
+    plans: { prefill: { tp: 2, pp: 1, ep: 1, dp: 1, attnMode: "tp" } },
+    loads: { prefill: { batch: 1, sequence: 2048, chunked: true, chunkSize: 512 }, decode: DEFAULT_LOADS.decode },
+    nodes: { centralized: 1, prefill: 1, decode: 1 },
+    gpusPerNode: 2,
+    frameworkProfile: "neutral",
+    efficiency: DEFAULT_EFFICIENCY,
+    visible: true,
+  };
+
+  const pure = computeWorkspaceCostAnalysis(props);
+  const hook = mountHook((p) => useWorkspaceCost(p), props);
+  const fromHook = hook.result();
+
+  assert.equal(pure.cost.memory.weightBytes, 2640);
+  assert.equal(fromHook.cost.memory.weightBytes, pure.cost.memory.weightBytes);
+  assert.deepEqual(fromHook.roofline, pure.roofline);
+  assert.deepEqual(fromHook.communication, pure.communication);
+  assert.deepEqual(fromHook.deploymentFit, pure.deploymentFit);
+
+  // What-if mode must still bill logical parameters (4096 * 2 B = 8192 B)
+  hook.result().assumptions.setWeightMode("2");
+  assert.equal(hook.result().cost.memory.weightBytes, 8192);
+  hook.unmount();
 });

@@ -24,6 +24,9 @@ export function useDeploymentDefaults({ structure, chip, frameworkProfile }) {
     const { memory } = aggregateModelMemory({
       graph: structure?.graph, config,
       parameterCount: structure?.summary?.parameters_by_dtype,
+      logicalParameterTotal: structure?.summary?.parameters_total,
+      storageBytes: structure?.summary?.parameters_storage_bytes,
+      checkpointTruthStatus: structure?.source?.checkpoint_truth,
       ...DEFAULT_LOADS.prefill, frameworkProfile,
     });
     return { config, accounting: memory.accounting };

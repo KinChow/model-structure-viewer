@@ -355,8 +355,8 @@ test("checkpoint mirror requires a pinned config commit and preserves separate r
     assert.equal(structure.source.revision, "main");
     assert.equal(structure.source.config_revision, "main");
     assert.equal(structure.source.config_commit, configCommit);
-    assert.equal(structure.source.checkpoint_truth_endpoint, "modelscope");
-    assert.equal(structure.source.checkpoint_truth_revision, configCommit || "master");
+    assert.equal(structure.source.checkpoint_truth_endpoint, configCommit ? "modelscope" : "huggingface");
+    assert.equal(structure.source.checkpoint_truth_revision, configCommit || "main");
     assert.equal(structure.source.checkpoint_truth_commit, configCommit);
     assert.equal(structure.source.checkpoint_truth, configCommit ? "available" : "unverified");
     assert.equal(structure.summary.parameters_total, configCommit ? 123 : null);

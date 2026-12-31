@@ -163,6 +163,7 @@ async function processEntry(entry) {
       mtp_tensor_count: mtpTensorCount(truth.tensors, { hiddenLayers }),
       parameterTotal: truth.parameterTotal,
       parameterCount: truth.parameterCount || null,
+      ...(Number.isFinite(truth.storageBytes) ? { storageBytes: truth.storageBytes } : {}),
       logicalParameterTotal,
       logicalParameterCount: logicalRoleSummary?.logicalParameterCount || null,
       ...(entry.revision

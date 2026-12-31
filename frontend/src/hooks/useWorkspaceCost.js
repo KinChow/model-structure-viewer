@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { normalizeConfig } from "../structure/config/normalize.js";
 import { aggregateCost, aggregateModelMemory } from "../cost/aggregate.js";
 import { computeNodeCosts } from "../cost/compute.js";
@@ -7,17 +7,20 @@ import { evaluateDeploymentFit, projectPdFit, projectPlan } from "../cost/parall
 import { pdKvTransferBytes, planCommunicationBytes } from "../cost/comm.js";
 import { DEFAULT_LOADS, DEFAULT_NODES, DEFAULT_PLAN } from "../cost/defaults.js";
 import { classifyRoofline } from "../cost/roofline.js";
+import { normalizeCommAssumptions } from "../cost/scenario.js";
 import { actionsByFormulaGroup, stageTimingSummary } from "../cost/ui.js";
 
 function buildMemoryOptions({
-  graph, config, parameterCount, logicalParameterTotal, kvElementBytes, weightMode,
-  frameworkProfile, mode, speculativeDraftTokens, speculativeMaxRequests,
+  graph, config, parameterCount, logicalParameterTotal, storageBytes, checkpointTruthStatus,
+  kvElementBytes, weightMode, frameworkProfile, mode, speculativeDraftTokens, speculativeMaxRequests,
 }, targetPhase, targetLoad) {
   return {
     graph,
     config,
     parameterCount,
     logicalParameterTotal,
+    storageBytes,
+    checkpointTruthStatus,
     batch: targetLoad.batch,
     sequence: targetLoad.sequence,
     kvBytes: kvElementBytes,
@@ -32,12 +35,39 @@ function buildMemoryOptions({
   };
 }
 
-/**
- * Pure calculation core behind useWorkspaceCost; keeps full-forward Roofline
- * scope consistent with chunked-prefill communication and produces a single
- * deploymentFit verdict shared by all UI panels.
- */
-export function computeWorkspaceCostAnalysis({
+export function resolveCostStageConfig(structure) {
+  const rawConfig = structure?.extra_config;
+  return rawConfig ? normalizeConfig(rawConfig) : null;
+}
+
+export function computeStageNodeCosts({ graph, config, load, phase, frameworkProfile }) {
+  if (!graph || !config) return null;
+  const { batch, sequence, visionTokens = 1024 } = load;
+  return computeNodeCosts(graph, config, { batch, sequence, phase, visionTokens, frameworkProfile });
+}
+
+export function computeStageCost({ nodeCosts, memCtx, phase, load }) {
+  if (!nodeCosts) return null;
+  const { batch, sequence, visionTokens = 1024 } = load;
+  return aggregateCost({
+    ...buildMemoryOptions(memCtx, phase, { batch, sequence }),
+    phase,
+    visionTokens,
+    nodeCosts,
+  });
+}
+
+export function computeStageProjection({ graph, accounting, machine, config, plan }) {
+  return accounting && machine ? projectPlan({ graph, accounting, config, plan }) : null;
+}
+
+export function computeOtherPhaseMemory({ mode, graph, config, memCtx, otherPhase, otherLoad }) {
+  return mode === "pd" && graph && config
+    ? aggregateModelMemory(buildMemoryOptions(memCtx, otherPhase, otherLoad)).memory
+    : null;
+}
+
+function assembleWorkspaceCostAnalysis({
   structure,
   machine,
   phase = "prefill",
@@ -49,45 +79,21 @@ export function computeWorkspaceCostAnalysis({
   frameworkProfile = "neutral",
   efficiency,
   visible = true,
-  kvElementBytes = 2,
   interNode = false,
   interNodeBandwidth = 0,
   commLatencyUs = 0,
-  weightMode = "actual",
-  speculativeDraftTokens = 0,
-  speculativeMaxRequests = 0,
-  precomputed,
-} = {}) {
+  config,
+  plan,
+  load,
+  nodeCosts,
+  cost,
+  projected,
+  otherMemory,
+}) {
   const graph = structure?.graph;
-  const rawConfig = structure?.extra_config;
-  const parameterCount = structure?.summary?.parameters_by_dtype;
-  const logicalParameterTotal = structure?.summary?.parameters_total;
-  const config = precomputed && "config" in precomputed
-    ? precomputed.config
-    : (rawConfig ? normalizeConfig(rawConfig) : null);
-
-  const load = loads?.[phase] ?? DEFAULT_LOADS[phase] ?? DEFAULT_LOADS.prefill;
-  const { batch, sequence, visionTokens = 1024 } = load;
-  const rawPlan = plans?.[phase] ?? DEFAULT_PLAN;
-  const plan = precomputed?.plan ?? resolveFrameworkPlan(rawPlan, frameworkProfile, config ?? {});
-
-  const nodeCosts = precomputed && "nodeCosts" in precomputed
-    ? precomputed.nodeCosts
-    : (graph && config ? computeNodeCosts(graph, config, { batch, sequence, phase, visionTokens, frameworkProfile }) : null);
-
-  const memCtx = {
-    graph, config, parameterCount, logicalParameterTotal, kvElementBytes, weightMode,
-    frameworkProfile, mode, speculativeDraftTokens, speculativeMaxRequests,
-  };
-  const cost = precomputed && "cost" in precomputed
-    ? precomputed.cost
-    : (nodeCosts && aggregateCost({ ...buildMemoryOptions(memCtx, phase, { batch, sequence }), phase, visionTokens, nodeCosts }));
-
+  const { batch, sequence } = load;
   const accounting = cost?.memory?.accounting;
   const available = machine?.memory_bytes || 0;
-  const projected = precomputed && "projected" in precomputed
-    ? precomputed.projected
-    : (accounting && machine ? projectPlan({ graph, accounting, config, plan }) : null);
 
   // Full-forward communication matches full-forward cost.actions in the same Roofline;
   // chunked prefill splits collectives across numChunks and exposes per-chunk breakdown alongside.
@@ -108,10 +114,11 @@ export function computeWorkspaceCostAnalysis({
     })
     : null;
 
-  // 用户可调跨节点带宽：UI 取 GB/s，内部换算 bytes/s；仅在 interNode 开启且 > 0 时生效。
-  const interNodeOverrideBytesPerSecond = interNode && interNodeBandwidth > 0 ? interNodeBandwidth * 1e9 : undefined;
-  // µs → s；默认 0 时传 undefined（roofline 视为无 α，逐位等于旧下界口径）。
-  const commLatencySeconds = commLatencyUs > 0 ? commLatencyUs * 1e-6 : undefined;
+  // 用户可调跨节点带宽与固定延迟通过 scenario.js 统一换算（与 nodeLens 口径一致）。
+  const {
+    interNodeBandwidth: interNodeOverrideBytesPerSecond,
+    commLatencySeconds,
+  } = normalizeCommAssumptions({ interNode, interNodeBandwidth, commLatencyUs });
   const roofline = cost && machine ? classifyRoofline({
     // M11-P0-5：访存侧切到 counts.bytes 通道（逐算子一阶流量：actIn/actOut
     // 为聚合 actions 的扁平字段）。weights 仍以 memory 侧为权威（what-if
@@ -132,13 +139,6 @@ export function computeWorkspaceCostAnalysis({
   }, machine, { dtype: "bf16", efficiency, interNode, interNodeBandwidth: interNodeOverrideBytesPerSecond, commLatencySeconds }) : null;
 
   // P/D Fit needs both memory ledgers. Only the active phase needs operator costs.
-  const otherPhase = phase === "prefill" ? "decode" : "prefill";
-  const otherLoad = loads?.[otherPhase] ?? DEFAULT_LOADS[otherPhase];
-  const otherMemory = precomputed && "otherMemory" in precomputed
-    ? precomputed.otherMemory
-    : (mode === "pd" && graph && config
-      ? aggregateModelMemory(buildMemoryOptions(memCtx, otherPhase, otherLoad)).memory
-      : null);
   const prefillMemory = phase === "prefill" ? cost?.memory : otherMemory;
   const decodeMemory = phase === "decode" ? cost?.memory : otherMemory;
   const prefillPlan = resolveFrameworkPlan(plans?.prefill ?? DEFAULT_PLAN, frameworkProfile, config ?? {});
@@ -233,6 +233,89 @@ export function computeWorkspaceCostAnalysis({
   };
 }
 
+/**
+ * Pure calculation core behind useWorkspaceCost; shares the exact same stage
+ * functions with the React hook so adding inputs never drifts across paths.
+ */
+export function computeWorkspaceCostAnalysis(params = {}) {
+  const {
+    structure,
+    machine,
+    phase = "prefill",
+    mode = "centralized",
+    plans = {},
+    loads = DEFAULT_LOADS,
+    nodes = DEFAULT_NODES,
+    gpusPerNode = 8,
+    frameworkProfile = "neutral",
+    efficiency,
+    visible = true,
+    kvElementBytes = 2,
+    interNode = false,
+    interNodeBandwidth = 0,
+    commLatencyUs = 0,
+    weightMode = "actual",
+    speculativeDraftTokens = 0,
+    speculativeMaxRequests = 0,
+  } = params;
+
+  const graph = structure?.graph;
+  const config = resolveCostStageConfig(structure);
+  const load = loads?.[phase] ?? DEFAULT_LOADS[phase] ?? DEFAULT_LOADS.prefill;
+  const rawPlan = plans?.[phase] ?? DEFAULT_PLAN;
+  const plan = resolveFrameworkPlan(rawPlan, frameworkProfile, config ?? {});
+  const nodeCosts = computeStageNodeCosts({ graph, config, load, phase, frameworkProfile });
+  const memCtx = {
+    graph,
+    config,
+    parameterCount: structure?.summary?.parameters_by_dtype,
+    logicalParameterTotal: structure?.summary?.parameters_total,
+    storageBytes: structure?.summary?.parameters_storage_bytes,
+    checkpointTruthStatus: structure?.source?.checkpoint_truth,
+    kvElementBytes,
+    weightMode,
+    frameworkProfile,
+    mode,
+    speculativeDraftTokens,
+    speculativeMaxRequests,
+  };
+  const cost = computeStageCost({ nodeCosts, memCtx, phase, load });
+  const projected = computeStageProjection({
+    graph,
+    accounting: cost?.memory?.accounting,
+    machine,
+    config,
+    plan,
+  });
+  const otherPhase = phase === "prefill" ? "decode" : "prefill";
+  const otherLoad = loads?.[otherPhase] ?? DEFAULT_LOADS[otherPhase];
+  const otherMemory = computeOtherPhaseMemory({ mode, graph, config, memCtx, otherPhase, otherLoad });
+
+  return assembleWorkspaceCostAnalysis({
+    structure,
+    machine,
+    phase,
+    mode,
+    plans,
+    loads,
+    nodes,
+    gpusPerNode,
+    frameworkProfile,
+    efficiency,
+    visible,
+    interNode,
+    interNodeBandwidth,
+    commLatencyUs,
+    config,
+    plan,
+    load,
+    nodeCosts,
+    cost,
+    projected,
+    otherMemory,
+  });
+}
+
 export function useWorkspaceCost({
   structure, machine, phase, mode, plans, loads, nodes, gpusPerNode,
   frameworkProfile, efficiency, visible,
@@ -250,48 +333,58 @@ export function useWorkspaceCost({
   const [weightMode, setWeightMode] = useState("actual");
   const [speculativeDraftTokens, setSpeculativeDraftTokens] = useState(0);
   const [speculativeMaxRequests, setSpeculativeMaxRequests] = useState(0);
+
   const graph = structure?.graph;
-  const rawConfig = structure?.extra_config;
   const parameterCount = structure?.summary?.parameters_by_dtype;
   const logicalParameterTotal = structure?.summary?.parameters_total;
-  const config = useMemo(() => rawConfig ? normalizeConfig(rawConfig) : null, [rawConfig]);
+  const storageBytes = structure?.summary?.parameters_storage_bytes;
+  const checkpointTruthStatus = structure?.source?.checkpoint_truth;
+
+  const config = useMemo(() => resolveCostStageConfig(structure), [structure?.extra_config]);
   const load = loads[phase] ?? DEFAULT_LOADS[phase];
-  const { batch, sequence, visionTokens = 1024 } = load;
   const rawPlan = plans[phase] ?? DEFAULT_PLAN;
   const plan = useMemo(
     () => resolveFrameworkPlan(rawPlan, frameworkProfile, config ?? {}),
     [rawPlan, frameworkProfile, config],
   );
   const nodeCosts = useMemo(
-    () => graph && config ? computeNodeCosts(graph, config, { batch, sequence, phase, visionTokens, frameworkProfile }) : null,
-    [graph, config, batch, sequence, phase, visionTokens, frameworkProfile],
+    () => computeStageNodeCosts({ graph, config, load, phase, frameworkProfile }),
+    [graph, config, load.batch, load.sequence, load.visionTokens, phase, frameworkProfile],
   );
-
-  const memoryOptions = useCallback((targetPhase, targetLoad) => buildMemoryOptions({
-    graph, config, parameterCount, logicalParameterTotal, kvElementBytes, weightMode,
-    frameworkProfile, mode, speculativeDraftTokens, speculativeMaxRequests,
-  }, targetPhase, targetLoad), [
-    graph, config, parameterCount, logicalParameterTotal, kvElementBytes, weightMode,
-    frameworkProfile, mode, speculativeDraftTokens, speculativeMaxRequests,
+  const memCtx = useMemo(() => ({
+    graph,
+    config,
+    parameterCount,
+    logicalParameterTotal,
+    storageBytes,
+    checkpointTruthStatus,
+    kvElementBytes,
+    weightMode,
+    frameworkProfile,
+    mode,
+    speculativeDraftTokens,
+    speculativeMaxRequests,
+  }), [
+    graph, config, parameterCount, logicalParameterTotal, storageBytes, checkpointTruthStatus,
+    kvElementBytes, weightMode, frameworkProfile, mode, speculativeDraftTokens, speculativeMaxRequests,
   ]);
-
-  const cost = useMemo(() => nodeCosts && aggregateCost({
-    ...memoryOptions(phase, { batch, sequence }),
-    phase, visionTokens, nodeCosts,
-  }), [nodeCosts, memoryOptions, phase, batch, sequence, visionTokens]);
-
-  const accounting = cost?.memory.accounting;
-  const projected = useMemo(() => accounting && machine
-    ? projectPlan({ graph, accounting, config, plan }) : null,
-  [graph, accounting, machine, config, plan]);
-
+  const cost = useMemo(
+    () => computeStageCost({ nodeCosts, memCtx, phase, load }),
+    [nodeCosts, memCtx, phase, load.batch, load.sequence, load.visionTokens],
+  );
+  const accounting = cost?.memory?.accounting;
+  const projected = useMemo(
+    () => computeStageProjection({ graph, accounting, machine, config, plan }),
+    [graph, accounting, machine, config, plan],
+  );
   const otherPhase = phase === "prefill" ? "decode" : "prefill";
   const otherLoad = loads[otherPhase] ?? DEFAULT_LOADS[otherPhase];
-  const otherMemory = useMemo(() => mode === "pd" && graph && config
-    ? aggregateModelMemory(memoryOptions(otherPhase, otherLoad)).memory : null,
-  [mode, graph, config, memoryOptions, otherPhase, otherLoad]);
+  const otherMemory = useMemo(
+    () => computeOtherPhaseMemory({ mode, graph, config, memCtx, otherPhase, otherLoad }),
+    [mode, graph, config, memCtx, otherPhase, otherLoad],
+  );
 
-  const analysis = useMemo(() => computeWorkspaceCostAnalysis({
+  const analysis = useMemo(() => assembleWorkspaceCostAnalysis({
     structure,
     machine,
     phase,
@@ -303,19 +396,20 @@ export function useWorkspaceCost({
     frameworkProfile,
     efficiency,
     visible,
-    kvElementBytes,
     interNode,
     interNodeBandwidth,
     commLatencyUs,
-    weightMode,
-    speculativeDraftTokens,
-    speculativeMaxRequests,
-    precomputed: { config, plan, nodeCosts, cost, projected, otherMemory },
+    config,
+    plan,
+    load,
+    nodeCosts,
+    cost,
+    projected,
+    otherMemory,
   }), [
     structure, machine, phase, mode, plans, loads, nodes, gpusPerNode,
-    frameworkProfile, efficiency, visible, kvElementBytes, interNode,
-    interNodeBandwidth, commLatencyUs, weightMode, speculativeDraftTokens,
-    speculativeMaxRequests, config, plan, nodeCosts, cost, projected, otherMemory,
+    frameworkProfile, efficiency, visible, interNode, interNodeBandwidth,
+    commLatencyUs, config, plan, load, nodeCosts, cost, projected, otherMemory,
   ]);
 
   return {

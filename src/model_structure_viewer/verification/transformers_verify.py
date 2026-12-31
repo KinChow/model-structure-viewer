@@ -129,7 +129,11 @@ def extract_evidence_modules(structure: ModelStructure) -> list[dict[str, Any]]:
     modules: list[dict[str, Any]] = []
     for node in graph.nodes:
         attributes = node.attributes if isinstance(node.attributes, dict) else {}
-        source_ref = None if node.type in {"layer-group", "layer-pattern-group"} else attributes.get("source_ref")
+        source_ref = (
+            None
+            if node.type in {"layer-group", "layer-pattern-group"}
+            else (node.source_ref if node.source_ref is not None else attributes.get("source_ref"))
+        )
         modules.append(
             {
                 "path": node.canonical_id or node.id,

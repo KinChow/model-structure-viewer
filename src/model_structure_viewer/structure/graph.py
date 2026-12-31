@@ -39,6 +39,7 @@ class GraphDraft:
         output_shape: list[int] | None = None,
         value_source: str | None = None,
         tensor_names: list[str] | None = None,
+        source_ref: dict[str, Any] | None = None,
     ) -> None:
         node = StructureGraphNode(
             id=node_id,
@@ -59,6 +60,7 @@ class GraphDraft:
             output_shape=output_shape,
             value_source=value_source,
             tensor_names=tensor_names,
+            source_ref=source_ref,
         )
         self.nodes.append(node)
         self._nodes_by_id[node_id] = node

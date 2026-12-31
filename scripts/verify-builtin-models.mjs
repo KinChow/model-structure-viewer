@@ -69,6 +69,12 @@ function collectValidationErrors(structure, normalized) {
     errors.push("vision config exists but vision graph is missing");
   }
   for (const node of graph.nodes) {
+    if (node.input_shape != null && (!Array.isArray(node.input_shape) || !node.input_shape.every(Number.isInteger))) {
+      errors.push(`node ${node.canonical_id || node.id} has non-array/non-integer input_shape`);
+    }
+    if (node.output_shape != null && (!Array.isArray(node.output_shape) || !node.output_shape.every(Number.isInteger))) {
+      errors.push(`node ${node.canonical_id || node.id} has non-array/non-integer output_shape`);
+    }
     if (node.type !== "operator") continue;
     const formulaId = node.attributes?.operator_id;
     if (!formulaId || !formulaForOperator(formulaId)) {

@@ -239,7 +239,7 @@ export function deepseekV4AttentionOperatorSpecs(prefix, normalized, layerIndex 
             score_mask_stage: "after_dense_scores",
             checkpoint_module: false,
           }, { input: [-1, -1, indexHeads, indexDim], output: [-1, -1, budget] }),
-        ]), dims.hidden, indexHeads),
+        ]), dims.hidden, budget != null ? [-1, -1, budget] : null),
       ];
       indexerChildren.forEach((child) => {
         child.attributes = { ...(child.attributes || {}), cost_owner: indexerId };
@@ -265,7 +265,7 @@ export function deepseekV4AttentionOperatorSpecs(prefix, normalized, layerIndex 
           ["kv_norm", "rotary_emb"], ["q_b_proj", "rotary_emb"],
           ["rotary_emb", scorerId], ["scorer", indexerId],
         ],
-      }, indexerChildren), dims.hidden, budget);
+      }, indexerChildren), dims.hidden, budget != null ? [-1, -1, budget] : null);
       compressorChildren.push(indexer);
       // CSA returns compressed KV together with an index-controlled block
       // mask. The indexer does not feed the compression RoPE, but its selected

@@ -11,10 +11,11 @@ import NodeDetailPanel from "./NodeDetailPanel";
 import { isCheckpointOnly, structureStatus } from "../diagnostics";
 import { graphWeightCapacity } from "../cost/memory.js";
 import { COMPARISON_MODE } from "../diagram/compare.js";
-import { buildNodeLens } from "../diagram/lens.js";
+import { classifyNodeLensForChip, prepareNodeLensRows } from "../diagram/lens.js";
 import { DEFAULT_COMPARE_PLAN, DEFAULT_LOADS } from "../cost/defaults.js";
 import { useWorkspaceCost } from "../hooks/useWorkspaceCost.js";
 import { useDeploymentDefaults } from "../hooks/useDeploymentDefaults.js";
+import { useWorkspaceViewState } from "../hooks/useWorkspaceViewState.js";
 import { DEFAULT_EFFICIENCY } from "../cost/efficiency.js";
 import { graphNodeAt, graphShallowChildren, graphViewNode } from "../structure/graph/selectors.js";
 import { formatBytes } from "../formatters.js";
@@ -141,14 +142,6 @@ function DetailHeader({
   );
 }
 
-// 视图预设：仅切换既有面板的折叠/展开与 lens 叠加（展示层），不隐藏、不改任何 cost 计算。
-// custom 表示"用户自定义"，不覆盖当前状态。
-const PRESET_VIEWS = {
-  structure: { cost: false, lenses: [] },
-  planning: { cost: true, lenses: ["vram"] },
-  perf: { cost: true, lenses: ["compute", "memory"] },
-};
-
 const WORKSPACE_LABELS = {
   en: {
     export: "Export",
@@ -222,11 +215,25 @@ export default function DetailWorkspace({
   loading = false,
   loadingPhase = "reading",
 }) {
-  const [auxView, setAuxView] = useState(null);
-  const [focusPath, setFocusPath] = useState(null);
-  useEffect(() => {
-    setFocusPath(null);
-  }, [structure]);
+  const {
+    auxView,
+    setAuxView,
+    focusPath,
+    setFocusPath,
+    costOpen,
+    setCostOpen,
+    inspectorCollapsed,
+    setInspectorCollapsed,
+    activeLenses,
+    setActiveLenses,
+    showInspector,
+    setShowInspector,
+    showDiagnostics,
+    setShowDiagnostics,
+    viewPreset,
+    applyViewPreset,
+    markViewCustom,
+  } = useWorkspaceViewState({ structure });
 
   const auxPanelRef = useRef(null);
   useEffect(() => {
@@ -244,52 +251,6 @@ export default function DetailWorkspace({
   useEffect(() => {
     if (auxView === "export" && structure) exporter.run(structure);
   }, [auxView, structure, exporter.format]);
-
-  const [costOpen, setCostOpen] = useState(false);
-  const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
-  const [activeLenses, setActiveLenses] = useState(() => new Set(["vram"]));
-  const [showInspector, setShowInspector] = useState(true);
-  const [showDiagnostics, setShowDiagnostics] = useState(true);
-  const [viewPreset, setViewPreset] = useState(() => (
-    (typeof localStorage !== "undefined" && localStorage.getItem("msv-view-preset")) || "custom"
-  ));
-
-  const persistViewPreset = (name) => {
-    try {
-      localStorage.setItem("msv-view-preset", name);
-    } catch {
-      /* ignore */
-    }
-  };
-  const markViewCustom = () => {
-    setViewPreset("custom");
-    persistViewPreset("custom");
-  };
-  const applyViewPreset = (name) => {
-    setViewPreset(name);
-    persistViewPreset(name);
-    const config = PRESET_VIEWS[name];
-    if (!config) return; // custom：保留用户当前折叠/lens 状态
-    setCostOpen(config.cost);
-    setInspectorCollapsed(false);
-    setActiveLenses(new Set(config.lenses));
-    setShowInspector(true);
-    setShowDiagnostics(true);
-  };
-
-  useEffect(() => {
-    const saved = typeof localStorage !== "undefined"
-      ? localStorage.getItem("msv-view-preset")
-      : null;
-    if (saved && saved !== "custom" && PRESET_VIEWS[saved]) {
-      setCostOpen(PRESET_VIEWS[saved].cost);
-      setInspectorCollapsed(false);
-      setActiveLenses(new Set(PRESET_VIEWS[saved].lenses));
-      setShowInspector(true);
-      setShowDiagnostics(true);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const checkpointOnly = isCheckpointOnly(structure);
   const costStructure = checkpointOnly ? null : structure;
@@ -354,28 +315,18 @@ export default function DetailWorkspace({
     language,
   });
 
-  const nodeLensResult = useMemo(
-    () => (checkpointOnly
-      ? null
-      : buildNodeLens(
-          structure,
-          activeChip,
-          buildNodeLensOptions({
-            load,
-            plan,
-            efficiency,
-            frameworkProfile,
-            assumptions,
-            config,
-            nodeCosts,
-            phase: lensPhase,
-          }),
-        )),
+  const nodeLensOptions = useMemo(
+    () => buildNodeLensOptions({
+      load,
+      plan,
+      efficiency,
+      frameworkProfile,
+      assumptions,
+      config,
+      nodeCosts,
+      phase: lensPhase,
+    }),
     [
-      checkpointOnly,
-      structure,
-      activeChip,
-      lensPhase,
       load.batch,
       load.sequence,
       load.chunked,
@@ -388,6 +339,54 @@ export default function DetailWorkspace({
       assumptions?.commLatencyUs,
       config,
       nodeCosts,
+      lensPhase,
+    ],
+  );
+
+  // 主图拆成「芯片无关的单卡投影」与「芯片/链路分类」两级缓存：
+  // 切换芯片、效率、跨节点带宽或通信延迟（且并行计划未变）时复用投影，不重跑 prepareNodeLensRows。
+  const primaryPreparedRows = useMemo(
+    () => (checkpointOnly ? null : prepareNodeLensRows(structure, {
+      phase: lensPhase,
+      batch: load.batch,
+      sequence: load.sequence,
+      chunked: Boolean(load.chunked),
+      chunkSize: load.chunkSize,
+      plan,
+      frameworkProfile,
+      config,
+      nodeCosts,
+    })),
+    [
+      checkpointOnly,
+      structure,
+      lensPhase,
+      load.batch,
+      load.sequence,
+      load.chunked,
+      load.chunkSize,
+      plan,
+      frameworkProfile,
+      config,
+      nodeCosts,
+    ],
+  );
+
+  const nodeLensResult = useMemo(
+    () => (checkpointOnly ? null : classifyNodeLensForChip(primaryPreparedRows, activeChip, {
+      efficiency,
+      interNode: nodeLensOptions.interNode,
+      interNodeBandwidth: nodeLensOptions.interNodeBandwidth,
+      commLatencySeconds: nodeLensOptions.commLatencySeconds,
+    })),
+    [
+      checkpointOnly,
+      primaryPreparedRows,
+      activeChip,
+      efficiency,
+      nodeLensOptions.interNode,
+      nodeLensOptions.interNodeBandwidth,
+      nodeLensOptions.commLatencySeconds,
     ],
   );
   const nodeLens = nodeLensResult?.nodes;
@@ -661,6 +660,8 @@ export default function DetailWorkspace({
               activeMachineId,
               onMachineChange: setActiveMachineId,
               activeLoads,
+              assumptions,
+              nodeLensOptions,
               nodeLensResult,
               config,
               nodeCosts,

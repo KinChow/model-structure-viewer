@@ -1,35 +1,91 @@
 // checkpointTruth.js —— 从 safetensors header 读 checkpoint 真值（零权重下载，KB 级 range read）。
 //
-// 依据 evolution_design.md §4.2：参数量换算优先用 @huggingface/hub 的 parseSafetensorsMetadata，
-// 不手写（子字节量化打包容器宽度、bitsandbytes__ 前缀、exponent-only dtype 等边界都在库里）。
-// 但浏览器 + 非 HF 源（如 ModelScope CDN 不暴露 content-range/etag 响应头）时库会硬抛错，
-// 此时回退到自研 readSafetensorsHeaders（只读响应体，浏览器跨域安全；未量化模型结果等价）。
-// checkpoint 树由 structure/truth/skeleton.js 构建；这里只负责读取和换算。
+// 读取层只输出物理存储口径（tensors、按 dtype 物理元素 parameterCount、物理总元素 parameterTotal、
+// 物理存储字节 storageBytes），绝不把库算出的逻辑解包参数写进物理字段；逻辑参数换算统一由
+// shared/quantization.js 在物化阶段按同一规则执行，保证 Hub / 手动 Range / 本地目录 / sidecar
+// 四条路径在同字节输入下结果一致。
+// 浏览器 + 非 HF 源（如 ModelScope CDN 不暴露 content-range/etag）时库会硬抛错，
+// 此时回退到自研 readSafetensorsHeaders（只读响应体，浏览器跨域安全）。
+// 所有分片来源统一经 safetensorsIntegrity.js 按索引双向校验（缺片、重复、错配、索引外额外张量均拒绝）。
 
 import { parseSafetensorsMetadata } from "@huggingface/hub";
-import { isTensorKey } from "./checkpointTensors.js";
+import { normalizeModelId } from "../api/hf.js";
 import { readSafetensorsHeaders } from "./safetensorsReader.js";
+import {
+  integrityFailure,
+  normalizeRelativePath,
+  validateIndexedShardHeaders,
+  validateUnindexedShardHeaders,
+  validateWeightMapIndex,
+} from "./safetensorsIntegrity.js";
 
-function normalizeFromHeaders(headers) {
-  const tensors = [];
-  for (const header of headers) {
-    for (const [name, info] of Object.entries(header)) {
-      if (!isTensorKey(name)) continue;
-      tensors.push({ name, dtype: info.dtype, shape: info.shape });
-    }
+async function resolveHubShardedIndex({
+  parsed,
+  modelId,
+  revision,
+  hubUrl,
+  resolvePrefix,
+  fetchWithSignal,
+  signal,
+}) {
+  if (parsed.index?.weight_map && typeof parsed.index.weight_map === "object"
+    && !Array.isArray(parsed.index.weight_map) && Object.keys(parsed.index.weight_map).length > 0) {
+    return validateWeightMapIndex(parsed.index);
   }
-  tensors.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  return tensors;
+  const indexRelPath = normalizeRelativePath(parsed.filepaths?.[0] || "model.safetensors.index.json");
+  const endpointKind = resolvePrefix === "/models" ? "modelscope" : "huggingface";
+  const normalizedModelId = normalizeModelId(modelId, endpointKind);
+  const base = `${hubUrl || "https://huggingface.co"}${resolvePrefix}/${normalizedModelId}/resolve/${encodeURIComponent(revision)}`;
+  const indexUrl = `${base}/${indexRelPath}`;
+  let response;
+  try {
+    response = await fetchWithSignal(indexUrl, { signal });
+  } catch (error) {
+    signal?.throwIfAborted();
+    return {
+      failure: integrityFailure(
+        "unavailable",
+        `Failed to fetch safetensors index "${indexRelPath}" for Hub verification: ${error?.message || String(error)}`,
+        { reason: "index-unverified", indexPath: indexRelPath },
+      ),
+    };
+  }
+  if (!response?.ok) {
+    return {
+      failure: integrityFailure(
+        "unavailable",
+        `Failed to verify safetensors index "${indexRelPath}" (HTTP ${response?.status ?? "unknown"})`,
+        { reason: "index-unverified", indexPath: indexRelPath, status: response?.status ?? null },
+      ),
+    };
+  }
+  let indexJson;
+  try {
+    indexJson = await response.json();
+  } catch (error) {
+    signal?.throwIfAborted();
+    return {
+      failure: integrityFailure(
+        "unavailable",
+        `Malformed ${indexRelPath}: ${error.message}`,
+        { reason: "malformed-index", indexPath: indexRelPath, detail: error.message },
+      ),
+    };
+  }
+  return validateWeightMapIndex(indexJson);
 }
 
 /**
- * 读取模型源的 safetensors 元数据，归一化为：
+ * 读取模型源的 safetensors 元数据，归一化为统一物理存储契约：
+ * - status: "available" | "partial" | "empty" | "unavailable"
  * - tensors: [{name, dtype, shape}]（跨分片合并）
- * - parameterCount: 逐 dtype 参数量（库计算优先；手动回退按 Σnumel，未量化即精确）
- * - parameterTotal: 模型级总参数量
+ * - parameterCount: 逐 dtype 物理存储元素数（含 scales/qzeros/g_idx/E8M0）
+ * - parameterTotal: 物理存储总元素数
+ * - storageBytes: 物理存储总字节数（优先来自 safetensors data_offsets）
+ * - error / diagnostic: 完整性校验失败时保留诊断信息
  * - method: "hub" | "manual"（便于诊断/UI 标注）
  *
- * 失败（无 safetensors / gated / 网络）时抛错，由调用方降级为模板路径。
+ * 网络/无 safetensors/gated 失败时抛错，由调用方降级为模板路径。
  */
 export async function fetchCheckpointTruth({
   modelId,
@@ -53,18 +109,50 @@ export async function fetchCheckpointTruth({
       repo: { type: "model", name: modelId },
       revision,
       hubUrl,
-      computeParametersCount: true,
+      computeParametersCount: false,
       fetch: fetchWithSignal,
     });
     signal?.throwIfAborted();
-    const headers = parsed.sharded ? Object.values(parsed.headers) : [parsed.header];
-    const parameterCount = parsed.parameterCount ?? null;
+
+    let validated;
+    if (parsed.sharded) {
+      const validatedIndex = await resolveHubShardedIndex({
+        parsed,
+        modelId,
+        revision,
+        hubUrl,
+        resolvePrefix,
+        fetchWithSignal,
+        signal,
+      });
+      if (validatedIndex.failure) {
+        return { ...validatedIndex.failure, method: "hub" };
+      }
+      const shardEntries = Object.entries(parsed.headers || {}).map(([shardPath, header]) => ({
+        shardPath: normalizeRelativePath(shardPath),
+        header,
+      }));
+      validated = validateIndexedShardHeaders({
+        shardEntries,
+        expectedTensorsByShard: validatedIndex.expectedTensorsByShard,
+        expectedOwnerByTensor: validatedIndex.expectedOwnerByTensor,
+      });
+    } else {
+      const singlePath = normalizeRelativePath(parsed.filepaths?.[0] || "model.safetensors");
+      validated = validateUnindexedShardHeaders([{ shardPath: singlePath, header: parsed.header }]);
+    }
+
+    if (validated.status !== "available") {
+      return { ...validated, method: "hub" };
+    }
     return {
-      tensors: normalizeFromHeaders(headers),
-      parameterCount,
-      parameterTotal:
-        parsed.parameterTotal ??
-        (parameterCount ? Object.values(parameterCount).reduce((sum, n) => sum + n, 0) : null),
+      status: "available",
+      tensors: validated.tensors,
+      parameterCount: validated.parameterCount,
+      parameterTotal: validated.parameterTotal,
+      storageBytes: validated.storageBytes,
+      error: null,
+      diagnostic: validated.diagnostic,
       method: "hub",
     };
   } catch {

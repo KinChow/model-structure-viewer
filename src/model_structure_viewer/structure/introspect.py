@@ -178,6 +178,7 @@ def _mark_repeated_group(draft: GraphDraft, node_id: str, *, repeat: int, range_
         "repeat": repeat,
         "name": f"{node.name} x{repeat}",
         "attributes": attributes,
+        "source_ref": None,
         "canonical_id": canonical,
         "module_id": canonical,
     })
@@ -214,10 +215,11 @@ def _build_graph_draft(module: Any, *, collapse_repeated: bool = True) -> GraphD
     def visit(current: Any, *, attribute_name: str, path: str, parent_id: str | None, order: int) -> None:
         class_name = type(current).__name__
         node_type = semantics.classify(current)
+        source_ref = collect_source_ref(current)
         attrs = _drop_none({
             **semantics.extract_attributes(current),
             "class": class_name,
-            "source_ref": collect_source_ref(current),
+            "source_ref": source_ref,
         })
         display = semantics.display_name(attribute_name, current) if attribute_name else class_name
         metadata = _direct_parameter_metadata(current, path)
@@ -230,6 +232,7 @@ def _build_graph_draft(module: Any, *, collapse_repeated: bool = True) -> GraphD
             type=node_type,
             attributes=attrs,
             confidence="high",
+            source_ref=source_ref,
             **metadata,
         )
         named = list(current.named_children())

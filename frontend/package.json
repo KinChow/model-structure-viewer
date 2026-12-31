@@ -8,6 +8,7 @@
     "sync:metadata": "node ../scripts/download-builtin-metadata.mjs",
     "dev": "vite",
     "test": "node --test",
+    "test:coverage": "node ../scripts/check-frontend-coverage.mjs",
     "test:e2e": "playwright test",
     "verify:models": "node ../scripts/verify-builtin-models.mjs",
     "verify:page": "playwright test",

@@ -20,11 +20,12 @@ function checkpointMtpTensorCountFromTruth(truth, hiddenLayers) {
   return undefined;
 }
 
-// 框架预设（frameworkProfile）：把 vLLM≠SGLang 的运行时分叉做成可切换默认。
-// vLLM GDN 默认 model dtype，但 KDA 默认 FP32；SGLang 默认 FP32。
-// 优先级铁律：config 显式声明恒胜（仅在 config 未声明时才套预设默认）。
-export function applyFrameworkProfile(normalized, frameworkProfile) {
-  if (!frameworkProfile || frameworkProfile === "neutral") return;
+/**
+ * Return a normalized config with framework profile defaults applied without
+ * mutating the caller's object (explicit config declarations always win).
+ */
+export function withFrameworkProfile(normalized, frameworkProfile) {
+  if (!frameworkProfile || frameworkProfile === "neutral") return normalized;
   const kind = recipeStateKind(normalized);
   const modelDtype = normalized.textConfig?.dtype
     || normalized.textConfig?.torch_dtype
@@ -32,20 +33,28 @@ export function applyFrameworkProfile(normalized, frameworkProfile) {
     || normalized.raw?.torch_dtype
     || "bfloat16";
   const ssm = ssmDtypeForFramework(frameworkProfile, { kind, modelDtype });
-  // config 未显式声明 ssm dtype 时，才采用框架预设默认（config 显式恒胜）。
-  if (ssm && normalized.mambaSsmDtype == null) normalized.mambaSsmDtype = ssm;
+  if (ssm && normalized.mambaSsmDtype == null) {
+    return { ...normalized, mambaSsmDtype: ssm };
+  }
+  return normalized;
+}
+
+// 兼容旧调用方（就地修改 normalized 并返回）：新代码优先使用纯函数 withFrameworkProfile。
+export function applyFrameworkProfile(normalized, frameworkProfile) {
+  const next = withFrameworkProfile(normalized, frameworkProfile);
+  if (next !== normalized) normalized.mambaSsmDtype = next.mambaSsmDtype;
+  return normalized;
 }
 
 export function buildStructureFromConfig(config, options = {}) {
-  const normalized = normalizeConfig(config);
-  applyFrameworkProfile(normalized, options.frameworkProfile);
+  const normalizedBase = withFrameworkProfile(normalizeConfig(config), options.frameworkProfile);
   const authoritativeTruth = isAuthoritativeCheckpointTruth(options.truth, options.checkpointTruthStatus)
     ? options.truth
     : null;
-  const checkpointMtpTensorCount = checkpointMtpTensorCountFromTruth(authoritativeTruth, normalized.layers);
-  if (checkpointMtpTensorCount !== undefined) {
-    normalized.checkpointMtpTensorCount = checkpointMtpTensorCount;
-  }
+  const checkpointMtpTensorCount = checkpointMtpTensorCountFromTruth(authoritativeTruth, normalizedBase.layers);
+  const normalized = checkpointMtpTensorCount !== undefined
+    ? { ...normalizedBase, checkpointMtpTensorCount }
+    : normalizedBase;
   const resolved = resolveArchitecture(normalized, options);
   const network = buildNetwork(resolved, normalized);
   const ir = createStructureIr({ network, normalized, resolved, options });

@@ -289,3 +289,63 @@ def test_missing_reconciliation_rules_raise_explicit_error(tmp_path, monkeypatch
     monkeypatch.setattr(compare_structure, "files", lambda package: tmp_path)
     with pytest.raises(compare_structure.ReconciliationRulesError, match="packaged reconciliation rules"):
         compare_structure.load_reconciliation_rules()
+
+    (tmp_path / "fixtures").mkdir()
+    (tmp_path / "fixtures" / "canonical_path_contract.json").write_text(
+        json.dumps({"reconciliation_rules": {}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(compare_structure.ReconciliationRulesError, match="missing or invalid"):
+        compare_structure.load_reconciliation_rules()
+
+
+def test_diff_module_evidence_handles_renaming_folding_divergences_disjoint_shapes_and_edge_inputs():
+    rules = {
+        "renaming": [{"backend": "old_proj", "frontend": "new_proj"}],
+        "fold_frontend_suffixes": ["rmsnorm"],
+        "known_divergences": [
+            {"pattern": r"^ignored_backend$", "reason": "expected", "apply_to": ["only_transformers"]},
+            {"pattern": r"^ignored_frontend$", "reason": "expected", "apply_to": ["only_msv"]},
+            {"pattern": r"^mismatch_ignored$", "reason": "expected", "apply_to": ["mismatches"]},
+        ],
+    }
+    backend = [
+        {"path": "root", "class": "Model"},
+        {"path": "root.model.old_proj", "class": "Linear", "params": 16, "weight_shapes": {"weight": [4, 4]}},
+        {"path": "root.model.norm", "class": "QwenRMSNorm", "params": 4, "weight_shapes": {"weight": [4]}},
+        {"path": "root.model.ignored_backend", "class": "Linear"},
+        {"path": "root.model.mismatch_ignored", "class": "Linear", "params": 16, "weight_shapes": {"weight": [4, 4]}},
+        {"path": "root.model.disjoint", "class": "Linear", "params": 16, "weight_shapes": {"w_a": [4, 4]}},
+        {"path": "root.model.rank_diff", "class": "Linear", "params": 16, "weight_shapes": {"weight": [4, 4]}},
+        {"path": "root.model.nonlist", "class": "ModuleList", "params": None, "weight_shapes": {"weight": "opaque"}},
+    ]
+    # Bare list form of msv_graph
+    msv_nodes = [
+        {"id": "root", "canonical_id": "model", "type": "model"},
+        {"id": "root.0", "canonical_id": "new_proj", "type": "operator", "params": 16, "attributes": {"class": "Linear", "weightMatrices": [{"out": 4, "in": 4}]}, "weight_shapes": {"weight": [4, 4]}},
+        {"id": "root.1", "canonical_id": "norm.rmsnorm", "type": "operator", "attributes": {"class": "RMSNorm", "weightMatrices": [{"out": 4, "in": 1}]}, "weight_shapes": {"weight": [4]}},
+        {"id": "root.2", "canonical_id": "pure_op", "type": "operator", "attributes": {"class": "Softmax"}},
+        {"id": "root.3", "canonical_id": "ignored_frontend", "type": "module", "attributes": {"class": "Linear"}},
+        {"id": "root.4", "canonical_id": "mismatch_ignored", "type": "operator", "attributes": {"class": "Conv1d", "weightMatrices": [{"out": 4, "in": 4}]}, "weight_shapes": {"weight": [4, 4]}},
+        {"id": "root.5", "canonical_id": "disjoint", "type": "operator", "attributes": {"class": "Linear", "weightMatrices": [{"out": 4, "in": 4}]}, "weight_shapes": {"w_b": [4, 4]}},
+        {"id": "root.6", "canonical_id": "rank_diff", "type": "operator", "attributes": {"class": "Linear", "weightMatrices": [{"out": 4, "in": 4}]}, "weight_shapes": {"weight": [4, 4, 1]}},
+        {"id": "root.7", "canonical_id": "nonlist", "type": "module", "attributes": {"class": "CustomContainer"}, "weight_shapes": {"weight": [4, 4]}},
+    ]
+
+    diff = diff_module_evidence(transformers_modules=backend, msv_graph=msv_nodes, rules=rules)
+    assert diff["only_transformers"] == []
+    assert diff["only_msv"] == []
+    assert diff["classified"]["renaming"] == 1
+    assert diff["classified"]["nonparam_drop"] == 1
+    assert diff["classified"]["fold_frontend_suffixes"] == 1
+    assert diff["classified"]["known_divergences"] == 3
+
+    mismatch_by_path = {(m["path"], m["kind"]): m for m in diff["mismatches"]}
+    assert ("disjoint", "shape") in mismatch_by_path
+    assert ("rank_diff", "shape") in mismatch_by_path
+    # Generic container ModuleList & non-list weight_shapes produce no mismatch
+    assert all(m["path"] != "nonlist" for m in diff["mismatches"])
+
+    # Invalid msv_graph type falls back to empty node list cleanly
+    empty_diff = diff_module_evidence(transformers_modules=[], msv_graph="not-a-graph")
+    assert empty_diff["only_msv"] == []

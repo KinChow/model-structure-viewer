@@ -6,24 +6,46 @@ export async function requestJson(path, options) {
   let text = "";
   try {
     text = await response.text();
-  } catch {
+  } catch (readError) {
     options?.signal?.throwIfAborted();
-    text = "";
+    if (!response.ok) {
+      text = "";
+    } else {
+      const error = issueError("http.invalidJson", { path, detail: readError?.message || "failed to read body" });
+      error.kind = "parse";
+      error.status = response.status;
+      error.path = path;
+      error.cause = readError;
+      throw error;
+    }
   }
   let payload = null;
+  let parseError = null;
   if (text) {
     try {
       payload = JSON.parse(text);
-    } catch {
-      payload = null;
+    } catch (err) {
+      parseError = err;
     }
   }
   if (!response.ok) {
     const issue = describeHttpError(response.status, payload);
     const error = issueError(issue.code, issue.params);
+    error.kind = "http";
     error.status = response.status;
     error.path = path;
     error.payload = payload;
+    throw error;
+  }
+  if (!text.trim() || parseError) {
+    const error = issueError("http.invalidJson", {
+      path,
+      detail: parseError?.message || "empty response body",
+    });
+    error.kind = "parse";
+    error.status = response.status;
+    error.path = path;
+    if (parseError) error.cause = parseError;
     throw error;
   }
   return payload;
@@ -40,7 +62,15 @@ function describeHttpError(status, payload) {
 }
 
 export async function fetchBuiltinCatalogApi({ signal } = {}) {
-  return normalizeCatalog(await requestJson(catalogPath(), { signal }));
+  const path = catalogPath();
+  const payload = await requestJson(path, { signal });
+  if (!payload || typeof payload !== "object" || Array.isArray(payload) || !Array.isArray(payload.models)) {
+    const error = issueError("model.invalidCatalog", { path });
+    error.kind = "invalid-catalog";
+    error.path = path;
+    throw error;
+  }
+  return normalizeCatalog(payload);
 }
 
 export async function fetchBuiltinConfigApi({ entry, modelId, signal }) {

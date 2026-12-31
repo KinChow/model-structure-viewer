@@ -30,7 +30,7 @@ function ancestorCollapsiblePaths(graph, path) {
 }
 
 function App() {
-  const { models: builtinModels, refresh: refreshBuiltinModels } = useBuiltinModels();
+  const { models: builtinModels, refresh: refreshBuiltinModels, error: catalogError } = useBuiltinModels();
   const hf = useHfSearch();
   const { structure, frameworkProfile: builtProfile, build, loading, loadingPhase, error: structureError } = useStructure();
   const exporter = useExport();
@@ -85,7 +85,7 @@ function App() {
   }, []);
 
   const searchError = drawerOpen ? hf.error : null;
-  const error = formatIssue(language, parseError || searchError || structureError || exporter.error || chipError);
+  const error = formatIssue(language, parseError || searchError || structureError || exporter.error || chipError || catalogError);
   const sourceLabel = formatSourceLabel(structure?.source, language);
   const matchedPaths = useMemo(
     () => computeMatches(structure?.graph, searchTerm),

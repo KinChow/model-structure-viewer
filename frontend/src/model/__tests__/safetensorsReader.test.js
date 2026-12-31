@@ -105,11 +105,14 @@ test("分片：按 index 读多个 shard 并合并", async () => {
 });
 
 test("header 长度字段不足 8 字节时报错", async () => {
-  const fetchImpl = async () => ({
-    ok: true,
-    status: 206,
-    arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
-  });
+  const fetchImpl = async (_url, opts = {}) => {
+    if (!opts.headers?.Range) return { ok: false, status: 404 };
+    return {
+      ok: true,
+      status: 206,
+      arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+    };
+  };
   await assert.rejects(
     () =>
       readSafetensorsHeaders({

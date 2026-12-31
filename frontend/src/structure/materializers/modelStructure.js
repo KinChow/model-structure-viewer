@@ -85,10 +85,10 @@ export function materializeModelStructure(ir) {
   const logicalParameterTotal = rawTruth
     ? logicalParameterTotalFromHeader(rawTruth, quant)
     : null;
-  const truth = rawTruth && (logicalParameterTotal != null || logicalRoleSummary)
+  const truth = rawTruth
     ? {
         ...rawTruth,
-        ...(logicalParameterTotal != null ? { logicalParameterTotal } : {}),
+        logicalParameterTotal,
         ...(logicalRoleSummary && !rawTruth.logicalParameterCount
           ? { logicalParameterCount: logicalRoleSummary.logicalParameterCount }
           : {}),
@@ -152,12 +152,13 @@ export function materializeModelStructure(ir) {
       n_routed_experts: normalized.experts,
       num_experts_per_tok: normalized.expertsPerToken,
       max_position_embeddings: normalized.contextLength,
-      // 真值：逻辑模型参数量；packed checkpoint 的 storage-elements
-      // 单独保留，避免把 U8 weight_packed 误展示为参数量。
-      parameters_total: truth?.logicalParameterTotal ?? truth?.parameterTotal ?? null,
+      // 真值：逻辑模型参数量与物理存储口径分离；packed checkpoint 的 storage-elements
+      // 及 storage_bytes 单独保留，无法确认逻辑参数量时显式留空。
+      parameters_total: truth ? (truth.logicalParameterTotal ?? null) : null,
       parameters_by_dtype: truth?.parameterCount ?? null,
       parameters_by_logical_dtype: truth?.logicalParameterCount ?? null,
       parameters_storage_total: truth?.parameterTotal ?? null,
+      parameters_storage_bytes: truth?.storageBytes ?? null,
       gallery_alignment: galleryAlignmentForGraph(graph, resolved.architecture || normalized.architecture),
     },
     source: {

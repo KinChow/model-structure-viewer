@@ -41,7 +41,8 @@ jobs:
           cache: pip
       - run: pip install -e '.[test]' coverage
       - run: coverage run --branch --source=src/model_structure_viewer -m pytest -q
-      - run: coverage report -m --fail-under=85
+      - run: coverage report -m --fail-under=90
+      - run: python scripts/check_python_coverage.py --min-stmt 95 --min-branch 90
 
   build:
     runs-on: ubuntu-latest
@@ -56,7 +57,7 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --registry=https://registry.npmjs.org
-      - run: npm test
+      - run: npm run test:coverage
       - run: npm run verify:models
       - run: npm run docs:check
       - run: npx playwright install --with-deps chromium

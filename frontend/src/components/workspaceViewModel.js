@@ -1,4 +1,5 @@
 import { t as translate } from "../i18n/format.js";
+import { buildAnalysisScenario, deriveComparisonScenario } from "../cost/scenario.js";
 
 function phaseFitText(value, labels) {
   if (value == null) return labels.unknown;
@@ -95,38 +96,20 @@ export function buildDeploymentSummaryText({
  * Build the options object passed into buildNodeLens, normalizing UI units
  * (GB/s -> bytes/s, microseconds -> seconds) and chunked flags.
  */
-export function buildNodeLensOptions({
-  load = {},
-  plan,
-  efficiency,
-  frameworkProfile,
-  assumptions,
-  config,
-  nodeCosts,
-  phase,
-}) {
-  const interNodeBandwidth = assumptions?.interNode && assumptions?.interNodeBandwidth > 0
-    ? assumptions.interNodeBandwidth * 1e9
-    : undefined;
-  const commLatencySeconds = assumptions?.commLatencyUs > 0
-    ? assumptions.commLatencyUs * 1e-6
-    : undefined;
+export function buildNodeLensOptions(params = {}) {
+  return buildAnalysisScenario(params);
+}
 
-  return {
-    phase,
-    batch: load.batch,
-    sequence: load.sequence,
-    chunked: Boolean(load.chunked),
-    chunkSize: load.chunkSize,
-    plan,
-    efficiency,
-    frameworkProfile,
-    interNode: assumptions?.interNode,
-    interNodeBandwidth,
-    commLatencySeconds,
-    config,
-    nodeCosts,
-  };
+/**
+ * Derive compare-pane buildNodeLens options from the shared primary options so
+ * both canvases always evaluate under identical workload and link assumptions.
+ */
+export function buildCompareNodeLensOptions(baseOptions, compareScenario, { basePlan, baseLensResult } = {}) {
+  return deriveComparisonScenario(baseOptions, {
+    plan: compareScenario?.plan,
+    basePlan,
+    baseLensResult,
+  });
 }
 
 /**

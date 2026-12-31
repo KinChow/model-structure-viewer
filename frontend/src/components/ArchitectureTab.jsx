@@ -6,6 +6,7 @@ import { PUBLIC_CHIPS } from "../cost/chips/public.js";
 import { collectFormulaLinks } from "../diagram/formulaLinks.js";
 import { boundFlips, COMPARISON_MODE, resolveComparisonScenario } from "../diagram/compare.js";
 import { buildNodeLens } from "../diagram/lens.js";
+import { buildCompareNodeLensOptions, buildNodeLensOptions } from "./workspaceViewModel.js";
 import ManualChipForm from "./ManualChipForm.jsx";
 import { getChipCoverage } from "../cost/chips/coverage.js";
 import { DEFAULT_COMPARE_PLAN, DEFAULT_PLAN } from "../cost/defaults.js";
@@ -132,6 +133,8 @@ function ArchitectureTab({
     activeMachineId,
     onMachineChange,
     activeLoads,
+    assumptions,
+    nodeLensOptions,
     nodeLensResult,
     config,
     nodeCosts,
@@ -197,20 +200,31 @@ function ArchitectureTab({
     () => compareScenario?.chip ? getChipCoverage(compareScenario.chip, "bf16") : null,
     [compareScenario],
   );
+  const effectiveBaseLensOptions = useMemo(
+    () => nodeLensOptions ?? buildNodeLensOptions({
+      load,
+      plan,
+      efficiency,
+      frameworkProfile,
+      assumptions,
+      config,
+      nodeCosts,
+      phase,
+    }),
+    [nodeLensOptions, load, plan, efficiency, frameworkProfile, assumptions, config, nodeCosts, phase],
+  );
   const compareLensResult = useMemo(
     () => compareScenario
-      ? buildNodeLens(structure, compareScenario.chip, {
-        phase,
-        batch: load.batch,
-        sequence: load.sequence,
-        config,
-        nodeCosts,
-        plan: compareScenario.plan,
-        efficiency,
-        frameworkProfile,
-      })
+      ? buildNodeLens(
+        structure,
+        compareScenario.chip,
+        buildCompareNodeLensOptions(effectiveBaseLensOptions, compareScenario, {
+          basePlan: plan,
+          baseLensResult: nodeLensResult,
+        }),
+      )
       : null,
-    [structure, compareScenario, phase, load.batch, load.sequence, efficiency, frameworkProfile, config, nodeCosts],
+    [structure, compareScenario, effectiveBaseLensOptions, plan, nodeLensResult],
   );
   // M10-E：基准 lens 派生上移至 DetailWorkspace（与其输入 state 同址），经 cost.nodeLensResult 传入，
   // 消除原先「useMemo 计算 → effect 回写父组件 state」的双份状态。

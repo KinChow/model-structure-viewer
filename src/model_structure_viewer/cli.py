@@ -6,6 +6,7 @@ import sys
 
 from pathlib import Path
 
+from .errors import ConfigError
 from .exporters import export_structure
 from .resolve import ModelSourceResolver, SourceResolutionError
 from .schemas import StructureRequest, VerifyRequest
@@ -63,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Write catalog-side source-ref.json from a Transformers meta walk.",
     )
     dump_parser.add_argument("--model", required=True, help="Model id, for example Qwen/Qwen3.5-0.8B.")
+    dump_parser.add_argument("--config", default=None, help="Path to config.json.")
     dump_parser.add_argument("--source", choices=["auto", "builtin", "local", "hf", "config"], default="builtin")
     dump_parser.add_argument("--revision", default="main")
     dump_parser.add_argument("--cache-policy", choices=["prefer-local", "refresh", "offline"], default="prefer-local")
@@ -107,18 +109,50 @@ def cmd_search(args: argparse.Namespace, settings: AppSettings) -> int:
     return 0
 
 
-def cmd_inspect(args: argparse.Namespace, settings: AppSettings) -> int:
+def _load_json_file(
+    path: str,
+    *,
+    expected_types: type | tuple[type, ...],
+    expected_label: str,
+    label: str,
+):
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ConfigError(f"Invalid {label} file '{path}': {exc}") from exc
+    if not isinstance(payload, expected_types):
+        raise ConfigError(f"{label} file '{path}' must contain a JSON {expected_label}")
+    return payload
+
+
+def _resolve_config_source(
+    source: str,
+    config_path: str | None,
+    model_id: str | None,
+) -> tuple[str, str | None, dict | None]:
     config_json = None
-    source = args.source
-    if args.config and source == "config":
-        with open(args.config, "r", encoding="utf-8") as handle:
-            config_json = json.load(handle)
-    if args.config and source == "auto" and not args.model:
-        source = "local"
+    effective_source = source
+    if effective_source == "config":
+        if not config_path:
+            raise ConfigError("--config is required when --source config is used")
+        config_json = _load_json_file(
+            config_path,
+            expected_types=dict,
+            expected_label="object",
+            label="config",
+        )
+    elif config_path and effective_source == "auto" and not model_id:
+        effective_source = "local"
+    return effective_source, (config_path if effective_source != "config" else None), config_json
+
+
+def cmd_inspect(args: argparse.Namespace, settings: AppSettings) -> int:
+    source, config_path, config_json = _resolve_config_source(args.source, args.config, args.model)
     payload = StructureRequest(
         source=source,
         model_id=args.model,
-        config_path=args.config if source != "config" else None,
+        config_path=config_path,
         config_json=config_json,
         revision=args.revision,
         cache_policy=args.cache_policy,
@@ -130,23 +164,21 @@ def cmd_inspect(args: argparse.Namespace, settings: AppSettings) -> int:
 
 
 def cmd_verify(args: argparse.Namespace, settings: AppSettings) -> int:
-    config_json = None
-    source = args.source
-    if args.config and source == "config":
-        with open(args.config, "r", encoding="utf-8") as handle:
-            config_json = json.load(handle)
-    if args.config and source == "auto" and not args.model:
-        source = "local"
+    source, config_path, config_json = _resolve_config_source(args.source, args.config, args.model)
     # --graph 把前端 Graph JSON 原样作为 msv_graph 上行（整体 {"nodes": [...]}
     # 或裸节点列表都收，见 verification/compare_structure.py _msv_nodes）。
     msv_graph = None
     if args.graph:
-        with open(args.graph, "r", encoding="utf-8") as handle:
-            msv_graph = json.load(handle)
+        msv_graph = _load_json_file(
+            args.graph,
+            expected_types=(dict, list),
+            expected_label="object or array",
+            label="graph",
+        )
     payload = VerifyRequest(
         source=source,
         model_id=args.model,
-        config_path=args.config if source != "config" else None,
+        config_path=config_path,
         config_json=config_json,
         revision=args.revision,
         cache_policy=args.cache_policy,
@@ -163,9 +195,16 @@ def cmd_verify(args: argparse.Namespace, settings: AppSettings) -> int:
 
 def cmd_dump_source_ref(args: argparse.Namespace, settings: AppSettings) -> int:
     """Walk Transformers meta modules and write catalog-side source-ref.json (§5.3)."""
+    source, config_path, config_json = _resolve_config_source(
+        args.source,
+        getattr(args, "config", None),
+        args.model,
+    )
     payload = VerifyRequest(
-        source=args.source,
+        source=source,
         model_id=args.model,
+        config_path=config_path,
+        config_json=config_json,
         revision=args.revision,
         cache_policy=args.cache_policy,
     )

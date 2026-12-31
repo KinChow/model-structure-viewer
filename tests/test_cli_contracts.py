@@ -309,3 +309,64 @@ def test_cli_serve_applies_settings_and_invokes_uvicorn(tmp_path, monkeypatch):
     assert applied.hf_endpoint == "https://hf-mirror.example.com"
     assert applied.offline is True
     assert applied.auto_fetch_remote_code is False
+
+
+def test_cli_malformed_json_and_dump_source_ref_config_contract(tmp_path, monkeypatch, capsys):
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{", encoding="utf-8")
+    list_json = tmp_path / "list.json"
+    list_json.write_text("[1, 2]", encoding="utf-8")
+    scalar_json = tmp_path / "scalar.json"
+    scalar_json.write_text("42", encoding="utf-8")
+    good_config = tmp_path / "good.json"
+    good_config.write_text(json.dumps(_tiny_bert_config()), encoding="utf-8")
+
+    # Malformed JSON and wrong root types return exit code 2 cleanly (no unhandled exception)
+    for argv in (
+        ["--offline", "inspect", "--source", "config", "--config", str(bad_json)],
+        ["--offline", "inspect", "--source", "config", "--config", str(list_json)],
+        ["--offline", "inspect", "--source", "config"],
+        ["--offline", "verify", "--source", "config", "--config", str(bad_json)],
+        ["--offline", "verify", "--graph", str(bad_json)],
+        ["--offline", "verify", "--graph", str(scalar_json)],
+        ["--offline", "dump-source-ref", "--model", "Org/Demo", "--source", "config"],
+        ["--offline", "dump-source-ref", "--model", "Org/Demo", "--source", "config", "--config", str(bad_json)],
+    ):
+        code = cli.main(argv)
+        err = capsys.readouterr().err
+        assert code == 2, f"expected exit 2 for {argv}, got {code}"
+        assert "error:" in err
+        assert "Traceback" not in err
+
+    # dump-source-ref --source config --config <valid> passes config_json consistently
+    seen: list[object] = []
+
+    def fake_verify(payload, settings):
+        seen.append(payload)
+        return VerifyResponse(
+            ok=True,
+            status="passed",
+            strategy="transformers-meta",
+            model_id=payload.model_id,
+            evidence=VerifyEvidence(modules=[]),
+        )
+
+    monkeypatch.setattr(cli, "verify_structure_response", fake_verify)
+    out_file = tmp_path / "source-ref.json"
+    code = cli.main([
+        "--offline",
+        "dump-source-ref",
+        "--model",
+        "Org/Demo",
+        "--source",
+        "config",
+        "--config",
+        str(good_config),
+        "--out",
+        str(out_file),
+    ])
+    capsys.readouterr()
+    assert code == 0
+    assert out_file.exists()
+    assert seen[-1].source == "config"
+    assert seen[-1].config_json == _tiny_bert_config()

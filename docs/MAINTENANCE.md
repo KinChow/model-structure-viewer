@@ -10,10 +10,10 @@
 | # | 命令（cwd） | 守护什么 | 基线 |
 |---|---|---|---|
 | 1 | `bash scripts/check_principles.sh`（根） | 原则护栏：§8.1 家族名棘轮、§3.2 显示名全禁、§3.1 counts 完整性、§3.1b fromNode 查表、§3.1d 来源标注、§3.5b /tmp 引用棘轮、P0 root 复活棘轮 | §8.1 ≤6/6 |
-| 2 | `cd frontend && npm test` | 前端 Node 单测：四条恒等式**容差 0**、N2-4 锚 1/锚 2、S3 图声明对 header 逻辑元素（量化解包后）、量化 per-matrix、原子 exact、golden、全链路 | **735+** passed |
+| 2 | `cd frontend && npm run test:coverage` | 前端 Node 单测 + V8 独立覆盖率门禁：四条恒等式**容差 0**、N2-4 锚 1/锚 2、S3 图声明对 header 逻辑元素（量化解包后）、量化 per-matrix、原子 exact、golden、全链路 | **766+** passed，生产 JS **100%** 文件有覆盖，行 **≥95%**、分支 **≥84%**、函数 **≥95%** |
 | 3 | `cd frontend && npm run verify:models` | **69** 内置模型结构可构建 | `"failed": 0` |
 | 4 | `cd frontend && npm run docs:check` | 机器生成文档段防漂移（`operators_reference.md`、`models_reference.md`、`architectures_reference.md`、`details/models.md`、`cost_counts.md`） | 全一致 |
-| 5 | `coverage run --branch --source=src/model_structure_viewer -m pytest -q && coverage report -m --fail-under=85`（根） | 后端 transformers 对照、params numel 对账、FlopCounterMode 独立算子抽查、9/9 HTTP 路由与 6/6 CLI 子命令契约、子进程 worker 执行器 | **230+** passed，综合覆盖率（含分支） **≥85%** |
+| 5 | `coverage run --branch --source=src/model_structure_viewer -m pytest -q && coverage report -m --fail-under=90 && python scripts/check_python_coverage.py --min-stmt 95 --min-branch 90`（根） | 后端 transformers 对照、params numel 对账、FlopCounterMode 独立算子抽查、69/69 Graph v2 往返、9/9 HTTP 路由与 6/6 CLI 子命令契约、子进程 worker 执行器 | **244+** passed，语句 **≥95%**、独立分支 **≥90%**、综合 **≥90%** |
 | 6 | `cd frontend && npm run test:e2e` | Playwright 浏览器端（desktop-chrome + mobile-chrome）：图渲染、边 evidence 契约、成本交互、全量 69 内置模型回归（仅桌面跑） | 全绿（mobile 按项目 skip 桌面专项） |
 
 > 历史基线归档（2026-09-08，W0-W6 收官）：59 内置模型可构建、184 passed Python pytest、9 passed + 1 skipped Playwright E2E。

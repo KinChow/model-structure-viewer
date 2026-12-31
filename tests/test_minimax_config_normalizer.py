@@ -210,3 +210,123 @@ def test_minimax_config_normalizer_handles_missing_vision_config():
 
     assert config.temporal_patch_size == 2
     assert diagnostics["normalized_targets"] == ["root"]
+
+
+def test_minimax_config_adapter_strategy_matches_and_applies_m2_and_m3_paths():
+    from model_structure_viewer.structure.repair.context import RepairContext
+    from model_structure_viewer.structure.repair.errors import IntrospectionFailureKind
+    from model_structure_viewer.structure.repair.strategies.minimax_config_adapter import (
+        MiniMaxConfigAdapterStrategy,
+        _derive_layer_types,
+        _derive_mlp_layer_types,
+        _derive_root_rope_parameters,
+        _derive_sparse_index_fields,
+        _derive_text_rope_parameters,
+    )
+
+    strategy = MiniMaxConfigAdapterStrategy()
+
+    # Non-matching failure kind, non-minimax, and unrelated error
+    assert not strategy.matches(RepairContext(
+        config={"model_type": "minimax_m2"},
+        source={},
+        local_dir=None,
+        failure_kind=IntrospectionFailureKind.UNKNOWN,
+        original_error="rope_parameters",
+    ))
+    assert not strategy.matches(RepairContext(
+        config={"model_type": "qwen3"},
+        source={},
+        local_dir=None,
+        failure_kind=IntrospectionFailureKind.CONFIG_FIELD_MISSING,
+        original_error="rope_parameters",
+    ))
+    assert not strategy.matches(RepairContext(
+        config={"model_type": "minimax_m3"},
+        source={},
+        local_dir=None,
+        failure_kind=IntrospectionFailureKind.CONFIG_FIELD_MISSING,
+        original_error="other_field",
+    ))
+
+    # MiniMax-M2 rope_parameters derivation (success + skipped)
+    m2_ctx = RepairContext(
+        config={"model_type": "minimax_m2", "rope_theta": 5000000, "partial_rotary_factor": 0.5},
+        source={"model_id": "MiniMaxAI/MiniMax-M2.7"},
+        local_dir=None,
+        failure_kind=IntrospectionFailureKind.CONFIG_FIELD_MISSING,
+        original_error="has no attribute 'rope_parameters'",
+    )
+    assert strategy.matches(m2_ctx)
+    m2_res = strategy.apply(m2_ctx)
+    assert m2_res.diagnostics["repair_status"] == "prepared"
+    assert m2_res.config["rope_parameters"] == {
+        "rope_type": "default",
+        "rope_theta": 5000000,
+        "partial_rotary_factor": 0.5,
+    }
+
+    m2_skip = strategy.apply(RepairContext(
+        config={"model_type": "minimax_m2"},
+        source={},
+        local_dir=None,
+        failure_kind=IntrospectionFailureKind.CONFIG_FIELD_MISSING,
+        original_error="rope_parameters",
+    ))
+    assert m2_skip.diagnostics["repair_status"] == "skipped"
+    assert m2_skip.diagnostics["reason"] == "rope_parameters_not_derived"
+
+    # MiniMax-M3 temporal_patch_size derivation (success + skipped)
+    m3_skip = strategy.apply(RepairContext(
+        config={"model_type": "minimax_m3"},
+        source={},
+        local_dir=None,
+        failure_kind=IntrospectionFailureKind.CONFIG_FIELD_MISSING,
+        original_error="temporal_patch_size",
+    ))
+    assert m3_skip.diagnostics["repair_status"] == "skipped"
+    assert m3_skip.diagnostics["reason"] == "temporal_patch_size_not_found"
+
+    m3_cfg = {
+        "model_type": "minimax_m3",
+        "vision_config": {"temporal_patch_size": 2, "spatial_merge_size": 2},
+        "text_config": {
+            "num_hidden_layers": 2,
+            "rope_theta": 1000000,
+            "partial_rotary_factor": 0.25,
+            "moe_layer_freq": [0, 1],
+            "sparse_attention_config": {
+                "sparse_attention_freq": [0, 1],
+                "sparse_num_index_heads": 4,
+                "sparse_index_dim": 64,
+                "sparse_block_size": 128,
+                "sparse_topk_blocks": 8,
+                "sparse_local_block": 1,
+            },
+        },
+    }
+    m3_res = strategy.apply(RepairContext(
+        config=m3_cfg,
+        source={},
+        local_dir=None,
+        failure_kind=IntrospectionFailureKind.CONFIG_FIELD_MISSING,
+        original_error="temporal_patch_size",
+    ))
+    assert m3_res.diagnostics["repair_status"] == "prepared"
+    assert m3_res.config["temporal_patch_size"] == 2
+
+    # Helper branches: explicit overrides, fallback num_hidden_layers, and missing dicts
+    assert _derive_root_rope_parameters({"rope_parameters": {"rope_type": "yarn"}}) == {"rope_type": "yarn"}
+    assert _derive_layer_types({}) is None
+    assert _derive_layer_types({"text_config": {"layer_types": ["full_attention"]}}) == ["full_attention"]
+    assert _derive_layer_types({"text_config": {"num_hidden_layers": 2}}) == ["full_attention", "full_attention"]
+    assert _derive_layer_types({"text_config": {}}) is None
+    assert _derive_mlp_layer_types({}) is None
+    assert _derive_mlp_layer_types({"text_config": {"mlp_layer_types": ["dense"]}}) == ["dense"]
+    assert _derive_mlp_layer_types({"text_config": {"num_hidden_layers": 2}}) == ["sparse", "sparse"]
+    assert _derive_mlp_layer_types({"text_config": {}}) is None
+    assert _derive_sparse_index_fields({}) == {}
+    assert _derive_sparse_index_fields({"text_config": {}}) == {}
+    assert _derive_text_rope_parameters({}) is None
+    assert _derive_text_rope_parameters({"text_config": {"rope_parameters": {"rope_type": "linear"}}}) == {"rope_type": "linear"}
+    assert _derive_text_rope_parameters({"text_config": {}}) is None

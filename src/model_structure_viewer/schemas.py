@@ -27,6 +27,7 @@ class StructureNodeBase(BaseModel):
     output_shape: list[int] | None = None
     value_source: str | None = None  # "checkpoint" | "derived" | "introspect"
     tensor_names: list[str] | None = None  # 绑定到本节点的 header 张量名
+    source_ref: dict[str, Any] | None = None  # 类定义位置（Graph Protocol v2 顶层可选字段）
 
 
 class StructureNode(StructureNodeBase):

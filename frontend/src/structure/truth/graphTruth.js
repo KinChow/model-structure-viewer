@@ -363,7 +363,9 @@ function describeCheckpointRoot(graph, name) {
 export function enrichGraphWithTruth(graph, truth, {
   hasBuilder, modelName, architecture, truthPathAliases = [],
 }) {
-  const logicalParameterTotal = truth?.logicalParameterTotal ?? truth?.parameterTotal ?? null;
+  const logicalParameterTotal = truth && "logicalParameterTotal" in truth
+    ? truth.logicalParameterTotal
+    : (truth?.parameterTotal ?? null);
   const storageParameterTotal = truth?.parameterTotal ?? null;
   const truthAggregatePaths = [...new Set((graph?.nodes || [])
     .map((node) => node.attributes?.truth_path_prefix)
@@ -403,7 +405,8 @@ export function enrichGraphWithTruth(graph, truth, {
     };
   }
   if (!truth || !Array.isArray(truth.tensors) || truth.tensors.length === 0) {
-    if (Number.isFinite(logicalParameterTotal) && logicalParameterTotal > 0) {
+    if ((Number.isFinite(logicalParameterTotal) && logicalParameterTotal > 0)
+      || (Number.isFinite(storageParameterTotal) && storageParameterTotal > 0)) {
       // S3：只有总量、没有逐张量。图仍是模板（或空网络），不改骨架。
       return {
         graph,

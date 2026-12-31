@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { catalogKeys, formatIssue, t } from "./format.js";
+import { catalogKeys, formatIssue, formatIssues, issueKey, t } from "./format.js";
 import { badgeText, nodeBadges } from "../diagram/nodeBadges.js";
 import { normalizeParallelPlan } from "../cost/parallelPlan.js";
 
@@ -81,4 +81,26 @@ test("PD link source and lens missing-input codes format in both languages", () 
   assert.match(t("zh", "comm.missingLink"), /缺少/);
   assert.doesNotMatch(formatIssue("en", { code: "lens.missingInputs" }), HAN);
   assert.match(formatIssue("zh", { code: "lens.missingInputs" }), /缺少结构/);
+});
+
+test("formatIssues, issueKey, and nested issue shapes format cleanly", () => {
+  const issues = [
+    { code: "http.invalidJson", params: { path: "/catalog.json", detail: "Unexpected token" } },
+    { code: "model.invalidCatalog", params: { path: "/catalog.json" } },
+  ];
+  const enJoined = formatIssues("en", issues);
+  const zhJoined = formatIssues("zh", issues);
+  assert.match(enJoined, /Invalid JSON.*Built-in model catalog/);
+  assert.doesNotMatch(enJoined, HAN);
+  assert.match(zhJoined, /返回的 JSON 无效.*内置模型目录格式无效/);
+  assert.equal(formatIssue("en", issues), enJoined);
+  assert.equal(formatIssue("en", { issues }), enJoined);
+  assert.equal(formatIssue("en", { issue: issues[0] }), formatIssue("en", issues[0]));
+  assert.equal(formatIssue("en", { message: "plain error" }), "plain error");
+  assert.equal(formatIssue("en", 42), "42");
+  assert.equal(formatIssue("en", null), "");
+
+  assert.equal(issueKey(issues[0], 1), 'http.invalidJson:{"path":"/catalog.json","detail":"Unexpected token"}:1');
+  assert.equal(issueKey("raw-key", 2), "raw-key");
+  assert.equal(issueKey(null, 3), "3");
 });

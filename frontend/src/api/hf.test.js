@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fetchHfConfigDirect, normalizeModelId, revisionForEndpoint, HF_ENDPOINTS } from "./hf.js";
+import {
+  fetchHfConfigDirect,
+  HF_ENDPOINTS,
+  normalizeModelId,
+  resolveEndpoint,
+  revisionForEndpoint,
+  searchHfDirect,
+} from "./hf.js";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -43,7 +50,6 @@ test("source contract: revision defaults and error classes match Python", () => 
 });
 
 test("HF search failures stay on the public Hub and retain a readable error", async () => {
-  const { searchHfDirect } = await import("./hf.js");
   const calls = [];
   for (const fail of [async () => { throw new TypeError("Failed to fetch"); }, async () => ({ ok: false, status: 503 })]) {
     await assert.rejects(searchHfDirect("example", 10, "huggingface", async (url) => { calls.push(url); return fail(); }),
@@ -51,4 +57,54 @@ test("HF search failures stay on the public Hub and retain a readable error", as
   }
   assert.equal(calls.length, 2);
   assert.ok(calls.every((url) => url.startsWith("https://huggingface.co/api/models?")));
+});
+
+test("hf helpers validate endpoints, model ids, ModelScope search rejection, and config HTTP/commit handling", async () => {
+  assert.equal(resolveEndpoint("unknown"), HF_ENDPOINTS.huggingface);
+  assert.equal(normalizeModelId("https://modelscope.cn/models/org/repo/files", "modelscope"), "org/repo");
+  assert.throws(() => normalizeModelId(""), /model id is required/);
+  assert.throws(() => normalizeModelId("https://evil.example/org/repo", "huggingface"), /does not belong/);
+  assert.throws(() => normalizeModelId("../etc/passwd"), /org\/name/);
+  assert.throws(() => normalizeModelId("single-segment"), /org\/name/);
+
+  await assert.rejects(() => searchHfDirect("qwen", 5, "modelscope"), /search is not supported/);
+
+  const nonArray = await searchHfDirect("qwen", 5, "huggingface", async () => ({
+    ok: true,
+    json: async () => ({ unexpected: true }),
+  }));
+  assert.deepEqual(nonArray, []);
+
+  const mapped = await searchHfDirect("qwen", 5, "huggingface", async () => ({
+    ok: true,
+    json: async () => [{ id: "Qwen/Qwen3", tags: "not-array" }],
+  }));
+  assert.deepEqual(mapped, [{
+    model_id: "Qwen/Qwen3",
+    pipeline_tag: null,
+    tags: [],
+    downloads: null,
+    likes: null,
+  }]);
+
+  let commitSeen = null;
+  await fetchHfConfigDirect({
+    modelId: "org/model",
+    endpoint: "modelscope",
+    onCommit: (commit) => { commitSeen = commit; },
+    fetchImpl: async () => ({
+      ok: true,
+      headers: new Headers({ "x-repo-commit": "abc123" }),
+      json: async () => ({ model_type: "qwen3" }),
+    }),
+  });
+  assert.equal(commitSeen, "abc123");
+
+  await assert.rejects(
+    () => fetchHfConfigDirect({
+      modelId: "org/missing",
+      fetchImpl: async () => ({ ok: false, status: 404 }),
+    }),
+    /model config HTTP 404/,
+  );
 });

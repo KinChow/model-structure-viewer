@@ -92,6 +92,7 @@ def collapse(graph: StructureGraph) -> StructureGraph:
                     "type": "layer-group",
                     "repeat": len(group),
                     "attributes": attributes,
+                    "source_ref": None,
                 }
             )
             folded_canonical[group_id] = f"{folded_canonical[head_id]}.group{index}"
@@ -235,6 +236,7 @@ def _make_pattern_group(
             "type": "layer-pattern-group",
             "repeat": (len(children) + 1) // 2,
             "attributes": attributes,
+            "source_ref": None,
         }
     )
     folded_canonical[group_id] = f"{folded_canonical[head_id]}.pattern{group_index}"

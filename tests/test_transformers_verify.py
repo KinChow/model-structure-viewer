@@ -410,3 +410,28 @@ def test_verify_service_passes_msv_graph_through_to_verification(monkeypatch):
     assert result.ok is True
     assert result.evidence.summary["structurally_consistent"] is True
     assert result.evidence.summary["module_count"] == 6
+
+
+def test_verify_transformers_structure_handles_rules_error_unexpected_error_and_strategies(monkeypatch):
+    from types import SimpleNamespace
+    from model_structure_viewer.verification import transformers_verify as tv
+    from model_structure_viewer.verification.compare_structure import ReconciliationRulesError
+
+    assert tv._verify_summary_strategy("repair") == "repaired-transformers-meta"
+    assert tv._verify_summary_strategy("attention") == "attention-normalized-transformers-meta"
+    assert tv._verify_summary_strategy("kimi") == "tie-weights-compatible-transformers-meta"
+    assert tv._verify_summary_strategy("kimi_remote_code") == "kimi-remote-code-compatible-transformers-meta"
+    assert tv._verify_summary_strategy("other") == "transformers-meta"
+
+    assert tv.extract_evidence_modules(SimpleNamespace(graph=None)) == []
+
+    monkeypatch.setattr(tv, "build_meta_model_with_recovery", lambda *a, **k: (_ for _ in ()).throw(ReconciliationRulesError("rules broken")))
+    rules_res = verify_transformers_structure({"model_type": "demo"}, source={"kind": "test", "model_id": "Org/Demo"})
+    assert rules_res.ok is False
+    assert rules_res.diagnostics["failure_kind"] == "reconciliation_rules_unavailable"
+
+    monkeypatch.setattr(tv, "build_meta_model_with_recovery", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("unexpected crash")))
+    unexpected_res = verify_transformers_structure({"model_type": "demo"}, source={"kind": "test", "model_id": "Org/Demo"})
+    assert unexpected_res.ok is False
+    assert unexpected_res.diagnostics["failure_kind"] == "unknown"
+    assert unexpected_res.diagnostics["error_type"] == "RuntimeError"

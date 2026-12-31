@@ -30,7 +30,7 @@
     "node_base_fields": [
       "id", "name", "type", "repeat", "attributes", "source_fields", "confidence",
       "params", "weight_shapes", "dtype", "input_shape", "output_shape",
-      "value_source", "tensor_names"
+      "value_source", "tensor_names", "source_ref"
     ],
     "graph_node_extra": ["canonical_id", "module_id", "parent_id", "order"],
     "edge_fields": [

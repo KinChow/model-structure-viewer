@@ -616,6 +616,18 @@ test("W5 恒等式：激活流形状连续性（全内置模板声明边）", ()
       const inn = lastDim(dst.input_shape);
       if (out == null || inn == null) { noShape += 1; continue; }
       if (out === inn) { matched += 1; continue; }
+      // Published V4 indexer returns its top-k compressed block selection from
+      // its child scorer module (child→parent output edge, not a hidden-width input).
+      if (dst.attributes?.operator_id === "dsv4_indexer"
+          && src.canonical_id === `${dst.canonical_id}.scorer`) {
+        const normalized = normalizeConfig(raw);
+        assert.equal(inn, normalized.hiddenSize);
+        assert.equal(out, normalized.dsaIndexTopk);
+        assert.equal(lastDim(dst.output_shape), normalized.dsaIndexTopk);
+        assert.equal(src.attributes?.semantic_role, "indexer_scorer");
+        matched += 1;
+        continue;
+      }
       // Published V4 compressor returns the rotated compressed KV together
       // with a block mask from its nested indexer. These child→parent edges
       // are output/control dependencies, not another hidden-width input.

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activationTensorBytes, bytesPerDtype, cacheAccountingFromGraph, declaredElementsForHeader, draftKvBytesPerToken, draftWeightBytes, graphWeightCapacity, kvBytesPerToken, linearStateBytesPerSequence, memoryBreakdown, tensorElements } from "../memory.js";
+import { activationTensorBytes, bytesPerDtype, cacheAccountingFromGraph, declaredElementsForHeader, draftKvBytesPerToken, draftWeightBytes, graphShapedWeightBytes, graphWeightCapacity, kvBytesPerToken, linearStateBytesPerSequence, memoryBreakdown, nodeWeightCapacityBytes, tensorElements } from "../memory.js";
 import { materializeStructureGraph } from "../../structure/graph/materializeStructureGraph.js";
 import { aggregateCost } from "../aggregate.js";
 
@@ -239,4 +239,30 @@ test("framework accounting keeps private draft KV separate and shared pools uniq
   assert.equal(accounting.sharedKvBytes, 80);
   assert.equal(accounting.draftKvBytes, 0);
   assert.equal(accounting.totalKvBytes, accounting.sharedKvBytes);
+});
+
+test("nodeWeightCapacityBytes and graphShapedWeightBytes prefer checkpoint shapes and skip shared declarations", () => {
+  const shapedNode = { dtype: "BF16", weight_shapes: { weight: [4, 8] } };
+  assert.equal(nodeWeightCapacityBytes(shapedNode), 64);
+
+  const declaredNode = {
+    attributes: {
+      weightMatrices: [
+        { out: 4, in: 8, param_dtype: "mhc_fn" },
+        { out: 4, in: 8, shared: true },
+      ],
+    },
+  };
+  assert.equal(nodeWeightCapacityBytes(declaredNode), 128);
+  assert.equal(nodeWeightCapacityBytes({ attributes: { weightMatrices: [{ out: 4, in: 8 }] } }, { fallbackBytes: 1 }), 32);
+  assert.equal(nodeWeightCapacityBytes({}), 0);
+
+  const graph = {
+    root_id: "root",
+    nodes: [
+      { id: "root", parent_id: null, type: "model" },
+      { id: "root.0", parent_id: "root", type: "linear", dtype: "F16", weight_shapes: { weight: [2, 5] } },
+    ],
+  };
+  assert.equal(graphShapedWeightBytes(graph), 20);
 });

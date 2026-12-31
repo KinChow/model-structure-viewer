@@ -1,30 +1,67 @@
 import { buildSkeleton } from "./skeleton.js";
+import { canonicalModulePath } from "../../shared/modulePath.js";
 
-// 只剥 HF named_modules 根包装（model. / language_model.）。
-// 对标 transformers PreTrainedModel 把主干挂在 self.model。
-const PATH_WRAPPERS = new Set(["model", "language_model"]);
+export { canonicalModulePath };
 
-export function canonicalModulePath(value) {
-  const parts = String(value || "").split(".").filter(Boolean);
-  while (parts.length > 0 && PATH_WRAPPERS.has(parts[0])) parts.shift();
-  return parts.join(".");
+function preparePathAliases(aliases = []) {
+  return [...aliases]
+    .sort((a, b) => String(b.from || "").length - String(a.from || "").length)
+    .map((alias) => ({
+      from: canonicalModulePath(alias?.from),
+      to: canonicalModulePath(alias?.to),
+    }))
+    .filter(({ from, to }) => Boolean(from && to));
 }
 
-function applyPathAliases(path, aliases = []) {
-  const ordered = [...aliases].sort((a, b) => String(b.from || "").length - String(a.from || "").length);
-  for (const alias of ordered) {
-    const from = canonicalModulePath(alias?.from);
-    const to = canonicalModulePath(alias?.to);
-    if (!from || !to) continue;
+function applyPreparedPathAliases(path, preparedAliases) {
+  for (const { from, to } of preparedAliases) {
     if (path === from) return to;
     if (path.startsWith(`${from}.`)) return `${to}${path.slice(from.length)}`;
   }
   return path;
 }
 
-function pathBindKeys(modulePath, aliases = []) {
-  const path = applyPathAliases(canonicalModulePath(modulePath), aliases);
-  return path ? [path] : [];
+function compareIndexedEntries(key) {
+  return (a, b) => (a[key] < b[key] ? -1 : a[key] > b[key] ? 1 : a.index - b.index);
+}
+
+function lowerBound(entries, key, target) {
+  let lo = 0;
+  let hi = entries.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (entries[mid][key] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function queryPrefixEntries(sortedByAliased, prefix, used) {
+  const matches = [];
+  let i = lowerBound(sortedByAliased, "aliasedPath", prefix);
+  while (i < sortedByAliased.length && sortedByAliased[i].aliasedPath === prefix) {
+    const entry = sortedByAliased[i];
+    if (!used.has(entry.node.id)) matches.push(entry);
+    i += 1;
+  }
+  const dotStart = lowerBound(sortedByAliased, "aliasedPath", `${prefix}.`);
+  const dotEnd = lowerBound(sortedByAliased, "aliasedPath", `${prefix}/`);
+  for (let j = dotStart; j < dotEnd; j += 1) {
+    const entry = sortedByAliased[j];
+    if (!used.has(entry.node.id)) matches.push(entry);
+  }
+  if (matches.length > 1) matches.sort((a, b) => a.index - b.index);
+  return matches.map((entry) => entry.node);
+}
+
+function markCanonicalDescendantsUsed(sortedByCanonical, candidatePath, used, usedTruthIds) {
+  const start = lowerBound(sortedByCanonical, "canonicalPath", `${candidatePath}.`);
+  const end = lowerBound(sortedByCanonical, "canonicalPath", `${candidatePath}/`);
+  for (let i = start; i < end; i += 1) {
+    const descendant = sortedByCanonical[i].node;
+    used.add(descendant.id);
+    usedTruthIds.push(descendant.canonical_id || descendant.id);
+  }
 }
 
 /** Build a minimal Graph IR index from checkpoint skeleton facts. */
@@ -86,33 +123,39 @@ export function skeletonTruthGraph(skeleton) {
  */
 export function bindTruthToGraph(graph, truthGraph, { truthPathAliases = [] } = {}) {
   const allTruthNodes = truthGraph?.nodes || [];
-  const truthNodes = allTruthNodes.filter((node) => Number(node.params) > 0);
+  const preparedAliases = preparePathAliases(truthPathAliases);
+  // Precompute normalized and aliased paths once so aggregate-prefix and
+  // descendant lookups use sorted binary-search ranges instead of O(N) scans.
+  const indexedTruthNodes = allTruthNodes.map((node, index) => {
+    const canonicalPath = canonicalModulePath(node.canonical_id || node.module_id || node.id);
+    const aliasedPath = applyPreparedPathAliases(canonicalPath, preparedAliases);
+    return { node, index, canonicalPath, aliasedPath };
+  });
+  const entryByNode = new Map(indexedTruthNodes.map((entry) => [entry.node, entry]));
+  const sortedByAliased = [...indexedTruthNodes].sort(compareIndexedEntries("aliasedPath"));
+  const sortedByCanonical = [...indexedTruthNodes].sort(compareIndexedEntries("canonicalPath"));
+  const truthNodes = [];
   const truthByPath = new Map();
-  for (const node of truthNodes) {
-    const truthId = node.canonical_id || node.module_id || node.id;
-    for (const pathKey of pathBindKeys(truthId, truthPathAliases)) {
-      const pathEntries = truthByPath.get(pathKey) || [];
-      pathEntries.push(node);
-      truthByPath.set(pathKey, pathEntries);
+  for (const entry of indexedTruthNodes) {
+    if (!(Number(entry.node.params) > 0)) continue;
+    truthNodes.push(entry.node);
+    if (entry.aliasedPath) {
+      const pathEntries = truthByPath.get(entry.aliasedPath) || [];
+      pathEntries.push(entry.node);
+      truthByPath.set(entry.aliasedPath, pathEntries);
     }
   }
   const used = new Set();
   const boundIds = [];
+  const usedTruthIds = [];
   const ambiguous = [];
   const nodes = (graph?.nodes || []).map((node) => {
     if (node.attributes?.checkpoint_module === false) return node;
     const templateId = node.canonical_id || node.module_id || node.id;
     const aggregatePrefix = node.attributes?.truth_path_prefix;
     if (aggregatePrefix) {
-      const prefix = applyPathAliases(canonicalModulePath(aggregatePrefix), truthPathAliases);
-      const prefixCandidates = allTruthNodes.filter((candidate) => {
-        if (used.has(candidate.id)) return false;
-        const candidatePath = applyPathAliases(
-          canonicalModulePath(candidate.canonical_id || candidate.module_id || candidate.id),
-          truthPathAliases,
-        );
-        return candidatePath === prefix || candidatePath.startsWith(`${prefix}.`);
-      });
+      const prefix = applyPreparedPathAliases(canonicalModulePath(aggregatePrefix), preparedAliases);
+      const prefixCandidates = queryPrefixEntries(sortedByAliased, prefix, used);
       // A folded list node owns the complete repeated inventory. Its
       // representative descendants are retained for ordinary truth display,
       // but must not be counted a second time by an explicit aggregate bind.
@@ -141,17 +184,16 @@ export function bindTruthToGraph(graph, truthGraph, { truthPathAliases = [] } = 
         }
         matches.forEach((candidate) => {
           used.add(candidate.id);
+          const candidateCanonicalId = candidate.canonical_id || candidate.id;
+          boundIds.push(candidateCanonicalId);
+          usedTruthIds.push(candidateCanonicalId);
           // A folded list node owns its representative descendants as part
           // of the same checkpoint aggregate. Mark those layout-only truth
           // nodes consumed as well; otherwise appendGraphGaps would expose
           // the representative expert a second time.
-          const candidatePath = canonicalModulePath(candidate.canonical_id || candidate.module_id || candidate.id);
-          for (const descendant of allTruthNodes) {
-            const descendantPath = canonicalModulePath(descendant.canonical_id || descendant.module_id || descendant.id);
-            if (descendantPath.startsWith(`${candidatePath}.`)) used.add(descendant.id);
-          }
+          const candidatePath = entryByNode.get(candidate).canonicalPath;
+          markCanonicalDescendantsUsed(sortedByCanonical, candidatePath, used, usedTruthIds);
         });
-        boundIds.push(...matches.map((candidate) => candidate.canonical_id || candidate.id));
         return {
           ...node,
           params,
@@ -169,8 +211,9 @@ export function bindTruthToGraph(graph, truthGraph, { truthPathAliases = [] } = 
     }
     const seen = new Set();
     const candidates = [];
-    for (const key of pathBindKeys(templateId)) {
-      for (const candidate of truthByPath.get(key) || []) {
+    const templateKey = canonicalModulePath(templateId);
+    if (templateKey) {
+      for (const candidate of truthByPath.get(templateKey) || []) {
         if (used.has(candidate.id) || seen.has(candidate.id)) continue;
         seen.add(candidate.id);
         candidates.push(candidate);
@@ -183,7 +226,9 @@ export function bindTruthToGraph(graph, truthGraph, { truthPathAliases = [] } = 
     const [truthNode] = candidates;
     if (!truthNode) return node;
     used.add(truthNode.id);
-    boundIds.push(truthNode.canonical_id || truthNode.id);
+    const truthCanonicalId = truthNode.canonical_id || truthNode.id;
+    boundIds.push(truthCanonicalId);
+    usedTruthIds.push(truthCanonicalId);
     return {
       ...node,
       params: truthNode.params,
@@ -205,7 +250,7 @@ export function bindTruthToGraph(graph, truthGraph, { truthPathAliases = [] } = 
       graph_ambiguous_truth_matches: ambiguous,
       // appendGraphGaps walks the original skeleton, whose ids are canonical
       // module paths, not the temporary truth graph's layout ids (root.0...).
-      graph_truth_used_ids: boundIds,
+      graph_truth_used_ids: usedTruthIds,
     },
   };
 }

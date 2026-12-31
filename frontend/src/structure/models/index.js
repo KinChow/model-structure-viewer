@@ -1,3 +1,7 @@
+// structure/models/ —— network assembly builders per architecture class.
+// Each file under models/ constructs the module/operator network spec for a
+// canonical HuggingFace architectures[0] class (mirroring vLLM models/<arch>).
+
 import { networkSpec } from "./common.js";
 import { assembleDeepseekV3 } from "./deepseek_v3.js";
 import { assembleDeepseekV32 } from "./deepseek_v32.js";
@@ -57,9 +61,14 @@ export const SGLANG_REUSED_ARCHITECTURES = {
 /** 支持的 architectures[0]；不支持诊断用它枚举（vLLM ModelRegistry._raise_for_unsupported）。 */
 export const SUPPORTED_MODEL_ARCHITECTURES = Object.keys(MODELS);
 
+/** Return the network builder for a supported HF architecture class, or null. */
+export function getModelBuilder(architecture) {
+  return architecture && Object.hasOwn(MODELS, architecture) ? MODELS[architecture] : null;
+}
+
 export function buildNetwork(resolved, normalized) {
   const architecture = resolved?.architecture;
-  const assemble = architecture && MODELS[architecture];
+  const assemble = getModelBuilder(architecture);
   if (assemble) return assemble(resolved, normalized);
   return networkSpec(
     "model",

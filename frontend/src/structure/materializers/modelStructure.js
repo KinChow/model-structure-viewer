@@ -8,7 +8,7 @@ import {
   logicalParameterSummaryFromTensors,
   logicalParameterTotalFromHeader,
   quantizationConfigOf,
-} from "../../cost/quantBytes.js";
+} from "../../shared/quantization.js";
 
 function structureNodeFromSpec(spec) {
   if (spec.kind === "operator") {

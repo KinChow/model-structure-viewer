@@ -20,7 +20,20 @@
 // compressed-tensors 的 ignore）声明（"-:" / "re:" 前缀 = 排除路径正则，
 // 如 GPTQ 的 "-:.*attn.*"），isQuantizedPath 判定。
 
-import { canonicalModulePath } from "../structure/truth/graphTruth.js";
+import { canonicalModulePath } from "../shared/modulePath.js";
+import {
+  quantizationConfigOf,
+  logicalElementsFromHeader,
+  logicalParameterSummaryFromTensors,
+  logicalParameterTotalFromHeader,
+} from "../shared/quantization.js";
+
+export {
+  quantizationConfigOf,
+  logicalElementsFromHeader,
+  logicalParameterSummaryFromTensors,
+  logicalParameterTotalFromHeader,
+};
 
 const I4 = 0.5;
 const FP8 = 1;
@@ -29,18 +42,6 @@ const FP32 = 4;
 
 function ceilDiv(a, b) {
   return Math.ceil(a / Math.max(b, 1));
-}
-
-/** 解析 config 上的 quantization_config（顶层或 text_config 嵌套）。
- *  第四个查找位（raw.text_config）是 W-C 核实补的：VLM 家族（Kimi K2.5 系）
- *  把 quantization_config 嵌在 text_config 里，而消费方传的是 normalized——
- *  text_config 挂在其 raw 下，此前第三位只查顶层 text_config 会整族漏检。 */
-export function quantizationConfigOf(config) {
-  return config?.quantization_config
-    ?? config?.raw?.quantization_config
-    ?? config?.text_config?.quantization_config
-    ?? config?.raw?.text_config?.quantization_config
-    ?? null;
 }
 
 /** 一个 [out, in] 权重矩阵在给定量化方案下的精确字节（权重 + scale + zeros）。 */
@@ -94,158 +95,6 @@ const LITERAL_PATH = /^[A-Za-z0-9_.\-]+$/;
 
 function pathCandidates(path) {
   return [path];
-}
-
-/**
- * 把 safetensors header 的 packing numel 解包成逻辑元素（out×in 口径）。
- *
- * header.parameterTotal / parameterCount 是存储单元计数（GPTQ qweight 一个
- * I32 = 8 个 int4；NVFP4 一个 I8 = 2 个 fp4；scale / qzeros 也占 numel）。
- * 图声明 `weightMatrices` 是逻辑 out×in，两边直接相除会差 0.7–1.8 倍。
- *
- * 有逐张量 header 时优先按 `logicalParameterSummaryFromTensors` 解码；
- * 只有轻量 sidecar 没有张量表时，才回退到 dtype 桶 + quant_method 的
- * bits/group_size 近似。fallback 中 scale 桶（F8_E8M0 / U8）不计逻辑元素；
- * GPTQ 的 F16 scale 不计，并从 I32×8 里扣掉约等于 qzeros 的那份；
- * compressed-tensors 的 scale 进了 BF16，按 packed/group_size 扣。
- *
- * 未知方案或缺少 parameterCount → null（调用方不要拿 packing 打恒等）。
- */
-export function logicalElementsFromHeader(header, quant) {
-  const fromTensors = logicalParameterSummaryFromTensors(header?.tensors, quant);
-  if (fromTensors) return fromTensors.total;
-  const counts = header?.parameterCount;
-  if (!counts || typeof counts !== "object") return null;
-  const method = quant?.quant_method;
-  const bits = packedWeightBits(quant);
-  const i32Factor = 32 / bits;
-  let packedLogical = 0;
-  let passthrough = 0;
-  for (const [dtype, n] of Object.entries(counts)) {
-    if (!Number.isFinite(n) || n <= 0) continue;
-    const key = String(dtype).toUpperCase();
-    if (key === "F8_E8M0" || key === "U8") continue;
-    if (key === "F16" && method === "gptq") continue;
-    if (key === "I32") {
-      packedLogical += n * i32Factor;
-      continue;
-    }
-    if (key === "I8") {
-      packedLogical += n * 2;
-      continue;
-    }
-    passthrough += n;
-  }
-  let logical = packedLogical + passthrough;
-  if (method === "gptq") {
-    // I32×(32/bits) 把 qzeros 也解成了逻辑元素；qzeros 与 scales 同形，
-    // F16 scales 的 numel 就是多出来的那份。
-    logical -= counts.F16 || 0;
-  } else if (method === "compressed-tensors") {
-    const groupSize = compressedGroupSize(quant);
-    if (groupSize > 0 && packedLogical > 0) logical -= packedLogical / groupSize;
-  }
-  return logical > 0 ? logical : null;
-}
-
-/**
- * Decode logical parameters from tensor roles when the safetensors header is
- * available. Dtype buckets alone cannot distinguish GPTQ `qweight` from
- * auxiliary `qzeros`/`g_idx`, compressed-tensors `weight_packed` from
- * `weight_shape`, or FP8-family weights from their scale tensors. Those
- * metadata tensors must not inflate model parameters.
- */
-export function logicalParameterSummaryFromTensors(tensors, quant) {
-  if (!Array.isArray(tensors) || tensors.length === 0 || !quant) return null;
-  const method = quant.quant_method;
-  if (!["gptq", "compressed-tensors", "fp8", "mxfp8"].includes(method)) return null;
-  const mixedNvfp4 = method === "mxfp8" && quant.moe_quant_algo === "NVFP4";
-  const bits = packedWeightBits(quant);
-  const factor = 32 / bits;
-  let total = 0;
-  const logicalParameterCount = {};
-  const add = (dtype, value) => {
-    if (!(value > 0)) return;
-    total += value;
-    const key = String(dtype || "UNKNOWN").toUpperCase();
-    logicalParameterCount[key] = (logicalParameterCount[key] || 0) + value;
-  };
-  for (const tensor of tensors) {
-    const name = String(tensor?.name || "");
-    const suffix = name.split(".").at(-1);
-    const shape = Array.isArray(tensor?.shape) ? tensor.shape : null;
-    if (!shape || shape.some((dim) => !Number.isFinite(dim) || dim < 0)) continue;
-    const elements = shape.reduce((product, dim) => product * dim, 1);
-    if (!(elements > 0)) continue;
-    if (method === "gptq") {
-      if (suffix === "qweight") add("GPTQ", elements * factor);
-      else if (suffix === "qzeros" || suffix === "g_idx" || suffix === "scales") continue;
-      else add(tensor.dtype, elements);
-    } else if (method === "compressed-tensors") {
-      if (suffix === "weight_packed") {
-        // compressed-tensors int4 uses I32 containers (8 values/unit), while
-        // native MXFP4 uses U8 containers (2 values/unit). The config's
-        // num_bits alone cannot distinguish these storage units.
-        const dtype = String(tensor.dtype || "").toUpperCase();
-        const packedFactor = dtype === "U8" ? 2 : factor;
-        const logicalDtype = dtype === "U8" ? "MXFP4" : "PACKED";
-        add(logicalDtype, elements * packedFactor);
-      }
-      else if (suffix === "weight_scale" || suffix === "weight_shape") continue;
-      else add(tensor.dtype, elements);
-    } else {
-      const dtype = String(tensor.dtype || "").toUpperCase();
-      if (mixedNvfp4) {
-        if (dtype === "U8" && suffix === "weight_packed") {
-          add("PACKED_FP4", elements * 2);
-          continue;
-        }
-        if (["weight_scale", "weight_global_scale", "input_global_scale"].includes(suffix)) continue;
-      }
-      // FP8-family checkpoints store block scales either as E8M0/U8 tensors
-      // or as `weight_scale_inv` tensors in BF16/F32. DeepSeek V4 FP8-family
-      // checkpoints additionally use I8 `weight` tensors for packed FP4 experts.
-      if (dtype === "F8_E8M0" || (method === "mxfp8" && dtype === "U8")) continue;
-      if (/(?:^|\.)weight_scale_inv$/.test(name)) continue;
-      if (dtype === "I8" && suffix === "weight") add("PACKED_FP4", elements * 2);
-      else add(tensor.dtype, elements);
-    }
-  }
-  return total > 0 ? { total, logicalParameterCount } : null;
-}
-
-/**
- * 返回 UI/what-if 使用的逻辑参数量。
- *
- * safetensors 的 parameterTotal 是 storage numel；GPTQ I32、NVFP4 I8、
- * MXFP4 U8 以及对应 scale 桶不能直接作为模型参数量展示。显式 sidecar
- * logicalParameterTotal 优先；普通量化 header 按 quant config 解包，失败时
- * 保守回退 storage total，并由诊断层继续展示 packed storage。
- */
-export function logicalParameterTotalFromHeader(header, quant) {
-  if (Number.isFinite(header?.logicalParameterTotal) && header.logicalParameterTotal > 0) {
-    return header.logicalParameterTotal;
-  }
-  const fromTensors = logicalParameterSummaryFromTensors(header?.tensors, quant);
-  if (fromTensors) return fromTensors.total;
-  if (!Number.isFinite(header?.parameterTotal) || header.parameterTotal <= 0) return null;
-  if (!quant) return header.parameterTotal;
-  return logicalElementsFromHeader(header, quant) ?? header.parameterTotal;
-}
-
-function packedWeightBits(quant) {
-  if (!quant) return 4;
-  if (quant.quant_method === "gptq") return quant.bits || 4;
-  if (quant.quant_method === "compressed-tensors") {
-    const weights = Object.values(quant.config_groups || {})[0]?.weights;
-    return weights?.num_bits || 4;
-  }
-  return 4;
-}
-
-function compressedGroupSize(quant) {
-  const weights = Object.values(quant?.config_groups || {})[0]?.weights;
-  return weights?.group_size || 0;
 }
 
 export function isQuantizedPath(path, quant) {

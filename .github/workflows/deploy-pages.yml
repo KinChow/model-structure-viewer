@@ -39,8 +39,9 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -e '.[test]'
-      - run: pytest -q
+      - run: pip install -e '.[test]' coverage
+      - run: coverage run --branch --source=src/model_structure_viewer -m pytest -q
+      - run: coverage report -m --fail-under=85
 
   build:
     runs-on: ubuntu-latest
@@ -57,6 +58,7 @@ jobs:
       - run: npm ci --registry=https://registry.npmjs.org
       - run: npm test
       - run: npm run verify:models
+      - run: npm run docs:check
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
       # E2E 失败时留存 Playwright 产物（trace / 截图 / error-context），

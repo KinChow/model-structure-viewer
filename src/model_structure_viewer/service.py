@@ -2,11 +2,8 @@ from __future__ import annotations
 
 import json
 import os
-import sys
-import tempfile
 import threading
 from collections import OrderedDict
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from hashlib import sha256
 from multiprocessing import get_context
 from pathlib import Path
@@ -19,9 +16,15 @@ from .settings import AppSettings, parse_bool
 from .structure import build_model_structure
 from .verification.transformers_verify import verify_transformers_structure
 from .verification.summary import minimal_summary
+from .worker_runner import (
+    DEFAULT_WORKER_TIMEOUT_SECONDS as _DEFAULT_WORKER_TIMEOUT_SECONDS,
+    flush_standard_streams as _flush_standard_streams,
+    run_worker_process,
+    suppress_third_party_output as _suppress_third_party_output,
+    worker_timeout_seconds as _worker_timeout_seconds,
+)
 
 _DEFAULT_STRUCTURE_CACHE_SIZE = 8
-_DEFAULT_WORKER_TIMEOUT_SECONDS = 90.0
 _CACHEABLE_METADATA_NAMES = {"config.json", "README.md"}
 _CACHEABLE_METADATA_PREFIXES = ("configuration_", "modeling_", "tokenization_")
 _STRUCTURE_CACHE: OrderedDict[str, ModelStructure] = OrderedDict()
@@ -309,44 +312,14 @@ def _run_transformers_verify_worker(
 
 
 def _run_worker_process(prefix: str, payload: dict[str, Any], entrypoint, timeout_seconds: float) -> dict[str, Any]:
-    """Run a JSON-file worker and return one normalized execution result."""
-    with tempfile.TemporaryDirectory(prefix=prefix) as temp_dir:
-        temp_path = Path(temp_dir)
-        input_path = temp_path / "input.json"
-        output_path = temp_path / "output.json"
-        input_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        process = get_context("spawn").Process(target=entrypoint, args=(input_path, output_path))
-        process.start()
-        process.join(timeout_seconds)
-        if process.is_alive():
-            process.terminate()
-            process.join(2)
-            if process.is_alive():
-                process.kill()
-                process.join()
-            return {
-                "output": None,
-                "failure_kind": "worker_timeout",
-                "message": f"worker timed out after {timeout_seconds:g}s",
-                "details": {"worker_timeout_seconds": timeout_seconds, "worker_exit_code": process.exitcode},
-            }
-        if output_path.exists():
-            try:
-                return {"output": json.loads(output_path.read_text(encoding="utf-8"))}
-            except json.JSONDecodeError as exc:
-                return {
-                    "output": None,
-                    "failure_kind": "worker_failed",
-                    "message": f"worker returned invalid JSON: {exc}",
-                    "details": {"error_type": type(exc).__name__, "worker_exit_code": process.exitcode},
-                }
-        failure_kind = "worker_killed" if process.exitcode and process.exitcode < 0 else "worker_failed"
-        return {
-            "output": None,
-            "failure_kind": failure_kind,
-            "message": f"worker exited with code {process.exitcode}",
-            "details": {"worker_exit_code": process.exitcode},
-        }
+    """Run a JSON-file worker via ``worker_runner`` while preserving ``service.get_context`` patching."""
+    return run_worker_process(
+        entrypoint,
+        payload,
+        timeout_seconds=timeout_seconds,
+        prefix=prefix,
+        context_factory=get_context,
+    )
 
 
 def _structure_worker_entrypoint(input_path: Path, output_path: Path) -> None:
@@ -391,43 +364,3 @@ def _verify_worker_entrypoint(input_path: Path, output_path: Path) -> None:
             "error": f"{type(exc).__name__}: {exc}",
         }
     output_path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
-
-
-@contextmanager
-def _suppress_third_party_output():
-    stdout_fd = os.dup(1)
-    stderr_fd = os.dup(2)
-    try:
-        _flush_standard_streams()
-        with (
-            tempfile.TemporaryFile("w+", encoding="utf-8") as stdout_buffer,
-            tempfile.TemporaryFile("w+", encoding="utf-8") as stderr_buffer,
-        ):
-            os.dup2(stdout_buffer.fileno(), 1)
-            os.dup2(stderr_buffer.fileno(), 2)
-            with redirect_stdout(stdout_buffer), redirect_stderr(stderr_buffer):
-                yield
-                _flush_standard_streams()
-    finally:
-        os.dup2(stdout_fd, 1)
-        os.dup2(stderr_fd, 2)
-        os.close(stdout_fd)
-        os.close(stderr_fd)
-
-
-def _flush_standard_streams() -> None:
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.flush()
-        except Exception:  # noqa: BLE001 - flushing should never break cleanup
-            continue
-
-
-def _worker_timeout_seconds() -> float:
-    raw = os.environ.get("MSV_STRUCTURE_WORKER_TIMEOUT_SECONDS")
-    if raw is None:
-        return _DEFAULT_WORKER_TIMEOUT_SECONDS
-    try:
-        return max(1.0, float(raw))
-    except ValueError:
-        return _DEFAULT_WORKER_TIMEOUT_SECONDS

@@ -223,6 +223,25 @@ test("桌面对比模式保留两张可见 React Flow 画布", async ({ page }, 
     await expect.poll(() => panes.nth(0).evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(400);
     await expect.poll(() => panes.nth(1).evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(400);
     await expect.poll(() => page.locator(".diagram-compare-pane .react-flow__node").count()).toBeGreaterThan(0);
+    for (const [index, side] of ["primary", "compare"].entries()) {
+      const pane = page.locator(".diagram-compare-pane").nth(index);
+      await expect(panes.nth(index)).toHaveAttribute("data-layout-ready", "true");
+      const expected = await pane.locator(".diagram-compare-label span").innerText();
+      const pending = page.waitForEvent("download");
+      await pane.locator(".diagram-pane-export").click();
+      const download = await pending;
+      expect(download.suggestedFilename().endsWith(`-${side}.svg`)).toBe(true);
+      const source = readFileSync(await download.path(), "utf8");
+      const svg = await page.evaluate((xml) => {
+        const doc = new DOMParser().parseFromString(xml, "image/svg+xml");
+        return {
+          label: doc.querySelector(".svg-scenario-header text")?.textContent,
+          nodes: doc.querySelectorAll(".rf-model-node").length,
+        };
+      }, source);
+      expect(svg.label).toBe(expected);
+      expect(svg.nodes).toBeGreaterThan(0);
+    }
   }
 });
 

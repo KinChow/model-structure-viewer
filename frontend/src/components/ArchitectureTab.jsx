@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import StructureDiagram from "../diagram/ReactFlowStructureDiagram";
+import { useSharedDiagramLayout } from "../diagram/useSharedDiagramLayout.js";
 import EmptyState from "./EmptyState";
 import { PUBLIC_CHIPS } from "../cost/chips/public.js";
 import { collectFormulaLinks } from "../diagram/formulaLinks.js";
@@ -76,7 +77,12 @@ function DiagramPane({ label, syncId, ...diagramProps }) {
   return (
     <div className="diagram-compare-pane">
       <div className="diagram-compare-label">{label}</div>
-      <StructureDiagram {...diagramProps} scrollSyncId={syncId} showGroupToggle={false} />
+      <StructureDiagram
+        {...diagramProps}
+        scrollSyncId={syncId}
+        showGroupToggle={false}
+        enableKeyboardShortcuts={syncId !== "compare"}
+      />
     </div>
   );
 }
@@ -287,8 +293,10 @@ function ArchitectureTab({
   };
   // M11-P1-3：η 披露——vector/SFU 路固定 1.0，滑块不作用于它（见 ui.js 注释）
   const etaNote = etaDisclosureModel({ english });
+  const sharedLayout = useSharedDiagramLayout({ structure, expandedGroups, focusPath });
   const diagramProps = {
     structure,
+    sharedLayout,
     zoom,
     fitNonce,
     selectedPath,

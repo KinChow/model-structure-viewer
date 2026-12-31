@@ -100,3 +100,24 @@ test("weight ledger follows the graph snapshot and keeps checkpoint and what-if 
   assert.equal(weight(), 32);
   assert.equal(weight({ weightBytesPerParameter: 4 }), 0);
 });
+
+test("non-available checkpointTruthStatus ignores partial checkpoint counts and falls back to derived weights", () => {
+  const graph = toGraph({
+    id: "linear",
+    type: "operator",
+    attributes: { weightMatrices: [{ class: "tp", out: 8, in: 4, count: 1, matrices: 1 }] },
+    children: [],
+  });
+  for (const status of ["partial", "unavailable", "unverified", "empty"]) {
+    const result = aggregateCost({
+      graph,
+      config: {},
+      parameterCount: { F16: 10 },
+      logicalParameterTotal: 10,
+      checkpointTruthStatus: status,
+      sequence: 1,
+    });
+    assert.equal(result.weightSource, "node");
+    assert.equal(result.memory.weightBytes, 64);
+  }
+});

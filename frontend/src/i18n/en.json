@@ -3,6 +3,9 @@
     "missingLayerCount": "No text layer count was found in config",
     "unsupportedArchitecture": "Config does not map to a supported architecture. Supported architectures: {supported}"
   },
+  "diagnostics": {
+    "checkpointPartial": "Checkpoint truth is incomplete; weights shown are config-derived estimates."
+  },
   "diagram": {
     "childCount": "{n, plural, one {# child} other {# children}}",
     "draftBadge": "draft · not in forward",
@@ -113,7 +116,10 @@
     "node": "node",
     "nodes": "nodes",
     "fit": "fit",
-    "fitCard": "Fit / card",
+    "fitCard": "Fit / card (VRAM)",
+    "deploymentFit": "Deployment fit",
+    "fitDeployed": "fit",
+    "notFit": "not fit",
     "needsGpus": "{count, plural, one {needs # GPU} other {needs # GPUs}}",
     "memoryNoFit": "memory no-fit",
     "planValid": "plan valid",
@@ -122,7 +128,8 @@
     "context": "Current context length",
     "independent": "P/D workloads, node counts, and parallel plans are saved independently; only the current phase is shown.",
     "theoretical": "Cost is a theoretical estimate of graph-resident memory (weights, KV, KDA, declared buffers). Activation workspace, CUDA runtime, and comm scratch are runtime-unknown and not included. Roofline times are lower bounds. No scheduling, pipeline bubble, or transfer overlap simulation.",
-    "chunkedSummary": "Total uses {total} input tokens; peak uses {peak} tokens per chunk.",
+    "chunkedSummary": "Full-forward compute, memory traffic, and communication all use {total} input tokens ({chunks} chunks, up to {peak} tokens/chunk); per-chunk communication is {perChunk}.",
+    "perChunkComm": "{bytes} / chunk × {chunks}",
     "analysis": "Graph analysis",
     "compare": "Compare",
     "off": "Off",

@@ -1,5 +1,5 @@
 import { aggregateNodeCosts, computeNodeCosts } from "../cost/compute.js";
-import { communicationCounter } from "../cost/comm.js";
+import { communicationCounter, resolveCommunicationChunks } from "../cost/comm.js";
 import { activationTensorBytes } from "../cost/memory.js";
 import { nodeCostPerCard, validatePlan } from "../cost/parallel.js";
 import { createRooflineClassifier } from "../cost/roofline.js";
@@ -11,11 +11,16 @@ export function buildNodeLens(structure, chip, {
   phase = "prefill",
   batch = 1,
   sequence = 2048,
+  chunked = false,
+  chunkSize,
   bytesPerElement = 2,
   plan = {},
   efficiency,
   dtype = "bf16",
   frameworkProfile = "neutral",
+  interNode = false,
+  interNodeBandwidth,
+  commLatencySeconds,
   config,
   nodeCosts,
 } = {}) {
@@ -56,8 +61,9 @@ export function buildNodeLens(structure, chip, {
   const rows = aggregateNodeCosts(ownPerCard);
   const tokens = phase === "decode" ? 1 : sequence;
   const forwardTokens = batch * tokens;
+  const { numChunks, chunkTokens } = resolveCommunicationChunks({ tokens, phase, chunked, chunkSize });
   const communication = communicationCounter(config, checked.plan, { batch, tokens, bytesPerElement, frameworkProfile });
-  const classify = createRooflineClassifier(chip, { dtype, efficiency });
+  const classify = createRooflineClassifier(chip, { dtype, efficiency, interNode, interNodeBandwidth, commLatencySeconds });
   const nodes = Object.fromEntries(rows.map((row) => {
     const perCardCost = {
       macs: row.aggregate_macs,
@@ -67,7 +73,11 @@ export function buildNodeLens(structure, chip, {
       actOutBytes: row.actOutBytes,
     };
     perCardCost.commBytes = communication(row.node) * row.multiplier;
-    if (perCardCost.actions) perCardCost.actions.commBytes = perCardCost.commBytes;
+    perCardCost.commOps = perCardCost.commBytes > 0 ? row.multiplier * numChunks : 0;
+    if (perCardCost.actions) {
+      perCardCost.actions.commBytes = perCardCost.commBytes;
+      perCardCost.actions.commOps = perCardCost.commOps;
+    }
     const roofline = classify(perCardCost);
     return [row.path, {
       ...roofline,
@@ -91,5 +101,5 @@ export function buildNodeLens(structure, chip, {
       },
     }];
   }));
-  return { ok: true, errors: [], nodes, plan: checked.plan };
+  return { ok: true, errors: [], nodes, plan: checked.plan, numChunks, chunkTokens };
 }

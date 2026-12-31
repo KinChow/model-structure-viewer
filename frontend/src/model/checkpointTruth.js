@@ -41,12 +41,20 @@ export async function fetchCheckpointTruth({
 }) {
   signal?.throwIfAborted();
   try {
+    const fetchWithSignal = signal
+      ? (url, options) => fetchImpl(url, {
+          ...options,
+          signal: options?.signal && typeof AbortSignal.any === "function"
+            ? AbortSignal.any([options.signal, signal])
+            : signal,
+        })
+      : fetchImpl;
     const parsed = await parseSafetensorsMetadata({
       repo: { type: "model", name: modelId },
       revision,
       hubUrl,
       computeParametersCount: true,
-      fetch: signal ? (url, options) => fetchImpl(url, { ...options, signal }) : fetchImpl,
+      fetch: fetchWithSignal,
     });
     signal?.throwIfAborted();
     const headers = parsed.sharded ? Object.values(parsed.headers) : [parsed.header];

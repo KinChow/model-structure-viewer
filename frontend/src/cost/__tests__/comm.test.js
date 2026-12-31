@@ -254,7 +254,101 @@ test("shared workload rows preserve model traffic and formula groups", () => {
   assert.deepEqual(planCommunicationBytes({ ...input, nodeCosts, includeGroups: true }), {
     ...separate,
     byGroup: communicationBytesByFormulaGroup(input),
+    perChunkByGroup: communicationBytesByFormulaGroup(input),
   });
   assert.equal(separate.nodeOps, 2);
   assert.equal(separate.ppOps, 1);
+});
+
+test("chunked prefill splits collectives into numChunks rounds while preserving full-forward traffic", () => {
+  const graph = toGraph({
+    id: "model",
+    repeat: 2,
+    children: [
+      { id: "decoder.0.self_attn.o_proj", type: "operator", attributes: { operator_id: "linear", communication_role: "tp_attention_output" } },
+      { id: "decoder.0.mlp.down_proj", type: "operator", attributes: { operator_id: "linear", communication_role: "tp_mlp_output" } },
+    ],
+  });
+  const config = { hiddenSize: 1024 };
+  const unchunked = planCommunicationBytes({
+    graph, config, plan: { tp: 2, pp: 1 }, batch: 1, tokens: 2048, includeGroups: true,
+  });
+  const chunked = planCommunicationBytes({
+    graph, config, plan: { tp: 2, pp: 1 }, batch: 1, tokens: 2048, phase: "prefill", chunked: true, chunkSize: 512, includeGroups: true,
+  });
+  assert.equal(chunked.numChunks, 4);
+  assert.equal(chunked.chunkTokens, 512);
+  assert.equal(chunked.totalBytes, unchunked.totalBytes);
+  assert.equal(chunked.totalBytes, 4 * chunked.perChunkBytes);
+  assert.equal(chunked.nodeBytes, 4 * chunked.perChunkNodeBytes);
+  assert.equal(chunked.ppBytes, 0);
+  assert.equal(chunked.perChunkOps, unchunked.totalOps);
+  assert.equal(chunked.nodeOps, 4 * unchunked.nodeOps);
+  assert.equal(chunked.totalOps, 4 * unchunked.totalOps);
+  assert.equal(chunked.byGroup.gemm.bytes, unchunked.byGroup.gemm.bytes);
+  assert.equal(chunked.byGroup.gemm.ops, 4 * unchunked.byGroup.gemm.ops);
+  assert.equal(chunked.perChunkByGroup.gemm.bytes, chunked.perChunkBytes);
+  assert.equal(chunked.perChunkByGroup.gemm.ops, unchunked.byGroup.gemm.ops);
+});
+
+test("chunked prefill handles non-divisible tail chunk accurately", () => {
+  const graph = toGraph({
+    id: "model",
+    children: [
+      { id: "decoder.0.self_attn.o_proj", type: "operator", attributes: { operator_id: "linear", communication_role: "tp_attention_output" } },
+    ],
+  });
+  const config = { hiddenSize: 512 };
+  const unchunked1000 = planCommunicationBytes({ graph, config, plan: { tp: 2, pp: 2 }, tokens: 1000, includeGroups: true });
+  const unchunked512 = planCommunicationBytes({ graph, config, plan: { tp: 2, pp: 2 }, tokens: 512, includeGroups: true });
+  const chunked = planCommunicationBytes({
+    graph, config, plan: { tp: 2, pp: 2 }, tokens: 1000, phase: "prefill", chunked: true, chunkSize: 512, includeGroups: true,
+  });
+  assert.equal(chunked.numChunks, 2);
+  assert.equal(chunked.chunkTokens, 512);
+  assert.equal(chunked.totalBytes, unchunked1000.totalBytes);
+  assert.equal(chunked.perChunkBytes, unchunked512.totalBytes);
+  assert.equal(chunked.perChunkNodeBytes, unchunked512.nodeBytes);
+  assert.equal(chunked.perChunkPpBytes, unchunked512.ppBytes);
+  assert.equal(chunked.nodeOps, 2 * unchunked1000.nodeOps);
+  assert.equal(chunked.ppOps, 2 * unchunked1000.ppOps);
+  assert.equal(chunked.totalOps, 2 * unchunked1000.totalOps);
+  assert.equal(chunked.perChunkOps, unchunked1000.totalOps);
+});
+
+test("chunked prefill edge cases: chunkSize >= tokens, decode phase, TP1, and PP>1", () => {
+  const graph = toGraph({
+    id: "model",
+    children: [
+      { id: "decoder.0.self_attn.o_proj", type: "operator", attributes: { operator_id: "linear", communication_role: "tp_attention_output" } },
+    ],
+  });
+  const config = { hiddenSize: 512 };
+
+  const oversizeChunk = planCommunicationBytes({
+    graph, config, plan: { tp: 2, pp: 1 }, tokens: 512, phase: "prefill", chunked: true, chunkSize: 1024, includeGroups: true,
+  });
+  assert.equal(oversizeChunk.numChunks, 1);
+  assert.equal(oversizeChunk.chunkTokens, 512);
+  assert.equal(oversizeChunk.totalBytes, oversizeChunk.perChunkBytes);
+  assert.equal(oversizeChunk.totalOps, oversizeChunk.perChunkOps);
+  assert.deepEqual(oversizeChunk.byGroup, oversizeChunk.perChunkByGroup);
+
+  const decode = planCommunicationBytes({
+    graph, config, plan: { tp: 2, pp: 1 }, tokens: 1, phase: "decode", chunked: true, chunkSize: 512,
+  });
+  assert.equal(decode.numChunks, 1);
+  assert.equal(decode.chunkTokens, 1);
+  assert.equal(decode.totalBytes, decode.perChunkBytes);
+  assert.equal(decode.totalOps, decode.perChunkOps);
+
+  const tp1Pp3 = planCommunicationBytes({
+    graph, config, plan: { tp: 1, pp: 3 }, tokens: 1024, phase: "prefill", chunked: true, chunkSize: 512,
+  });
+  assert.equal(tp1Pp3.numChunks, 2);
+  assert.equal(tp1Pp3.nodeBytes, 0);
+  assert.equal(tp1Pp3.nodeOps, 0);
+  assert.equal(tp1Pp3.perChunkPpOps, 2);
+  assert.equal(tp1Pp3.ppOps, 4);
+  assert.equal(tp1Pp3.totalOps, 4);
 });

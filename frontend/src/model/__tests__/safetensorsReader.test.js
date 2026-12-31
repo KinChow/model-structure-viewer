@@ -190,3 +190,238 @@ test("range reader discards any payload beyond the requested header bytes", asyn
   assert.equal(result.parameterTotal, 8);
   assert.equal(cancelled, 2);
 });
+
+function makeLocalFile(name, bytes, webkitRelativePath = "") {
+  return {
+    name,
+    webkitRelativePath,
+    text: async () => new TextDecoder().decode(bytes),
+    slice: (start, end) => ({
+      arrayBuffer: async () => bytes.slice(start, end).buffer,
+    }),
+  };
+}
+
+function makeLocalJsonFile(name, objOrText, webkitRelativePath = "") {
+  const text = typeof objOrText === "string" ? objOrText : JSON.stringify(objOrText);
+  return {
+    name,
+    webkitRelativePath,
+    text: async () => text,
+    slice: () => ({ arrayBuffer: async () => new ArrayBuffer(0) }),
+  };
+}
+
+test("local directory: complete 2-shard indexed checkpoint returns available and exact parameterTotal", async () => {
+  const shardA = fakeSafetensorsBytes({ a: { dtype: "F16", shape: [10] } });
+  const shardB = fakeSafetensorsBytes({ b: { dtype: "F16", shape: [90] } });
+  const index = makeLocalJsonFile("model.safetensors.index.json", {
+    weight_map: { a: "model-a.safetensors", b: "model-b.safetensors" },
+  });
+  const result = await readLocalSafetensorsHeaders([
+    index,
+    makeLocalFile("model-a.safetensors", shardA),
+    makeLocalFile("model-b.safetensors", shardB),
+  ]);
+  assert.equal(result.status, "available");
+  assert.equal(result.parameterTotal, 100);
+  assert.deepEqual(result.parameterCount, { F16: 100 });
+});
+
+test("local directory: missing shard returns partial (not available) with explicit reason", async () => {
+  const shardA = fakeSafetensorsBytes({ a: { dtype: "F16", shape: [10] } });
+  const shardB = fakeSafetensorsBytes({ b: { dtype: "F16", shape: [90] } });
+  const index = makeLocalJsonFile("model.safetensors.index.json", {
+    weight_map: { a: "model-a.safetensors", b: "model-b.safetensors" },
+  });
+  const missingB = await readLocalSafetensorsHeaders([index, makeLocalFile("model-a.safetensors", shardA)]);
+  assert.notEqual(missingB.status, "available");
+  assert.equal(missingB.status, "partial");
+  assert.equal(missingB.parameterTotal, null);
+  assert.match(missingB.error, /model-b\.safetensors/);
+  assert.deepEqual(missingB.diagnostic.missingShards, ["model-b.safetensors"]);
+
+  const missingA = await readLocalSafetensorsHeaders([index, makeLocalFile("model-b.safetensors", shardB)]);
+  assert.notEqual(missingA.status, "available");
+  assert.equal(missingA.status, "partial");
+  assert.equal(missingA.parameterTotal, null);
+  assert.match(missingA.error, /model-a\.safetensors/);
+  assert.deepEqual(missingA.diagnostic.missingShards, ["model-a.safetensors"]);
+});
+
+test("local directory: duplicate shard [a, a, b] is rejected with duplicate reason", async () => {
+  const shardA = fakeSafetensorsBytes({ a: { dtype: "F16", shape: [10] } });
+  const shardB = fakeSafetensorsBytes({ b: { dtype: "F16", shape: [90] } });
+  const index = makeLocalJsonFile("model.safetensors.index.json", {
+    weight_map: { a: "model-a.safetensors", b: "model-b.safetensors" },
+  });
+  const result = await readLocalSafetensorsHeaders([
+    index,
+    makeLocalFile("model-a.safetensors", shardA),
+    makeLocalFile("model-a.safetensors", shardA),
+    makeLocalFile("model-b.safetensors", shardB),
+  ]);
+  assert.notEqual(result.status, "available");
+  assert.equal(result.parameterTotal, null);
+  assert.match(result.error, /Duplicate.*model-a\.safetensors/i);
+  assert.deepEqual(result.diagnostic.duplicateShards, ["model-a.safetensors"]);
+});
+
+test("local directory: malformed or empty model.safetensors.index.json does not fall back to available", async () => {
+  const shardA = fakeSafetensorsBytes({ a: { dtype: "F16", shape: [10] } });
+  for (const badIndex of [
+    "{not-valid-json",
+    {},
+    { weight_map: {} },
+    { weight_map: [] },
+    { weight_map: { a: "../outside.safetensors" } },
+  ]) {
+    const result = await readLocalSafetensorsHeaders([
+      makeLocalJsonFile("model.safetensors.index.json", badIndex),
+      makeLocalFile("model-a.safetensors", shardA),
+    ]);
+    assert.notEqual(result.status, "available");
+    assert.equal(result.parameterTotal, null);
+    assert.ok(result.error);
+  }
+});
+
+test("local directory: tensor missing from shard header or wrong shard ownership is rejected", async () => {
+  const shardA = fakeSafetensorsBytes({ a: { dtype: "F16", shape: [10] } });
+  const shardBWrong = fakeSafetensorsBytes({ other: { dtype: "F16", shape: [90] } });
+  const index = makeLocalJsonFile("model.safetensors.index.json", {
+    weight_map: { a: "model-a.safetensors", b: "model-b.safetensors" },
+  });
+  const missingTensor = await readLocalSafetensorsHeaders([
+    index,
+    makeLocalFile("model-a.safetensors", shardA),
+    makeLocalFile("model-b.safetensors", shardBWrong),
+  ]);
+  assert.notEqual(missingTensor.status, "available");
+  assert.equal(missingTensor.parameterTotal, null);
+  assert.match(missingTensor.error, /Tensor "b".*missing from shard header/);
+
+  // Tensor present in shard A when index assigns it to shard B
+  const shardAMisassigned = fakeSafetensorsBytes({
+    a: { dtype: "F16", shape: [10] },
+    b: { dtype: "F16", shape: [90] },
+  });
+  const shardB = fakeSafetensorsBytes({ b: { dtype: "F16", shape: [90] } });
+  const wrongOwner = await readLocalSafetensorsHeaders([
+    index,
+    makeLocalFile("model-a.safetensors", shardAMisassigned),
+    makeLocalFile("model-b.safetensors", shardB),
+  ]);
+  assert.notEqual(wrongOwner.status, "available");
+  assert.equal(wrongOwner.parameterTotal, null);
+  assert.match(wrongOwner.error, /assigns it to "model-b\.safetensors"/);
+});
+
+test("local directory: duplicate tensor names across shards are rejected", async () => {
+  const shardA = fakeSafetensorsBytes({
+    a: { dtype: "F16", shape: [10] },
+    shared: { dtype: "F16", shape: [5] },
+  });
+  const shardB = fakeSafetensorsBytes({
+    b: { dtype: "F16", shape: [90] },
+    shared: { dtype: "F16", shape: [5] },
+  });
+  const index = makeLocalJsonFile("model.safetensors.index.json", {
+    weight_map: {
+      a: "model-a.safetensors",
+      b: "model-b.safetensors",
+      shared: "model-a.safetensors",
+    },
+  });
+  const result = await readLocalSafetensorsHeaders([
+    index,
+    makeLocalFile("model-a.safetensors", shardA),
+    makeLocalFile("model-b.safetensors", shardB),
+  ]);
+  assert.notEqual(result.status, "available");
+  assert.equal(result.parameterTotal, null);
+  assert.match(result.error, /Duplicate tensor "shared"/);
+});
+
+test("local directory: valid single-file checkpoint without index succeeds, ambiguous/duplicate rejected", async () => {
+  const single = fakeSafetensorsBytes({ "model.weight": { dtype: "BF16", shape: [4, 5] } });
+  const okModel = await readLocalSafetensorsHeaders([makeLocalFile("model.safetensors", single)]);
+  assert.equal(okModel.status, "available");
+  assert.equal(okModel.parameterTotal, 20);
+
+  const okPytorch = await readLocalSafetensorsHeaders([makeLocalFile("pytorch_model.safetensors", single)]);
+  assert.equal(okPytorch.status, "available");
+  assert.equal(okPytorch.parameterTotal, 20);
+
+  const dupSingle = await readLocalSafetensorsHeaders([
+    makeLocalFile("model.safetensors", single),
+    makeLocalFile("model.safetensors", single),
+  ]);
+  assert.notEqual(dupSingle.status, "available");
+  assert.match(dupSingle.error, /Duplicate/i);
+
+  const ambiguousMulti = await readLocalSafetensorsHeaders([
+    makeLocalFile("model-00001-of-00002.safetensors", single),
+    makeLocalFile("model-00002-of-00002.safetensors", single),
+  ]);
+  assert.notEqual(ambiguousMulti.status, "available");
+  assert.match(ambiguousMulti.error, /Multiple safetensors files without model\.safetensors\.index\.json/);
+
+  const orphanShard = await readLocalSafetensorsHeaders([
+    makeLocalFile("model-00001-of-00002.safetensors", single),
+  ]);
+  assert.notEqual(orphanShard.status, "available");
+  assert.match(orphanShard.error, /Missing model\.safetensors\.index\.json/);
+});
+
+test("local directory: nested directories only match shards in config directory", async () => {
+  const rootConfig = makeLocalJsonFile("config.json", { model_type: "qwen3" }, "my-model/config.json");
+  const subConfig = makeLocalJsonFile("config.json", { model_type: "qwen3" }, "my-model/sub/config.json");
+  const rootIndex = makeLocalJsonFile("model.safetensors.index.json", {
+    weight_map: { a: "model-a.safetensors", b: "model-b.safetensors" },
+  }, "my-model/model.safetensors.index.json");
+  const subIndex = makeLocalJsonFile("model.safetensors.index.json", {
+    weight_map: { x: "model-a.safetensors" },
+  }, "my-model/sub/model.safetensors.index.json");
+  const shardA = makeLocalFile("model-a.safetensors", fakeSafetensorsBytes({ a: { dtype: "F16", shape: [10] } }), "my-model/model-a.safetensors");
+  const shardB = makeLocalFile("model-b.safetensors", fakeSafetensorsBytes({ b: { dtype: "F16", shape: [90] } }), "my-model/model-b.safetensors");
+  const subShardA = makeLocalFile("model-a.safetensors", fakeSafetensorsBytes({ x: { dtype: "F16", shape: [999] } }), "my-model/sub/model-a.safetensors");
+  const subShardB = makeLocalFile("model-b.safetensors", fakeSafetensorsBytes({ b: { dtype: "F16", shape: [999] } }), "my-model/sub/model-b.safetensors");
+
+  // Complete root shards ignore same-named subdirectory files
+  const complete = await readLocalSafetensorsHeaders([
+    rootConfig, subConfig, rootIndex, subIndex, shardA, shardB, subShardA, subShardB,
+  ]);
+  assert.equal(complete.status, "available");
+  assert.equal(complete.parameterTotal, 100);
+
+  // Missing root shard B must NOT be satisfied by sub/model-b.safetensors
+  const missingRootB = await readLocalSafetensorsHeaders([
+    rootConfig, subConfig, rootIndex, subIndex, shardA, subShardA, subShardB,
+  ]);
+  assert.equal(missingRootB.status, "partial");
+  assert.equal(missingRootB.parameterTotal, null);
+  assert.deepEqual(missingRootB.diagnostic.missingShards, ["model-b.safetensors"]);
+});
+
+test("local directory: AbortSignal cancellation before and mid-read rejects with AbortError", async () => {
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await assert.rejects(
+    () => readLocalSafetensorsHeaders([makeLocalFile("model.safetensors", new Uint8Array(8))], { signal: preAborted.signal }),
+    { name: "AbortError" },
+  );
+
+  const midController = new AbortController();
+  const slowFile = {
+    name: "model.safetensors",
+    webkitRelativePath: "",
+    text: async () => "",
+    slice: () => ({
+      arrayBuffer: () => new Promise(() => {}),
+    }),
+  };
+  const promise = readLocalSafetensorsHeaders([slowFile], { signal: midController.signal });
+  midController.abort();
+  await assert.rejects(promise, { name: "AbortError" });
+});

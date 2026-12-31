@@ -53,15 +53,19 @@ function quantizedMatrixBytes(graph, quant) {
 }
 
 /** 仅供部署默认策略使用的内存入口；与 Cost 复用同一份驻留账本。 */
-export function aggregateModelMemory({ graph, config, parameterCount, logicalParameterTotal, batch = 1, sequence = 1,
+export function aggregateModelMemory({ graph, config, parameterCount, logicalParameterTotal, checkpointTruthStatus, batch = 1, sequence = 1,
   kvBytes = 2, weightBytesPerParameter, frameworkProfile = "neutral", speculative = {} } = {}) {
-  const counts = Object.entries(parameterCount || {});
+  const truthAuthoritative = checkpointTruthStatus == null || checkpointTruthStatus === "available";
+  const counts = truthAuthoritative
+    ? Object.entries(parameterCount || {}).filter(([, count]) => Number.isFinite(count) && count > 0)
+    : [];
+  const effectiveLogicalTotal = truthAuthoritative ? logicalParameterTotal : null;
   const hasCheckpoint = counts.length > 0;
   const hasWeightOverride = typeof weightBytesPerParameter === "number" && weightBytesPerParameter > 0;
   let weightBytes = 0;
   let weightSource;
-  if (hasWeightOverride && Number.isFinite(logicalParameterTotal) && logicalParameterTotal > 0) {
-    weightBytes = logicalParameterTotal * weightBytesPerParameter;
+  if (hasWeightOverride && Number.isFinite(effectiveLogicalTotal) && effectiveLogicalTotal > 0) {
+    weightBytes = effectiveLogicalTotal * weightBytesPerParameter;
     weightSource = "what-if";
   } else if (hasCheckpoint) {
     for (const [dtype, count] of counts) {
@@ -83,7 +87,7 @@ export function aggregateModelMemory({ graph, config, parameterCount, logicalPar
   return { memory, weightSource };
 }
 
-export function aggregateCost({ graph, config, parameterCount, logicalParameterTotal, batch = 1, sequence = 1, phase = "prefill", visionTokens,
+export function aggregateCost({ graph, config, parameterCount, logicalParameterTotal, checkpointTruthStatus, batch = 1, sequence = 1, phase = "prefill", visionTokens,
   kvBytes = 2, weightBytesPerParameter, frameworkProfile = "neutral", speculative = {}, nodeCosts } = {}) {
   if (isCheckpointSkeletonGraph(graph)) {
     return {
@@ -93,7 +97,7 @@ export function aggregateCost({ graph, config, parameterCount, logicalParameterT
     };
   }
   const { memory, weightSource } = aggregateModelMemory({
-    graph, config, parameterCount, logicalParameterTotal, batch, sequence, kvBytes, weightBytesPerParameter, frameworkProfile, speculative,
+    graph, config, parameterCount, logicalParameterTotal, checkpointTruthStatus, batch, sequence, kvBytes, weightBytesPerParameter, frameworkProfile, speculative,
   });
   const nodes = nodeCosts ?? computeNodeCosts(graph, config, { batch, sequence, phase, visionTokens: visionTokens ?? undefined, frameworkProfile });
   const unknownComputePaths = nodes

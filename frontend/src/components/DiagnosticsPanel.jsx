@@ -20,6 +20,10 @@ export default function DiagnosticsPanel({ structure, language = "zh" }) {
   const diagnostics = structure?.source?.diagnostics || null;
   const model = diagnostics ? diagnosticsModel(diagnostics, { english }) : null;
   const truth = checkpointTruthModel(structure?.source, { english });
+  const isPartialTruth = structure?.source?.checkpoint_truth === "partial";
+  const truthShow = truth.show || isPartialTruth;
+  const truthTone = isPartialTruth ? "error" : truth.tone;
+  const truthHeadline = isPartialTruth ? t(language, "diagnostics.checkpointPartial") : truth.headline;
   const boundTensors = diagnostics?.graph_bound_tensors ?? diagnostics?.bound_tensors ?? 0;
   const sourceRef = diagnostics?.source_ref || null;
   const sourceRefTotal = sourceRef
@@ -41,12 +45,12 @@ export default function DiagnosticsPanel({ structure, language = "zh" }) {
       ? (english ? `Bound ${boundTensors} / ${diagnostics.total_tensors} tensors` : `已绑定 ${boundTensors} / ${diagnostics.total_tensors} 张量`)
       : (english ? `Aggregate header truth: ${diagnostics.total_tensors} tensors` : `聚合 header 真值：${diagnostics.total_tensors} 张量`);
   const checkpointOnly = isCheckpointOnly(structure);
-  const hasDiagnostics = Boolean(model && (model.banner || model.gapCount || model.ambiguousCount || model.unsupportedCount || model.warningCount || truth.show));
-  if (!hasDiagnostics && !truth.show && !tensorSummary && !sourceRefSummary) return null;
+  const hasDiagnostics = Boolean(model && (model.banner || model.gapCount || model.ambiguousCount || model.unsupportedCount || model.warningCount || truthShow));
+  if (!hasDiagnostics && !truthShow && !tensorSummary && !sourceRefSummary) return null;
 
   return <section className="diagnostics-panel" aria-label={english ? "Diagnostics" : "诊断"}>
     {!checkpointOnly && model?.unsupportedCount > 0 && <div className="diagnostics-banner diagnostics-banner-error" data-unsupported="1">{english ? "Unsupported structure" : "不支持的结构"}：{model.unsupported.map((entry) => diagText(entry, language)).join(" ")}</div>}
-    {truth.show && <div className={`diagnostics-banner${truth.tone === "error" ? " diagnostics-banner-error" : " diagnostics-banner-warn"}`} data-truth-source="1">{truth.headline}{truth.error && <span> · {truth.error}</span>}{truth.meta && <span> · {truth.meta}</span>}</div>}
+    {truthShow && <div className={`diagnostics-banner${truthTone === "error" ? " diagnostics-banner-error" : " diagnostics-banner-warn"}`} data-truth-source="1">{truthHeadline}{truth.error && <span> · {truth.error}</span>}{truth.meta && <span> · {truth.meta}</span>}</div>}
     {model?.banner && <div className={`diagnostics-banner${model.banner.skeleton ? " diagnostics-banner-warn" : ""}`}>{model.banner.text}</div>}
     {model?.warningCount > 0 && <details className="diagnostics-group diagnostics-group-warn"><summary>{english ? `Structure warnings (${model.warningCount})` : `结构告警（${model.warningCount}）`}</summary><ul>{model.warnings.map((entry) => <li key={entry.code}>{entry.code}: {diagText(entry, language)}</li>)}</ul></details>}
     {model?.gapCount > 0 && <details className="diagnostics-group"><summary>{english ? `Checkpoint modules not declared by template (${model.gapCount})` : `checkpoint 有而模板未声明的模块（${model.gapCount}）`}</summary><ul>{model.gaps.slice(0, 50).map((gap) => <li key={gap}>{gap}</li>)}</ul>{model.gaps.length > 50 && <p className="diagnostics-more">{english ? `…and ${model.gaps.length - 50} more` : `…另有 ${model.gaps.length - 50} 项`}</p>}</details>}

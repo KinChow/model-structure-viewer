@@ -66,9 +66,18 @@ function normalizeGraphEdges(graph) {
   };
 }
 
+export function isAuthoritativeCheckpointTruth(truth, status) {
+  if (!truth) return false;
+  if (status != null && status !== "available") return false;
+  if (truth.status != null && truth.status !== "available") return false;
+  return true;
+}
+
 export function materializeModelStructure(ir) {
   const { network, normalized, resolved, options = {}, diagnostics = {} } = ir;
-  const rawTruth = options.truth;
+  const rawTruth = isAuthoritativeCheckpointTruth(options.truth, options.checkpointTruthStatus)
+    ? options.truth
+    : null;
   const quant = quantizationConfigOf(normalized);
   const logicalRoleSummary = rawTruth
     ? logicalParameterSummaryFromTensors(rawTruth.tensors, quant)
@@ -122,6 +131,7 @@ export function materializeModelStructure(ir) {
     ...diagnostics,
     ...graphTruth.diagnostics,
     source_ref: sourceRefBound.diagnostics,
+    ...(options.checkpointTruthDiagnostic ? { checkpoint_truth_diagnostic: options.checkpointTruthDiagnostic } : {}),
   };
   const graphRoot = graph.nodes.find((node) => node.id === graph.root_id);
 
@@ -155,9 +165,10 @@ export function materializeModelStructure(ir) {
       model_id: options.modelId,
       revision: options.revision,
       strategy: graphTruth.diagnostics.strategy === "no-truth" ? effectiveStrategy : graphTruth.diagnostics.strategy,
-      checkpoint_truth: options.checkpointTruthStatus || (truth ? "available" : "not-requested"),
-      checkpoint_truth_method: options.checkpointTruthMethod || truth?.method || null,
+      checkpoint_truth: options.checkpointTruthStatus || (rawTruth ? "available" : "not-requested"),
+      checkpoint_truth_method: options.checkpointTruthMethod || rawTruth?.method || null,
       checkpoint_truth_error: options.checkpointTruthError || null,
+      ...(options.checkpointTruthDiagnostic ? { checkpoint_truth_diagnostic: options.checkpointTruthDiagnostic } : {}),
       config_endpoint: options.configEndpoint || null,
       config_revision: options.configRevision === undefined ? (options.revision ?? null) : options.configRevision,
       config_commit: options.configCommit ?? null,

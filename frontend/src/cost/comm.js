@@ -126,38 +126,87 @@ export function pdKvTransferBytes({ totalKvBytes = 0, totalStateBytes = 0, confi
   };
 }
 
+/** Resolve chunked-prefill splitting consistently across comm and node lens. */
+export function resolveCommunicationChunks({ tokens = 1, phase = "prefill", chunked = false, chunkSize } = {}) {
+  const safeTokens = Number.isFinite(tokens) && tokens > 0 ? tokens : 0;
+  const isChunked = Boolean(
+    chunked && phase !== "decode" && Number.isFinite(chunkSize) && chunkSize > 0 && chunkSize < safeTokens,
+  );
+  if (!isChunked) {
+    return { isChunked: false, numChunks: 1, chunkTokens: tokens };
+  }
+  return {
+    isChunked: true,
+    numChunks: Math.ceil(safeTokens / chunkSize),
+    chunkTokens: Math.min(safeTokens, chunkSize),
+  };
+}
+
 /** Summarize collectives and PP boundary traffic. Optionally attribute collectives to formula groups. */
 export function planCommunicationBytes({
-  graph, config = {}, plan = {}, batch = 1, tokens = 1, bytesPerElement = 2,
-  frameworkProfile, enforceSharedExpertsFusion, includeGroups = false, nodeCosts,
+  graph, config = {}, plan = {}, batch = 1, tokens = 1, phase = "prefill", chunked = false, chunkSize,
+  bytesPerElement = 2, frameworkProfile, enforceSharedExpertsFusion, includeGroups = false, nodeCosts,
 } = {}) {
   plan = getFrameworkRuntimeProfile(frameworkProfile).resolvePlan(plan, config);
+  const { isChunked, numChunks, chunkTokens } = resolveCommunicationChunks({ tokens, phase, chunked, chunkSize });
   let nodeBytes = 0;
-  let nodeOps = 0;
+  let perChunkNodeBytes = 0;
+  let perChunkNodeOps = 0;
   const byGroup = includeGroups ? {} : null;
-  const bytesForNode = communicationCounter(config, plan, { batch, tokens, bytesPerElement, frameworkProfile, enforceSharedExpertsFusion });
+  const perChunkByGroup = includeGroups ? {} : null;
+  const commonOpts = { batch, bytesPerElement, frameworkProfile, enforceSharedExpertsFusion };
+  const bytesForFull = communicationCounter(config, plan, { ...commonOpts, tokens });
+  const bytesForChunk = isChunked
+    ? communicationCounter(config, plan, { ...commonOpts, tokens: chunkTokens })
+    : bytesForFull;
+
   const account = ({ node, multiplier }) => {
-    const bytes = bytesForNode(node) * multiplier;
-    nodeBytes += bytes;
-    if (!(bytes > 0)) return;
-    nodeOps += multiplier;
+    const fullBytes = bytesForFull(node) * multiplier;
+    const chunkBytes = isChunked ? bytesForChunk(node) * multiplier : fullBytes;
+    nodeBytes += fullBytes;
+    perChunkNodeBytes += chunkBytes;
+    if (!(fullBytes > 0)) return;
+    perChunkNodeOps += multiplier;
     if (byGroup) {
       const operatorId = String(node?.attributes?.operator_id || "").toLowerCase();
       const group = FORMULAS[operatorId]?.group || "other";
-      const entry = byGroup[group] || (byGroup[group] = { bytes: 0, ops: 0 });
-      entry.bytes += bytes;
-      entry.ops += multiplier;
+      const fullEntry = byGroup[group] || (byGroup[group] = { bytes: 0, ops: 0 });
+      fullEntry.bytes += fullBytes;
+      fullEntry.ops += multiplier * numChunks;
+      const chunkEntry = perChunkByGroup[group] || (perChunkByGroup[group] = { bytes: 0, ops: 0 });
+      chunkEntry.bytes += chunkBytes;
+      chunkEntry.ops += multiplier;
     }
   };
   if (nodeCosts) nodeCosts.forEach(account);
   else walkStructure(graph, account);
+
   const pp = plan.pp ?? plan.PP ?? 1;
   const ppBytes = pipelineP2PBytes({ batch, tokens, hidden: config.hiddenSize, bytesPerElement, pp });
-  const ppOps = Math.max(0, pp - 1);
+  const perChunkPpBytes = isChunked
+    ? pipelineP2PBytes({ batch, tokens: chunkTokens, hidden: config.hiddenSize, bytesPerElement, pp })
+    : ppBytes;
+  const perChunkPpOps = Math.max(0, pp - 1);
+  const perChunkOps = perChunkNodeOps + perChunkPpOps;
+  const nodeOps = perChunkNodeOps * numChunks;
+  const ppOps = perChunkPpOps * numChunks;
+  const totalOps = nodeOps + ppOps;
   return {
-    nodeBytes, ppBytes, totalBytes: nodeBytes + ppBytes,
-    nodeOps, ppOps, totalOps: nodeOps + ppOps,
-    ...(byGroup && { byGroup }),
+    nodeBytes,
+    ppBytes,
+    totalBytes: nodeBytes + ppBytes,
+    nodeOps,
+    ppOps,
+    totalOps,
+    numChunks,
+    chunkTokens,
+    perChunkNodeBytes,
+    perChunkPpBytes,
+    perChunkBytes: perChunkNodeBytes + perChunkPpBytes,
+    perChunkNodeOps,
+    perChunkPpOps,
+    perChunkOps,
+    ...(byGroup && { byGroup, perChunkByGroup }),
   };
 }
 

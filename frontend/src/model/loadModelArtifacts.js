@@ -5,11 +5,12 @@ import {
 } from "../api/client.js";
 import { fetchHfConfigDirect, resolveEndpoint, revisionForEndpoint } from "../api/hf.js";
 import { fetchCheckpointTruth } from "./checkpointTruth.js";
-import { readLocalSafetensorsHeaders } from "./safetensorsReader.js";
+import { readLocalSafetensorsHeaders, resolveLocalConfigContext } from "./safetensorsReader.js";
 import { issueError } from "../i18n/format.js";
 
 export const CHECKPOINT_TRUTH_STATUS = {
   AVAILABLE: "available",
+  PARTIAL: "partial",
   EMPTY: "empty",
   UNAVAILABLE: "unavailable",
   UNVERIFIED: "unverified",
@@ -28,6 +29,9 @@ function commitId(value) {
 }
 
 function statusForTruth(truth) {
+  if (truth?.status && truth.status !== CHECKPOINT_TRUTH_STATUS.AVAILABLE) {
+    return truth.status;
+  }
   // truth.skeleton = 离线证据文件形态（fetch-evidence --headers 产物，
   // 已折叠的 SkeletonNode），与 tensors 形态等价（N2-2）
   if (truth?.tensors?.length > 0) return CHECKPOINT_TRUTH_STATUS.AVAILABLE;
@@ -71,6 +75,7 @@ export function createModelArtifacts({
   checkpointTruth = null,
   checkpointTruthStatus = statusForProvidedTruth(checkpointTruth),
   checkpointTruthError = null,
+  checkpointTruthDiagnostic = null,
   configEndpoint = null,
   configRevision = revision,
   configCommit = null,
@@ -88,6 +93,7 @@ export function createModelArtifacts({
     checkpointTruth,
     checkpointTruthStatus,
     checkpointTruthError,
+    checkpointTruthDiagnostic,
     configEndpoint,
     configRevision,
     configCommit,
@@ -309,26 +315,55 @@ async function loadOptionalArtifact(fetchArtifact, request) {
 }
 
 async function loadLocalDirectory(files, { signal, onProgress }) {
-  const configFile = files.find((file) => file.name === "config.json");
+  const fileList = [...(files || [])];
+  const { configFile, configDir, error: configError } = resolveLocalConfigContext(fileList);
+  if (configError) throw issueError("model.localReadFailed", { detail: configError });
   if (!configFile) throw issueError("model.missingLocalConfig");
   let config;
   try {
     config = JSON.parse(await configFile.text());
   } catch (error) {
+    signal?.throwIfAborted();
     throw issueError("model.localReadFailed", { detail: error.message });
   }
   signal?.throwIfAborted();
   const artifacts = createModelArtifacts({ config, source: "local directory" });
   onProgress?.("metadata");
   try {
-    const checkpointTruth = await readLocalSafetensorsHeaders(files, { signal });
+    const result = await readLocalSafetensorsHeaders(fileList, { signal, baseDir: configDir });
+    if (!result) {
+      return {
+        ...artifacts,
+        checkpointTruth: null,
+        checkpointTruthStatus: CHECKPOINT_TRUTH_STATUS.NOT_REQUESTED,
+        checkpointTruthError: null,
+        checkpointTruthDiagnostic: null,
+      };
+    }
+    if (result.status && result.status !== CHECKPOINT_TRUTH_STATUS.AVAILABLE) {
+      return {
+        ...artifacts,
+        checkpointTruth: null,
+        checkpointTruthStatus: result.status,
+        checkpointTruthError: result.error || null,
+        checkpointTruthDiagnostic: result.diagnostic || null,
+      };
+    }
     return {
       ...artifacts,
-      checkpointTruth,
-      checkpointTruthStatus: statusForProvidedTruth(checkpointTruth),
+      checkpointTruth: result,
+      checkpointTruthStatus: statusForProvidedTruth(result),
+      checkpointTruthError: result.error || null,
+      checkpointTruthDiagnostic: result.diagnostic || null,
     };
-  } catch {
+  } catch (error) {
     signal?.throwIfAborted();
-    return { ...artifacts, checkpointTruthStatus: CHECKPOINT_TRUTH_STATUS.UNAVAILABLE };
+    return {
+      ...artifacts,
+      checkpointTruth: null,
+      checkpointTruthStatus: CHECKPOINT_TRUTH_STATUS.UNAVAILABLE,
+      checkpointTruthError: error?.message || String(error),
+      checkpointTruthDiagnostic: null,
+    };
   }
 }

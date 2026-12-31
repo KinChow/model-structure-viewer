@@ -2,7 +2,7 @@ import { normalizeConfig } from "./config/normalize.js";
 import { resolveArchitecture } from "./registry/resolveArchitecture.js";
 import { buildNetwork } from "./models/index.js";
 import { createStructureIr } from "./ir/createStructureIr.js";
-import { materializeModelStructure } from "./materializers/modelStructure.js";
+import { isAuthoritativeCheckpointTruth, materializeModelStructure } from "./materializers/modelStructure.js";
 import { mtpTensorCount } from "../model/checkpointTensors.js";
 import { ssmDtypeForFramework } from "../frameworkProfiles.js";
 import { recipeStateKind } from "./archs/index.js";
@@ -39,7 +39,10 @@ export function applyFrameworkProfile(normalized, frameworkProfile) {
 export function buildStructureFromConfig(config, options = {}) {
   const normalized = normalizeConfig(config);
   applyFrameworkProfile(normalized, options.frameworkProfile);
-  const checkpointMtpTensorCount = checkpointMtpTensorCountFromTruth(options.truth, normalized.layers);
+  const authoritativeTruth = isAuthoritativeCheckpointTruth(options.truth, options.checkpointTruthStatus)
+    ? options.truth
+    : null;
+  const checkpointMtpTensorCount = checkpointMtpTensorCountFromTruth(authoritativeTruth, normalized.layers);
   if (checkpointMtpTensorCount !== undefined) {
     normalized.checkpointMtpTensorCount = checkpointMtpTensorCount;
   }
@@ -58,6 +61,7 @@ export function buildStructureFromArtifacts(artifacts, options = {}) {
     checkpointTruthStatus: artifacts.checkpointTruthStatus,
     checkpointTruthMethod: artifacts.checkpointTruth?.method || null,
     checkpointTruthError: artifacts.checkpointTruthError,
+    checkpointTruthDiagnostic: artifacts.checkpointTruthDiagnostic || null,
     configEndpoint: artifacts.configEndpoint,
     configRevision: artifacts.configRevision,
     configCommit: artifacts.configCommit,

@@ -455,19 +455,25 @@ function ReactFlowCanvas({ graph, props }) {
 }
 
 function ReactFlowStructureDiagram(props) {
-  const baseGraph = useMemo(
-    () => buildFocusedLayoutGraph(props.structure, props.expandedGroups, props.focusPath),
-    [props.structure, props.expandedGroups, props.focusPath],
+  const sharedLayout = props.sharedLayout;
+  const ownBaseGraph = useMemo(
+    () => (sharedLayout ? null : buildFocusedLayoutGraph(props.structure, props.expandedGroups, props.focusPath)),
+    [sharedLayout, props.structure, props.expandedGroups, props.focusPath],
   );
-  const [graph, setGraph] = useState(baseGraph);
-  const [layoutError, setLayoutError] = useState(null);
+  const [ownGraph, setOwnGraph] = useState(ownBaseGraph);
+  const [ownLayoutError, setOwnLayoutError] = useState(null);
   const [hoveredPath, setHoveredPath] = useState(null);
   const onHoverPathChange = useCallback((path) => {
     setHoveredPath(path);
     props.onHoverPathChange?.(path);
   }, [props.onHoverPathChange]);
   const layoutQueue = useRef({ running: false, pending: null });
+  const baseGraph = sharedLayout ? sharedLayout.baseGraph : ownBaseGraph;
+  const graph = sharedLayout ? sharedLayout.graph : ownGraph;
+  const layoutError = sharedLayout ? sharedLayout.layoutError : ownLayoutError;
+  const enableKeyboardShortcuts = props.enableKeyboardShortcuts ?? true;
   useEffect(() => {
+    if (!enableKeyboardShortcuts || !graph) return undefined;
     const onKeyDown = (event) => {
       const target = event.target;
       if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || target?.isContentEditable) return;
@@ -489,19 +495,20 @@ function ReactFlowStructureDiagram(props) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [graph.nodes, props]);
+  }, [enableKeyboardShortcuts, graph, props.selectedPath, props.focusMode, props.onExitFocus, props.onSelectNode, props.onFit, props.onToggleGroup]);
   useEffect(() => {
+    if (sharedLayout || !ownBaseGraph) return undefined;
     let active = true;
     const queue = layoutQueue.current;
     const layout = async () => {
       try {
-        const next = await layoutGraphWithElkOnly(baseGraph);
+        const next = await layoutGraphWithElkOnly(ownBaseGraph);
         if (active) {
-          setGraph({ ...normalizeFocusedElkGraph(next), layoutSource: baseGraph });
-          setLayoutError(null);
+          setOwnGraph({ ...normalizeFocusedElkGraph(next), layoutSource: ownBaseGraph });
+          setOwnLayoutError(null);
         }
       } catch (error) {
-        if (active) setLayoutError(String(error?.message || error));
+        if (active) setOwnLayoutError(String(error?.message || error));
       }
     };
     // Keep the last completed layout visible and replace queued intermediate layouts.
@@ -524,7 +531,8 @@ function ReactFlowStructureDiagram(props) {
       active = false;
       if (queue.pending === layout) queue.pending = null;
     };
-  }, [baseGraph]);
+  }, [sharedLayout, ownBaseGraph]);
+  if (!graph) return null;
   return <div className="diagram-frame react-flow-diagram" data-graph-version={graph.graphVersion || "legacy"} data-layout-ready={graph.layoutReady && graph.layoutSource === baseGraph ? "true" : "false"} data-layout-node-count={graph.nodes.length} data-focus-path={props.focusPath || ""} data-active-lenses={[...props.activeLenses].join(",")}>
     {layoutError && <div className="diagram-layout-error" role="alert" title={layoutError}>{props.language === "en" ? "Diagram routing failed" : "图连线路由失败"}: {layoutError}</div>}
     <ReactFlowProvider><ReactFlowCanvas graph={graph} props={{ ...props, english: props.language === "en", hoveredPath, onHoverPathChange }} /></ReactFlowProvider>

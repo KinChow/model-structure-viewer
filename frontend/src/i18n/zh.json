@@ -3,6 +3,9 @@
     "missingLayerCount": "config 中未找到文本层数",
     "unsupportedArchitecture": "config 未映射到受支持的架构。受支持架构：{supported}"
   },
+  "diagnostics": {
+    "checkpointPartial": "checkpoint 真值不完整；权重为 config 推导估算。"
+  },
   "diagram": {
     "childCount": "{n, plural, other {# 个子模块}}",
     "draftBadge": "投机头 · 不计前向",
@@ -113,7 +116,10 @@
     "node": "节点",
     "nodes": "节点",
     "fit": "适配",
-    "fitCard": "单卡适配",
+    "fitCard": "单卡适配（显存）",
+    "deploymentFit": "部署适配",
+    "fitDeployed": "已适配",
+    "notFit": "不适配",
     "needsGpus": "需要 {count} 张 GPU",
     "memoryNoFit": "显存不足",
     "planValid": "方案有效",
@@ -122,7 +128,8 @@
     "context": "当前上下文长度",
     "independent": "P/D 负载、节点规模和并行策略独立保存；当前只显示当前阶段结果。",
     "theoretical": "理论计算：图内驻留（权重 / KV / KDA / 声明 buffer）。激活 workspace、CUDA runtime、通信 scratch 无法从配置得到，不计（runtime-unknown）。Roofline 时间为估计 / 下界，不模拟调度、流水线气泡或传输重叠。",
-    "chunkedSummary": "总量使用 {total} 个输入 tokens；峰值按每个 chunk {peak} 个 tokens 计算。",
+    "chunkedSummary": "全前向计算、访存与通信均使用 {total} 个输入 tokens（共 {chunks} 个 chunk，峰值每 chunk {peak} 个 tokens）；每 chunk 通信 {perChunk}。",
+    "perChunkComm": "每 chunk {bytes} · {chunks} chunks",
     "analysis": "图分析",
     "compare": "对比",
     "off": "关闭",

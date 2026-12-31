@@ -44,6 +44,22 @@ export function graphCollapsiblePaths(graph) {
   return paths;
 }
 
+/** Shallow node projection without recursing into descendant subtrees. */
+export function graphShallowNode(graphOrNode, path) {
+  const node = typeof path === "string" ? graphNodeAt(graphOrNode, path) : (path ?? graphOrNode);
+  if (!node) return null;
+  return {
+    ...node,
+    path: node.id,
+    id: node.canonical_id || node.module_id || node.id,
+  };
+}
+
+/** Shallow projection of a parent's direct children for summary lists. */
+export function graphShallowChildren(graph, parentId) {
+  return graphChildren(graph, parentId).map((node) => graphShallowNode(node));
+}
+
 export function graphViewNode(graph, path) {
   const node = typeof path === "string" ? graphNodeAt(graph, path) : path;
   if (!node) return null;

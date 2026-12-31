@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildStructureForPayload } from "./useStructure.js";
+import React from "react";
+import { buildStructureForPayload, useStructure } from "./useStructure.js";
 import { graphRoot } from "../structure/graph/selectors.js";
 import { loadModelArtifacts } from "../model/loadModelArtifacts.js";
 function findNode(structure, canonicalId) {
@@ -578,4 +579,227 @@ test("aborting a deferred checkpoint read prevents a background update", async (
   resolveTruth({ parameterTotal: 123 });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(fetchSignal.aborted, true);
+});
+
+function mountUseStructureHook() {
+  const internals = React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+  const hooks = [];
+  const pendingEffects = [];
+  let hookIndex = 0;
+  let currentResult;
+
+  const dispatcher = {
+    useState(initial) {
+      const idx = hookIndex++;
+      if (!(idx in hooks)) {
+        hooks[idx] = { value: typeof initial === "function" ? initial() : initial };
+      }
+      const cell = hooks[idx];
+      const setState = (next) => {
+        const value = typeof next === "function" ? next(cell.value) : next;
+        if (!Object.is(cell.value, value)) {
+          cell.value = value;
+          render();
+        }
+      };
+      return [cell.value, setState];
+    },
+    useRef(initial) {
+      const idx = hookIndex++;
+      if (!(idx in hooks)) hooks[idx] = { current: initial };
+      return hooks[idx];
+    },
+    useMemo(factory, deps) {
+      const idx = hookIndex++;
+      const prev = hooks[idx];
+      if (!prev || !depsEqual(prev.deps, deps)) {
+        hooks[idx] = { value: factory(), deps };
+      }
+      return hooks[idx].value;
+    },
+    useCallback(fn, deps) {
+      return dispatcher.useMemo(() => fn, deps);
+    },
+    useEffect(effect, deps) {
+      const idx = hookIndex++;
+      const prev = hooks[idx];
+      if (!prev || !depsEqual(prev.deps, deps)) {
+        pendingEffects.push({ idx, effect, deps, prevCleanup: prev?.cleanup });
+      }
+    },
+  };
+
+  function depsEqual(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    return a.every((value, i) => Object.is(value, b[i]));
+  }
+
+  function render() {
+    hookIndex = 0;
+    const prevH = internals.H;
+    internals.H = dispatcher;
+    try {
+      currentResult = useStructure();
+    } finally {
+      internals.H = prevH;
+    }
+    while (pendingEffects.length > 0) {
+      const item = pendingEffects.shift();
+      item.prevCleanup?.();
+      const cleanup = item.effect();
+      hooks[item.idx] = { deps: item.deps, cleanup: typeof cleanup === "function" ? cleanup : undefined };
+    }
+    return currentResult;
+  }
+
+  render();
+  return {
+    result: () => currentResult,
+    unmount() {
+      for (const hook of hooks) {
+        if (hook && typeof hook.cleanup === "function") hook.cleanup();
+      }
+    },
+  };
+}
+
+function makeConfig(hiddenSize) {
+  return {
+    model_type: "qwen3",
+    architectures: ["Qwen3ForCausalLM"],
+    num_hidden_layers: 1,
+    hidden_size: hiddenSize,
+    num_attention_heads: 4,
+    num_key_value_heads: 2,
+    intermediate_size: hiddenSize * 2,
+    vocab_size: 256,
+  };
+}
+
+test("useStructure A -> B -> A rapid switching ignores stale responses and keeps final A", async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", (url, { method = "GET", signal } = {}) => {
+    const target = String(url);
+    if (!target.endsWith("/config.json") || method.toUpperCase() !== "GET" || requests.length >= 3) {
+      return Promise.resolve(new Response("not found", { status: 404 }));
+    }
+    let resolve;
+    const promise = new Promise((res, rej) => {
+      resolve = res;
+      signal?.addEventListener("abort", () => rej(signal.reason), { once: true });
+    });
+    requests.push({ url: target, signal, resolve });
+    return promise;
+  });
+
+  const hook = mountUseStructureHook();
+  const buildA1 = hook.result().build({ source: "hf", model_id: "org/model-a" });
+  const buildB = hook.result().build({ source: "hf", model_id: "org/model-b" });
+  const buildA2 = hook.result().build({ source: "hf", model_id: "org/model-a" });
+
+  assert.equal(requests.length, 3);
+  assert.equal(requests[0].signal.aborted, true);
+  assert.equal(requests[1].signal.aborted, true);
+  assert.equal(requests[2].signal.aborted, false);
+
+  // Even if stale responses attempt to resolve, aborted signals prevent stale state commits.
+  const headers = { "x-repo-commit": "a".repeat(40) };
+  requests[0].resolve(new Response(JSON.stringify(makeConfig(64)), { status: 200, headers }));
+  requests[1].resolve(new Response(JSON.stringify(makeConfig(128)), { status: 200, headers }));
+  requests[2].resolve(new Response(JSON.stringify(makeConfig(256)), { status: 200, headers }));
+
+  const [resA1, resB, resA2] = await Promise.all([buildA1, buildB, buildA2]);
+  assert.equal(resA1, null);
+  assert.equal(resB, null);
+  assert.equal(resA2.summary.hidden_size, 256);
+  assert.equal(hook.result().structure.summary.hidden_size, 256);
+  assert.equal(hook.result().error, "");
+  assert.equal(hook.result().loading, false);
+  hook.unmount();
+});
+
+test("useStructure retains previous successful structure when a framework switch fails", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => new Response("not found", { status: 404 }));
+  const hook = mountUseStructureHook();
+
+  const initial = await hook.result().build(
+    { source: "config", config_json: makeConfig(512) },
+    { frameworkProfile: "neutral" },
+  );
+  assert.ok(initial);
+  assert.equal(hook.result().structure.summary.hidden_size, 512);
+  assert.equal(hook.result().frameworkProfile, "neutral");
+
+  const failed = await hook.result().build(
+    { source: "hf", model_id: "org/broken-switch" },
+    { frameworkProfile: "vllm" },
+  );
+  assert.equal(failed, null);
+  assert.equal(hook.result().structure, initial);
+  assert.equal(hook.result().frameworkProfile, "neutral");
+  assert.ok(hook.result().error);
+  assert.equal(hook.result().loading, false);
+  hook.unmount();
+});
+
+test("useStructure ignores delayed metadata/artifact arrival after cancellation", async (t) => {
+  let resolveDelayedTruth;
+  let delayedTruthSignal;
+  t.mock.method(globalThis, "fetch", (url, { signal } = {}) => {
+    const target = String(url);
+    if (target.endsWith("models/catalog.json")) {
+      return Promise.resolve(new Response(JSON.stringify({
+        models: [{
+          model_id: "org/deferred-model",
+          config_path: "org/deferred-model/config.json",
+          revision: "main",
+        }],
+      }), { status: 200 }));
+    }
+    if (target.includes("models/org/deferred-model/config.json")) {
+      return Promise.resolve(new Response(JSON.stringify(makeConfig(128)), { status: 200 }));
+    }
+    if (target.includes("skeleton-truth.json") || target.includes("header-truth.json") || target.includes("source-ref.json")) {
+      return Promise.resolve(new Response("not found", { status: 404 }));
+    }
+    if (target.includes("org/deferred-model") && target.includes("config.json")) {
+      return Promise.resolve(new Response(JSON.stringify(makeConfig(128)), {
+        status: 200,
+        headers: { "x-repo-commit": "a".repeat(40) },
+      }));
+    }
+    if (target.includes("model.safetensors")) {
+      delayedTruthSignal = signal;
+      return new Promise((resolve) => {
+        resolveDelayedTruth = resolve;
+      });
+    }
+    return Promise.resolve(new Response("not found", { status: 404 }));
+  });
+
+  const hook = mountUseStructureHook();
+  const initial = await hook.result().build({ source: "builtin", model_id: "org/deferred-model" });
+  assert.equal(initial.summary.hidden_size, 128);
+  assert.equal(initial.source.checkpoint_truth, "not-requested");
+
+  // Allow the deferred checkpoint metadata request to start before cancelling.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(delayedTruthSignal, "deferred checkpoint metadata fetch should have started");
+
+  // Switch to another model before deferred safetensors metadata arrives.
+  const replacement = await hook.result().build({
+    source: "config",
+    config_json: makeConfig(1024),
+  });
+  assert.equal(replacement.summary.hidden_size, 1024);
+  assert.equal(delayedTruthSignal.aborted, true);
+
+  // Delayed metadata resolves late; it must be ignored and must not overwrite replacement.
+  resolveDelayedTruth?.(new Response(JSON.stringify({ parameterTotal: 999999 }), { status: 200 }));
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(hook.result().structure, replacement);
+  assert.equal(hook.result().structure.summary.hidden_size, 1024);
+  assert.equal(hook.result().error, "");
+  hook.unmount();
 });

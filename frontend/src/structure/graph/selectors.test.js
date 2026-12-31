@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { graphChildren, graphCollapsiblePaths, graphNodeAt, graphViewNode } from "./selectors.js";
+import { graphChildren, graphCollapsiblePaths, graphNodeAt, graphShallowChildren, graphShallowNode, graphViewNode } from "./selectors.js";
 
 const graph = {
   root_id: "root",
@@ -31,4 +31,26 @@ test("graph index follows replacement nodes and collects expandable parents", ()
   assert.equal(graphNodeAt(snapshot, "root.1"), null);
   assert.deepEqual(graphChildren(snapshot, "root").map((node) => node.id), ["root.0"]);
   assert.deepEqual([...graphCollapsiblePaths(snapshot)], ["root"]);
+});
+
+test("shallow graph selectors project top-level metadata without recursing into children", () => {
+  const topLevel = graphShallowChildren(graph, "root");
+  assert.deepEqual(topLevel.map((node) => [node.path, node.id, node.name]), [
+    ["root.0", "embed", "Embed"],
+    ["root.1", "head", "Head"],
+  ]);
+  for (const node of topLevel) {
+    assert.equal("children" in node, false);
+  }
+  assert.equal(graphShallowNode(graph, "missing"), null);
+  assert.equal(graphShallowNode(null), null);
+  assert.deepEqual(graphShallowNode(graph, "root.1.0"), {
+    id: "proj",
+    canonical_id: "proj",
+    name: "Projection",
+    parent_id: "root.1",
+    order: 0,
+    type: "linear",
+    path: "root.1.0",
+  });
 });

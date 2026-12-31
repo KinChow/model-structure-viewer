@@ -150,7 +150,7 @@ export default function CostSummary({ structure, chips = PUBLIC_CHIPS, onAddChip
     context: t(language, "cost.context"),
     independent: t(language, "cost.independent"),
     theoretical: t(language, "cost.theoretical"),
-    chunkedSummary: (total, peak) => t(language, "cost.chunkedSummary", { total, peak }),
+    chunkedSummary: (total, peak, chunks, perChunk) => t(language, "cost.chunkedSummary", { total, peak, chunks, perChunk }),
     analysis: t(language, "cost.analysis"),
     compare: t(language, "cost.compare"),
     off: t(language, "cost.off"),
@@ -191,7 +191,7 @@ export default function CostSummary({ structure, chips = PUBLIC_CHIPS, onAddChip
   });
   const toggleConfigSection = (section) => setOpenConfigSections((current) => ({ ...current, [section]: !current[section] }));
   const {
-    config, plan, load, cost, projected, communication, roofline, pd, pdFit, stageRoofline,
+    config, plan, load, cost, projected, communication, roofline, pd, deploymentFit, stageRoofline,
     currentNodes, requiredGpus, totalGpus, planFitsTopology, planInvalid, planFitsMemory, assumptions,
   } = analysis;
   const hasSubByteKv = useMemo(
@@ -211,8 +211,38 @@ export default function CostSummary({ structure, chips = PUBLIC_CHIPS, onAddChip
   const domainBreakdown = useMemo(() => visible ? costByFormulaGroup(cost) : [], [visible, cost]);
   if (!visible || !cost || !machine) return null;
   const etaNote = etaDisclosureModel({ english });
-  const planStatus = !planFitsTopology ? text.needsGpus(requiredGpus)
-    : planInvalid ? text.planInvalid : planFitsMemory === false ? text.memoryNoFit : text.planValid;
+  const activeFit = deploymentFit?.active ?? {
+    planValid: !planInvalid,
+    requiredGpus,
+    availableGpus: totalGpus,
+    memoryFit: planFitsMemory ?? null,
+    topologyFit: planFitsTopology,
+    deploymentFit: !planInvalid && planFitsTopology ? (planFitsMemory ?? null) : false,
+    reasons: [],
+  };
+  const statusForPhaseFit = (phaseFit) => {
+    if (!phaseFit) return t(language, "cost.unknown");
+    if (!phaseFit.planValid) return text.planInvalid;
+    if (!phaseFit.topologyFit) return text.needsGpus(phaseFit.requiredGpus);
+    if (phaseFit.memoryFit === false) return text.memoryNoFit;
+    if (phaseFit.memoryFit == null) return t(language, "cost.unknown");
+    return text.planValid;
+  };
+  const deploymentFitLabel = (value) => (
+    value == null ? t(language, "cost.unknown")
+      : value ? t(language, "cost.fitDeployed")
+      : t(language, "cost.notFit")
+  );
+  const deploymentClass = (value) => (value === true ? "fit" : value === false ? "no-fit" : "unknown");
+  const pdPhaseVerdict = (phaseFit) => {
+    if (!phaseFit) return t(language, "cost.unknown");
+    const label = deploymentFitLabel(phaseFit.deploymentFit);
+    if (phaseFit.deploymentFit === false) {
+      return `${label} (${statusForPhaseFit(phaseFit)})`;
+    }
+    return label;
+  };
+  const planStatus = statusForPhaseFit(activeFit);
   const planMaxContext = projected?.ok ? maxContextForStages(projected.stages, { capacityBytes: available, sequence: load.sequence }) : null;
   const vramScale = Math.max(cost.memory.totalBytes || 0, available || 0) * 1.02 || 1;
   const vpct = (b) => `${Math.max(0, ((b || 0) / vramScale) * 100)}%`;
@@ -230,7 +260,12 @@ export default function CostSummary({ structure, chips = PUBLIC_CHIPS, onAddChip
     onLensesChange?.(next);
   };
   const chunkedNote = phase === 'prefill' && load.chunked
-    ? `${text.chunkedSummary(load.sequence, Math.min(load.sequence, load.chunkSize))} `
+    ? `${text.chunkedSummary(
+      load.sequence,
+      communication?.chunkTokens ?? Math.min(load.sequence, load.chunkSize),
+      communication?.numChunks ?? 1,
+      formatBytes(communication?.perChunkBytes),
+    )} `
     : '';
   const weightNote = cost.weightSource === 'derived-quantized'
     ? t(language, "cost.weightsEstimate", {
@@ -252,8 +287,8 @@ export default function CostSummary({ structure, chips = PUBLIC_CHIPS, onAddChip
   return <section className="cost-summary cost-summary-modern" aria-label={text.estimate} data-framework={accounting.framework}>
     <div className="cost-summary-header"><div><b>{text.estimate}</b><span className="cost-disclaimer">{text.disclaimer}</span></div><button className="cost-expand-button" type="button" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>{expanded ? text.collapse : text.expand}</button></div>
     <div className="cost-lens-row"><span>Cost Lens</span>{[["none", "None", "", ""], ["compute", "Compute", "FLOPs · roofline compute-bound", "算力 FLOPs · roofline 计算瓶颈"], ["memory", "Memory traffic", "Bytes moved · roofline memory-bound", "访存流量（搬运字节）· roofline 访存瓶颈"], ["vram", "VRAM", "Memory footprint · includes weights + KV cache + state", "显存占用 · 含权重 + KV 缓存 + 状态"]].map(([id, label, tEn, tZh]) => <button type="button" key={id} title={id === "none" ? undefined : (english ? tEn : tZh)} className={(id === "none" ? lenses.size === 0 : lenses.has(id)) ? "active" : ""} aria-pressed={id === "none" ? lenses.size === 0 : lenses.has(id)} onClick={() => toggleLens(id)}>{label}</button>)}</div>
-    <div className="cost-machine-summary"><span><b>{machine.name}</b> · {currentNodes} {currentNodes === 1 ? text.node : text.nodes} · {totalGpus} GPU</span><span>{t(language, "cost.usedGpus", { count: requiredGpus })}</span><span>{formatBytes(machine.memory_bytes)} / card</span><span className={planFitsTopology && !planInvalid && planFitsMemory !== false ? "fit" : "no-fit"}>{planStatus}</span></div>
-    {mode === "pd" && <div className="pd-deployment-summary"><span><b>Prefill</b> · {nodes.prefill} {nodes.prefill === 1 ? text.node : text.nodes} × {gpusPerNode} GPU · TP{plans.prefill.tp} / PP{plans.prefill.pp} / EP{plans.prefill.ep} / DP{plans.prefill.dp} · {text.fit} {fitText(pdFit?.prefill?.fit, language)}</span><span><b>Decode</b> · {nodes.decode} {nodes.decode === 1 ? text.node : text.nodes} × {gpusPerNode} GPU · TP{plans.decode.tp} / PP{plans.decode.pp} / EP{plans.decode.ep} / DP{plans.decode.dp} · {text.fit} {fitText(pdFit?.decode?.fit, language)}</span></div>}
+    <div className="cost-machine-summary"><span><b>{machine.name}</b> · {currentNodes} {currentNodes === 1 ? text.node : text.nodes} · {totalGpus} GPU</span><span>{t(language, "cost.usedGpus", { count: requiredGpus })}</span><span>{formatBytes(machine.memory_bytes)} / card</span><span className={deploymentClass(activeFit.deploymentFit)}>{planStatus}</span></div>
+    {mode === "pd" && <div className="pd-deployment-summary"><span><b>Prefill</b> · {nodes.prefill} {nodes.prefill === 1 ? text.node : text.nodes} × {gpusPerNode} GPU · TP{plans.prefill.tp} / PP{plans.prefill.pp} / EP{plans.prefill.ep} / DP{plans.prefill.dp} · {t(language, "cost.deploymentFit")} <b className={deploymentClass(deploymentFit?.prefill?.deploymentFit)}>{pdPhaseVerdict(deploymentFit?.prefill)}</b></span><span><b>Decode</b> · {nodes.decode} {nodes.decode === 1 ? text.node : text.nodes} × {gpusPerNode} GPU · TP{plans.decode.tp} / PP{plans.decode.pp} / EP{plans.decode.ep} / DP{plans.decode.dp} · {t(language, "cost.deploymentFit")} <b className={deploymentClass(deploymentFit?.decode?.deploymentFit)}>{pdPhaseVerdict(deploymentFit?.decode)}</b></span></div>}
     {expanded && <div className="cost-config-modern">
       <ConfigSection id="machine" open={openConfigSections.machine} onToggle={() => toggleConfigSection("machine")} summary={`${machine?.name || "GPU"} · ${gpusPerNode} GPU/node`} title={text.machine}><MachineSection text={text} machine={machine} changeMachine={changeMachine} chips={chips} language={language} onAddChip={onAddChip} mode={mode} nodes={nodes} updateNodes={updateNodes} gpusPerNode={gpusPerNode} updateGpusPerNode={updateGpusPerNode} /></ConfigSection>
       <ConfigSection id="mode" open={openConfigSections.mode} onToggle={() => toggleConfigSection("mode")} summary={`${mode === "pd" ? "PD" : text.centralized} · seq ${load.sequence} · batch ${load.batch}`} title={text.mode}><ModeSection mode={mode} changeMode={changeMode} text={text} phase={phase} changePhase={changePhase} load={load} updateLoad={updateLoad} language={language} structure={structure} nodes={nodes} updateNodes={updateNodes} /></ConfigSection>
@@ -277,11 +312,11 @@ export default function CostSummary({ structure, chips = PUBLIC_CHIPS, onAddChip
     <div className="cost-vram-bar"><div className={`cvb-track${(cost.memory.totalBytes || 0) > available && available > 0 ? " over" : ""}`}><span className="cvb-seg cvb-weights" style={{ width: vpct(cost.memory.weightBytes) }} /><span className="cvb-seg cvb-kv" style={{ width: vpct(cost.memory.kvBytes) }} /><span className="cvb-seg cvb-state" style={{ width: vpct(cost.memory.stateBytes) }} /><span className="cvb-seg cvb-buffers" style={{ width: vpct(cost.memory.bufferBytes || 0) }} />{available > 0 && <span className="cvb-cap" style={{ left: `${Math.min(100, (available / vramScale) * 100)}%` }} />}</div><div className="cvb-legend"><span><i className="cvb-dot cvb-weights" />{t(language, "cost.weights")} {formatBytes(cost.memory.weightBytes)}</span><span><i className="cvb-dot cvb-kv" />{t(language, "cost.kv")} {formatBytes(cost.memory.kvBytes)}</span><span><i className="cvb-dot cvb-buffers" />{english ? "Runtime/act" : "运行时/激活"} {formatBytes((cost.memory.bufferBytes || 0) + (cost.memory.stateBytes || 0))}</span>{available > 0 && <span className="cvb-cap-legend">▏ {english ? "Card" : "单卡容量"} {formatBytes(available)}</span>}</div></div>
     <div className="cost-breakdown">{[[t(language, "cost.weights"), cost.memory.weightBytes], [t(language, "cost.buffers"), cost.memory.bufferBytes || 0], [t(language, "cost.kv"), cost.memory.kvBytes], [t(language, "cost.kdaState"), cost.memory.stateBytes], ...(cost.memory.speculativeStateBytes > 0 ? [[t(language, "cost.speculativeScratch"), cost.memory.speculativeStateBytes]] : [])].map(([label, value]) => <span key={label} data-bytes={value}><b>{label}</b>{formatBytes(value)}</span>)}</div>
     <div className="cost-breakdown cost-kv-ownership">{[["main", english ? "Main KV" : "主模型 KV"], ["draft", english ? "Draft KV" : "草稿 KV"], ["shared", english ? "Shared KV" : "共享 KV"], ["total", english ? "Total KV" : "总 KV"]].map(([owner, label]) => <span key={owner} data-owner={owner} data-bytes={accounting[owner].kvBytes}><b>{label}</b>{formatBytes(accounting[owner].kvBytes)}</span>)}</div>
-    <div className="cost-metrics"><span>{t(language, "cost.totalVram")} <b>{formatBytes(cost.memory.totalBytes)}</b></span><span>{text.fitCard} <b className={planFitsMemory === true ? "fit" : "no-fit"}>{fitText(planFitsMemory, language)}</b></span><span>{t(language, "cost.maxContext")} <b>{planMaxContext == null ? "-" : planMaxContext.toLocaleString()}</b></span><span>{t(language, "cost.macsPerToken")} <b>{formatMacs(cost.macsPerToken)}</b></span><span>{t(language, "cost.macsPerForward")} <b>{formatMacs(cost.totalMacs)}</b></span>{summary.macsSources.length > 0 && <span className="cost-macs-sources" title={t(language, "cost.macsOriginTitle")}>{t(language, "cost.macsOrigin")} <b>{summary.macsSources.map((entry) => `${entry.label} ${entry.count}`).join(" · ")}</b></span>}{summary.valueSourceCounts && <span className="cost-value-source" title={summary.valueSourceCounts.title}>{t(language, "cost.weightOrigin")} <b>{summary.valueSourceCounts.text}</b></span>}<span>{t(language, "cost.flopsPerForward")} <b>{formatMacs(cost.totalFlops)}</b></span><span data-bound={roofline?.bound || "unknown"}>Roofline <b>{summary.boundLabel}</b></span><span>{t(language, "cost.communication")} <b>{formatBytes(communication?.totalBytes)}</b></span>{summary.unknownComputeCount > 0 && <span className="cost-coverage-warn">{t(language, "cost.costNotCovered")} <b>{summary.unknownComputeCount}</b></span>}<span className="cost-weight-source"><b className={cost.weightSource === "checkpoint" ? "fit" : ""}>{summary.weightSourceLabel}</b></span></div>{roofline && (rCompute != null || rMem != null || rComm != null) && <div className="cost-roofline-bars" aria-label={english ? "Roofline time breakdown" : "Roofline 时间分解"}>{[["compute", english ? "Compute" : "算力", rCompute], ["memory", english ? "Memory" : "访存", rMem], ["comm", english ? "Comm" : "通信", rComm]].map(([key, label, tval]) => <div key={key} className={`crb-row${rHi(key) ? " bound" : ""}`}><span className="crb-lab">{label}</span><span className="crb-bar"><span className={`crb-fill crb-${key}`} style={{ width: `${tval == null ? 0 : (tval / rMax) * 100}%` }} /></span><span className="crb-val">{tval == null ? "-" : formatSeconds(tval)}</span></div>)}</div>}
+    <div className="cost-metrics"><span>{t(language, "cost.totalVram")} <b>{formatBytes(cost.memory.totalBytes)}</b></span><span>{t(language, "cost.deploymentFit")} <b className={deploymentClass(activeFit.deploymentFit)}>{deploymentFitLabel(activeFit.deploymentFit)}</b></span><span>{text.fitCard} <b className={deploymentClass(activeFit.memoryFit)}>{fitText(activeFit.memoryFit, language)}</b></span><span>{t(language, "cost.maxContext")} <b>{planMaxContext == null ? "-" : planMaxContext.toLocaleString()}</b></span><span>{t(language, "cost.macsPerToken")} <b>{formatMacs(cost.macsPerToken)}</b></span><span>{t(language, "cost.macsPerForward")} <b>{formatMacs(cost.totalMacs)}</b></span>{summary.macsSources.length > 0 && <span className="cost-macs-sources" title={t(language, "cost.macsOriginTitle")}>{t(language, "cost.macsOrigin")} <b>{summary.macsSources.map((entry) => `${entry.label} ${entry.count}`).join(" · ")}</b></span>}{summary.valueSourceCounts && <span className="cost-value-source" title={summary.valueSourceCounts.title}>{t(language, "cost.weightOrigin")} <b>{summary.valueSourceCounts.text}</b></span>}<span>{t(language, "cost.flopsPerForward")} <b>{formatMacs(cost.totalFlops)}</b></span><span data-bound={roofline?.bound || "unknown"}>Roofline <b>{summary.boundLabel}</b></span><span>{t(language, "cost.communication")} <b>{formatBytes(communication?.totalBytes)}</b>{communication?.numChunks > 1 ? <small className="cost-chunk-comm"> · {t(language, "cost.perChunkComm", { bytes: formatBytes(communication.perChunkBytes), chunks: communication.numChunks })}</small> : null}</span>{summary.unknownComputeCount > 0 && <span className="cost-coverage-warn">{t(language, "cost.costNotCovered")} <b>{summary.unknownComputeCount}</b></span>}<span className="cost-weight-source"><b className={cost.weightSource === "checkpoint" ? "fit" : ""}>{summary.weightSourceLabel}</b></span></div>{roofline && (rCompute != null || rMem != null || rComm != null) && <div className="cost-roofline-bars" aria-label={english ? "Roofline time breakdown" : "Roofline 时间分解"}>{[["compute", english ? "Compute" : "算力", rCompute], ["memory", english ? "Memory" : "访存", rMem], ["comm", english ? "Comm" : "通信", rComm]].map(([key, label, tval]) => <div key={key} className={`crb-row${rHi(key) ? " bound" : ""}`}><span className="crb-lab">{label}</span><span className="crb-bar"><span className={`crb-fill crb-${key}`} style={{ width: `${tval == null ? 0 : (tval / rMax) * 100}%` }} /></span><span className="crb-val">{tval == null ? "-" : formatSeconds(tval)}</span></div>)}</div>}
     {projected?.ok && <div className="cost-stages">{stageRates && projected.stages.map((stage) => <span key={stage.stage}>{t(language, "cost.stageLine", { stage: stage.stage, weights: formatBytes(stage.weightBytes), kv: formatBytes(stage.kvBytes), state: formatBytes(stage.stateBytes || 0), scratch: stage.speculativeStateBytes > 0 ? ` · ${t(language, "cost.speculativeScratch")} ${formatBytes(stage.speculativeStateBytes)}` : "", hbm: formatSeconds(stage.totalBytes / stageRates.bytesPerSecond) })}</span>)}</div>}
     {domainBreakdown.length > 0 && <div className="cost-domain-breakdown" aria-label={t(language, "cost.byDomain")}><span className="cost-domain-label">{t(language, "cost.byDomain")}</span>{domainBreakdown.map((entry) => <span key={entry.group} className="cost-domain-item" data-group={entry.group}>{t(language, `cost.domain.${entry.group}`)} <b>{(entry.pct * 100).toFixed(entry.pct >= 0.1 ? 0 : 1)}%</b></span>)}</div>}
     {stageRoofline.length > 0 && <div className="cost-stage-roofline" aria-label={t(language, "cost.stageRoofline")} title={t(language, "cost.stageRooflineHelp")}><span className="cost-domain-label">{t(language, "cost.stageRoofline")}</span>{stageRoofline.map((entry) => <span key={entry.group} className="cost-domain-item" data-group={entry.group}>{t(language, `cost.domain.${entry.group}`)} <b>{entry.seconds != null ? formatSeconds(entry.seconds) : t(language, "cost.unknown")}</b>{entry.bound !== "unknown" ? ` · ${entry.bound}` : ""}</span>)}</div>}
-    {mode === "pd" && pd?.ok && <div className="pd-summary-modern"><b>{t(language, "cost.pdTransfer")}</b><span>{formatBytes(pd.aggregateBytes)} total · {formatBytes(pd.perDecodeRankBytes + (pd.perDecodeRankStateBytes || 0))} / Decode rank</span><span>{t(language, pd.linkSourceCode)}{pd.linkBandwidth ? ` · ${formatRate(pd.linkBandwidth)}` : ""}{pd.transferSeconds != null ? ` · ≈${pd.transferSeconds >= 1 ? pd.transferSeconds.toFixed(2) + " s" : (pd.transferSeconds * 1000).toFixed(1) + " ms"}` : ""}</span><span>Prefill {text.fit} {fitText(pdFit?.prefill?.fit, language)} · Decode {text.fit} {fitText(pdFit?.decode?.fit, language)}</span></div>}
+    {mode === "pd" && pd?.ok && <div className="pd-summary-modern"><b>{t(language, "cost.pdTransfer")}</b><span>{formatBytes(pd.aggregateBytes)} total · {formatBytes(pd.perDecodeRankBytes + (pd.perDecodeRankStateBytes || 0))} / Decode rank</span><span>{t(language, pd.linkSourceCode)}{pd.linkBandwidth ? ` · ${formatRate(pd.linkBandwidth)}` : ""}{pd.transferSeconds != null ? ` · ≈${pd.transferSeconds >= 1 ? pd.transferSeconds.toFixed(2) + " s" : (pd.transferSeconds * 1000).toFixed(1) + " ms"}` : ""}</span><span>Prefill {t(language, "cost.deploymentFit")} <b className={deploymentClass(deploymentFit?.prefill?.deploymentFit)}>{pdPhaseVerdict(deploymentFit?.prefill)}</b> · Decode {t(language, "cost.deploymentFit")} <b className={deploymentClass(deploymentFit?.decode?.deploymentFit)}>{pdPhaseVerdict(deploymentFit?.decode)}</b></span></div>}
     <div className="cost-confidence" data-confidence-runtime={accounting.evidence.unknownFields.length > 0 ? "unknown" : "not-validated"}>
         <span><b>{english ? "Confidence" : "可信度"}</b> {cost.computeComplete ? (english ? "formula-complete" : "公式完整") : (english ? "formula-gaps" : "公式有缺项")}</span>
         <span>{cost.weightSource === "checkpoint" || structure.summary?.strategy?.includes("truth") ? (english ? "checkpoint-backed" : "checkpoint 支撑") : (english ? "config/graph-derived" : "config/图推导")}</span>

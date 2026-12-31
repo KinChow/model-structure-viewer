@@ -192,13 +192,13 @@ test("SGLang 显式 speculative workload 进入 scratch、Fit、Max Context，PD
   await expect(cost.getByText("投机 scratch", { exact: true })).toBeVisible();
   const transferWithScratch = await pd.locator("span").first().innerText();
   await number(cost, "投机有效请求容量", 1000);
-  await expect(pd).toContainText("Prefill 适配 是 · Decode 适配 否");
+  await expect(pd).toContainText("Prefill 部署适配 已适配 · Decode 部署适配 不适配 (显存不足)");
   await expect(maxContext).toHaveText("0");
   await expect(pd.locator("span").first()).toHaveText(transferWithScratch);
   await number(cost, "投机 draft tokens", 0);
   await number(cost, "投机有效请求容量", 0);
   await expect(pd.locator("span").first()).toHaveText(transferWithScratch);
-  await expect(pd).toContainText("Prefill 适配 是 · Decode 适配 是");
+  await expect(pd).toContainText("Prefill 部署适配 已适配 · Decode 部署适配 已适配");
 });
 
 test("DSpark 三种 profile 的主/草稿/共享/总 KV 对账", async ({ page }) => {

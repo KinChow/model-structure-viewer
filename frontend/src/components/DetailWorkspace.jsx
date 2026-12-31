@@ -17,7 +17,7 @@ import { useWorkspaceCost } from "../hooks/useWorkspaceCost.js";
 import { t as translate } from "../i18n/format.js";
 import { useDeploymentDefaults } from "../hooks/useDeploymentDefaults.js";
 import { DEFAULT_EFFICIENCY } from "../cost/efficiency.js";
-import { graphChildren, graphNodeAt, graphViewNode } from "../structure/graph/selectors.js";
+import { graphNodeAt, graphShallowChildren, graphViewNode } from "../structure/graph/selectors.js";
 import { formatBytes } from "../formatters.js";
 
 function breadcrumbForPath(graph, path) {
@@ -55,7 +55,7 @@ function ModelSummaryPanel({ structure, sourceLabel, language, onSelectPath, par
     [english ? "Status" : "状态", status.label],
   ];
   const topLevel = structure?.graph?.nodes
-    ? graphChildren(structure.graph, structure.graph.root_id || "root").map((node) => graphViewNode(structure.graph, node.id))
+    ? graphShallowChildren(structure.graph, structure.graph.root_id || "root")
     : [];
   return <div className="model-inspector-summary"><span className="inspector-kicker">{english ? "MODEL SUMMARY" : "模型摘要"}</span><h2>{summary.model_family || summary.model_type || "Model"}</h2><dl className="model-summary-grid">{rows.map(([label, value]) => <span key={label}><dt>{label}</dt><dd>{value ?? "-"}</dd></span>)}</dl><p className="model-summary-status" title={status.detail}>{status.detail}</p><section className="summary-module-section"><h3>{english ? "Top-level modules" : "顶层模块"}</h3><div className="summary-module-list">{topLevel.map((node, index) => <button type="button" key={node.path || node.id} onClick={() => onSelectPath?.(structure?.graph?.nodes ? node.path : `root.${index}`)}><span className="summary-module-kind">{node.type}</span><strong>{node.name}</strong>{node.repeat > 1 && <b>×{node.repeat}</b>}<span className="summary-module-arrow">→</span></button>)}</div></section><p>{english ? "Select a module or structure node to inspect details." : "选择模块或结构节点查看详情。"}</p><div className="inspector-rule" /></div>;
 }
@@ -188,11 +188,14 @@ export default function DetailWorkspace({
     loads: activeLoads, nodes: activeNodes, gpusPerNode: activeGpusPerNode,
     frameworkProfile, efficiency, visible: costOpen,
   });
-  const { cost, config, nodeCosts, plan, load, pdFit, planFitsMemory, planFitsTopology, roofline, requiredGpus, totalGpus } = analysis;
-  const costFitStatus = cost && activeChip ? {
-    fit: planFitsTopology && planFitsMemory === true,
-    known: planFitsMemory != null,
-    phaseFits: activeMode === "pd" ? { prefill: pdFit?.prefill?.fit, decode: pdFit?.decode?.fit } : null,
+  const { cost, config, nodeCosts, plan, load, deploymentFit, roofline, requiredGpus, totalGpus, assumptions } = analysis;
+  const costFitStatus = cost && activeChip && deploymentFit ? {
+    fit: deploymentFit.overall.deploymentFit === true,
+    known: deploymentFit.overall.deploymentFit != null,
+    phaseFits: activeMode === "pd" ? {
+      prefill: deploymentFit.prefill.deploymentFit,
+      decode: deploymentFit.decode.deploymentFit,
+    } : null,
     totalVram: cost.memory.totalBytes,
     capacity: activeChip.memory_bytes,
     boundCategoryLabel: translate(language, `cost.boundCategory.${roofline?.bound || "unknown"}`),
@@ -200,9 +203,30 @@ export default function DetailWorkspace({
     totalGpus,
   } : null;
   const { batch, sequence } = load;
+  const interNodeOverrideBytesPerSecond = assumptions?.interNode && assumptions?.interNodeBandwidth > 0
+    ? assumptions.interNodeBandwidth * 1e9 : undefined;
+  const commLatencySeconds = assumptions?.commLatencyUs > 0 ? assumptions.commLatencyUs * 1e-6 : undefined;
   const nodeLensResult = useMemo(
-    () => checkpointOnly ? null : buildNodeLens(structure, activeChip, { phase: lensPhase, batch, sequence, plan, efficiency, frameworkProfile, config, nodeCosts }),
-    [checkpointOnly, structure, activeChip, lensPhase, batch, sequence, plan, efficiency, frameworkProfile, config, nodeCosts],
+    () => checkpointOnly ? null : buildNodeLens(structure, activeChip, {
+      phase: lensPhase,
+      batch,
+      sequence,
+      chunked: Boolean(load.chunked),
+      chunkSize: load.chunkSize,
+      plan,
+      efficiency,
+      frameworkProfile,
+      interNode: assumptions?.interNode,
+      interNodeBandwidth: interNodeOverrideBytesPerSecond,
+      commLatencySeconds,
+      config,
+      nodeCosts,
+    }),
+    [
+      checkpointOnly, structure, activeChip, lensPhase, batch, sequence,
+      load.chunked, load.chunkSize, plan, efficiency, frameworkProfile,
+      assumptions?.interNode, interNodeOverrideBytesPerSecond, commLatencySeconds, config, nodeCosts,
+    ],
   );
   const nodeLens = nodeLensResult?.nodes;
   const t = language === "en" ? { export: "Export", raw: "Raw config", cost: "Cost & placement", fit: "fit", notFit: "not fit", unknown: "unknown", centralized: "Centralized", view: "View", vStructure: "Structure", vPlanning: "Capacity", vPerf: "Performance", vCustom: "Custom", panels: "Panels", pCost: "Cost", pInspector: "Details", pDiagnostics: "Diagnostics", abFit: "Fit", abMem: "Total VRAM", abBound: "Bound", abGpu: "GPUs" } : { export: "导出", raw: "原始配置", cost: "成本与部署", fit: "已适配", notFit: "不适配", unknown: "未知", centralized: "集中式", view: "视图", vStructure: "结构浏览", vPlanning: "容量规划", vPerf: "性能分析", vCustom: "自定义", panels: "面板", pCost: "成本", pInspector: "详情", pDiagnostics: "诊断", abFit: "装得下", abMem: "总显存", abBound: "瓶颈", abGpu: "需要 GPU" };

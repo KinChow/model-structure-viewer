@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import Elk from "elkjs/lib/elk.bundled.js";
 import { packElkGeometry } from "./elkGeometry.js";
-import { layoutWithSubgraphReuse } from "./elkSubgraphReuse.js";
+import {
+  getSubgraphReuseDiagnostics,
+  layoutWithSubgraphReuse,
+  resetSubgraphReuseDiagnostics,
+} from "./elkSubgraphReuse.js";
 
 const elk = new Elk({ algorithms: ["layered"] });
 const portOptions = { "elk.portConstraints": "FIXED_SIDE", "elk.portAlignment.default": "CENTER" };
@@ -30,6 +34,7 @@ const graph = () => ({
 });
 
 test("identical compounds share a solve and retain their IDs, bounds and inner and outer routes", async () => {
+  resetSubgraphReuseDiagnostics();
   const input = graph();
   const baseline = packElkGeometry(await elk.layout(structuredClone(input)));
   const solves = [];
@@ -41,6 +46,11 @@ test("identical compounds share a solve and retain their IDs, bounds and inner a
   assert.deepEqual([...geometry.edgeIds], [41, 13, 33]);
   assert.deepEqual(solves.map(({ id }) => id), ["1", "root"]);
   assert.ok(solves[1].children.every((child) => Number.isFinite(child.width) && !child.children));
+  const diag = getSubgraphReuseDiagnostics();
+  assert.equal(diag.fallbackCount, 0);
+  assert.equal(diag.lastFallbackMs, null);
+  assert.equal(diag.lastFallbackError, null);
+  assert.equal(diag.totalReuseHits, 2);
 });
 
 test("compounds with different sizes, wiring or boundary bridges are solved in place", async () => {
@@ -64,10 +74,12 @@ test("compounds with different sizes, wiring or boundary bridges are solved in p
   }
 });
 
-test("a failed reduced solve retries with the original hierarchy", async () => {
+test("a failed reduced solve retries with the original hierarchy and records fallback diagnostics", async () => {
+  resetSubgraphReuseDiagnostics();
   const input = graph();
   const baseline = packElkGeometry(await elk.layout(structuredClone(input)));
   const calls = [];
+  const fallbackEvents = [];
   const geometry = await layoutWithSubgraphReuse(input, (request) => {
     calls.push(request.id);
     if (request.id === "root" && !request.children[0].children) {
@@ -75,7 +87,30 @@ test("a failed reduced solve retries with the original hierarchy", async () => {
       throw new Error("reduced layout failed");
     }
     return elk.layout(request);
+  }, {
+    onFallback: (event) => fallbackEvents.push(event),
   });
   assert.deepEqual(calls, ["1", "root", "root"]);
   assert.deepEqual(geometry, baseline);
+
+  const diag = getSubgraphReuseDiagnostics();
+  assert.equal(diag.fallbackCount, 1);
+  assert.equal(diag.lastFallbackError, "reduced layout failed");
+  assert.equal(typeof diag.lastFallbackMs, "number");
+  assert.ok(diag.lastFallbackMs >= 0);
+  assert.equal(diag.totalReuseHits, 0);
+
+  assert.equal(fallbackEvents.length, 1);
+  assert.equal(fallbackEvents[0].errorMessage, "reduced layout failed");
+  assert.equal(fallbackEvents[0].fallbackCount, 1);
+  assert.equal(fallbackEvents[0].graphId, "root");
+  assert.ok(fallbackEvents[0].fallbackMs >= 0);
+
+  resetSubgraphReuseDiagnostics();
+  assert.deepEqual(getSubgraphReuseDiagnostics(), {
+    fallbackCount: 0,
+    lastFallbackMs: null,
+    lastFallbackError: null,
+    totalReuseHits: 0,
+  });
 });

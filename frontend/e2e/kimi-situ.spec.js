@@ -19,6 +19,8 @@ test("K3 dense/shared/routed SiTU mechanisms and costs render", async ({ page },
   await expect(page.locator(".react-flow-diagram"))
     .toHaveAttribute("data-layout-ready", "true", { timeout: 60_000 });
   for (const id of ids.slice(0, 2)) {
+    // 全展开后的视口动画可能短暂挂载路过的边。先定位到目标节点，再检查两条输入边。
+    await focusDiagramNode(page, nodes.get(id));
     for (const from of ["gate_proj", "up_proj"]) {
       const source = id.replace(/situ_glu$/, from);
       const edge = graph.edges.find(e => e.source_canonical_id === source && e.target_canonical_id === id);

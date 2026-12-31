@@ -54,24 +54,30 @@ export function materializeStructureGraph(root, { modelId = root?.id || root?.na
     const semantic = declared.get(item.path);
     if (semantic) return semantic;
     const operators = item.childItems.filter((child) => child.node?.type === "operator");
+    const nearestTargetByInputShape = new Map();
     const edges = [];
-    for (const source of operators) {
-      if (!source.node?.output_shape) continue;
-      const target = operators.find((candidate) => {
-        if (source.path === candidate.path || !candidate.node?.input_shape) return false;
-        if (candidate.path <= source.path) return false;
-        return JSON.stringify(source.node.output_shape) === JSON.stringify(candidate.node.input_shape);
-      });
-      if (target) {
-        edges.push({
-          id: `${source.path}=>${target.path}`,
-          source: source.path,
-          target: target.path,
-          kind: "dataflow",
-          evidence: orderedPairs.has(`${source.path}=>${target.path}`) ? "module-order" : "shape-match",
-        });
+    // Scan in reverse sibling index order so the map only contains strictly
+    // later siblings (j > i) and overwriting yields the nearest forward match.
+    for (let i = operators.length - 1; i >= 0; i -= 1) {
+      const source = operators[i];
+      if (source.node?.output_shape) {
+        const serializedOutput = JSON.stringify(source.node.output_shape);
+        const target = nearestTargetByInputShape.get(serializedOutput);
+        if (target) {
+          edges.push({
+            id: `${source.path}=>${target.path}`,
+            source: source.path,
+            target: target.path,
+            kind: "dataflow",
+            evidence: orderedPairs.has(`${source.path}=>${target.path}`) ? "module-order" : "shape-match",
+          });
+        }
+      }
+      if (source.node?.input_shape) {
+        nearestTargetByInputShape.set(JSON.stringify(source.node.input_shape), source);
       }
     }
+    edges.reverse();
     return edges;
   });
 

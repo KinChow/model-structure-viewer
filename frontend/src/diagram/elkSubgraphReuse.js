@@ -57,7 +57,31 @@ function findRepeatedCompounds(root) {
   return [...occurrences.values()].filter((nodes) => nodes.length > 1);
 }
 
-export async function layoutWithSubgraphReuse(graph, solve) {
+const diagnostics = {
+  fallbackCount: 0,
+  lastFallbackMs: null,
+  lastFallbackError: null,
+  totalReuseHits: 0,
+};
+
+function nowMs() {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
+
+export function getSubgraphReuseDiagnostics() {
+  return { ...diagnostics };
+}
+
+export function resetSubgraphReuseDiagnostics() {
+  diagnostics.fallbackCount = 0;
+  diagnostics.lastFallbackMs = null;
+  diagnostics.lastFallbackError = null;
+  diagnostics.totalReuseHits = 0;
+}
+
+export async function layoutWithSubgraphReuse(graph, solve, options = {}) {
   const repeated = findRepeatedCompounds(graph);
   if (!repeated.length) return packElkGeometry(await solve(graph));
 
@@ -82,8 +106,26 @@ export async function layoutWithSubgraphReuse(graph, solve) {
     // ELK still places each shell and routes its outer edges using its own
     // ports. Copy only the reduced graph before handing it to the solver.
     const result = await solve(structuredClone(collapse(graph)));
-    return packElkGeometry(result, layouts);
-  } catch {
-    return packElkGeometry(await solve(graph));
+    const packed = packElkGeometry(result, layouts);
+    diagnostics.totalReuseHits += layouts.size;
+    return packed;
+  } catch (error) {
+    const errorMessage = String(error?.message || error || "unknown error");
+    diagnostics.fallbackCount += 1;
+    diagnostics.lastFallbackError = errorMessage;
+    const fallbackStart = nowMs();
+    const packed = packElkGeometry(await solve(graph));
+    const fallbackMs = Math.max(0, nowMs() - fallbackStart);
+    diagnostics.lastFallbackMs = fallbackMs;
+    if (typeof options?.onFallback === "function") {
+      options.onFallback({
+        error,
+        errorMessage,
+        fallbackMs,
+        fallbackCount: diagnostics.fallbackCount,
+        graphId: graph?.id ?? null,
+      });
+    }
+    return packed;
   }
 }

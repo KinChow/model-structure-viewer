@@ -14,41 +14,29 @@ import { etaDisclosureModel } from "../cost/ui.js";
 import { formatIssue, formatIssues, issueKey, t } from "../i18n/format.js";
 import { formulaExplanation } from "../i18n/formulaExplanations.js";
 import { focusTopLevelPath } from "../diagram/focusGraph.js";
+import { renderLayoutGraphToSvg } from "../diagram/exportSvg.js";
 
-function downloadSvg(structure) {
-  const legacySvg = document.querySelector(".diagram-svg");
-  const flow = document.querySelector(".react-flow");
-  const viewport = flow?.querySelector(".react-flow__viewport");
-  if (!legacySvg && !viewport) return "empty";
+function downloadSvg(structure, layoutGraph, options = {}) {
+  if (!structure || !layoutGraph) return "empty";
   try {
-  const source = legacySvg
-    ? legacySvg.outerHTML
-    : (() => {
-      const rect = flow.getBoundingClientRect();
-      const styles = [...document.styleSheets].flatMap((sheet) => {
-        try {
-          return [...sheet.cssRules].map((rule) => rule.cssText);
-        } catch {
-          return [];
-        }
-      }).join("\n");
-      return `<svg xmlns="http://www.w3.org/2000/svg" width="${rect.width}" height="${rect.height}" viewBox="0 0 ${rect.width} ${rect.height}"><style>${styles}</style><foreignObject width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml" style="width:${rect.width}px;height:${rect.height}px;overflow:hidden">${viewport.innerHTML}</div></foreignObject></svg>`;
-    })();
-  const blob = new Blob([source], { type: "image/svg+xml" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `${structure?.summary?.model_family || "model"}-structure.svg`;
-  link.style.display = "none";
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  // 下载是异步写盘。此前在下一帧（~16ms）就 revoke blob URL，在慢速/高负载环境
-  // （如 2 核 CI runner 导出 K3 这种 10MB+ 的 SVG）里浏览器可能还没读完数据源，
-  // 导致下载永不完成——E2E 的 download.saveAs 会一直卡到用例超时。延后回收消除竞态；
-  // blob 读完后短暂的 URL 泄漏可接受，切模型/刷新即释放。
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  return "ok";
+    const source = renderLayoutGraphToSvg(layoutGraph, options);
+    if (!source) return "empty";
+    const blob = new Blob([source], { type: "image/svg+xml" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const suffix = options.filenameSuffix || "";
+    link.href = url;
+    link.download = `${structure?.summary?.model_family || "model"}-structure${suffix}.svg`;
+    link.style.display = "none";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    // 下载是异步写盘。此前在下一帧（~16ms）就 revoke blob URL，在慢速/高负载环境
+    // （如 2 核 CI runner 导出 K3 这种 10MB+ 的 SVG）里浏览器可能还没读完数据源，
+    // 导致下载永不完成——E2E 的 download.saveAs 会一直卡到用例超时。延后回收消除竞态；
+    // blob 读完后短暂的 URL 泄漏可接受，切模型/刷新即释放。
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    return "ok";
   } catch {
     return "error";
   }
@@ -73,10 +61,28 @@ function coverageWarningText(warning, language) {
   return formatIssue(language, warning);
 }
 
-function DiagramPane({ label, syncId, ...diagramProps }) {
+function DiagramPane({ label, syncId, onExportSvg, exportLabel, exportDisabled, ...diagramProps }) {
   return (
     <div className="diagram-compare-pane">
-      <div className="diagram-compare-label">{label}</div>
+      <div
+        className="diagram-compare-label"
+        style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}
+      >
+        <span>{label}</span>
+        {onExportSvg && (
+          <button
+            type="button"
+            className="diagram-pane-export"
+            title={exportLabel}
+            aria-label={exportLabel}
+            onClick={onExportSvg}
+            disabled={exportDisabled}
+            style={{ flex: "0 0 auto", padding: "2px 7px", fontSize: "11px" }}
+          >
+            SVG
+          </button>
+        )}
+      </div>
       <StructureDiagram
         {...diagramProps}
         scrollSyncId={syncId}
@@ -156,12 +162,6 @@ function ArchitectureTab({
   const [exportStatus, setExportStatus] = useState(null);
   const exportTimer = useRef(null);
   useEffect(() => () => { if (exportTimer.current) clearTimeout(exportTimer.current); }, []);
-  const runExport = () => {
-    const status = downloadSvg(structure);
-    setExportStatus(status);
-    if (exportTimer.current) clearTimeout(exportTimer.current);
-    exportTimer.current = setTimeout(() => setExportStatus(null), 2600);
-  };
   useEffect(() => {
     if (!canvasFocus) return undefined;
     const previousOverflow = document.body.style.overflow;
@@ -294,6 +294,37 @@ function ArchitectureTab({
   // M11-P1-3：η 披露——vector/SFU 路固定 1.0，滑块不作用于它（见 ui.js 注释）
   const etaNote = etaDisclosureModel({ english });
   const sharedLayout = useSharedDiagramLayout({ structure, expandedGroups, focusPath });
+  const primaryLabel = scenarioLabel(ui.base, primaryScenario, language);
+  const compareActive = Boolean(compareScenario && compareLensResult?.ok);
+  const compareLabel = compareActive
+    ? scenarioLabel(comparisonMode === COMPARISON_MODE.CHIP ? ui.chipComparison : ui.planComparison, compareScenario, language)
+    : "";
+  const exportPaneSvg = ({ paneNodeLens, label, filenameSuffix = "" }) => {
+    const theme = typeof document !== "undefined" && document.querySelector(".detail-page.theme-dark")
+      ? "dark"
+      : "light";
+    const status = downloadSvg(structure, sharedLayout?.graph, {
+      title: structure?.summary?.model_family || structure?.summary?.model_type || "model",
+      scenarioLabel: label,
+      theme,
+      language,
+      nodeLens: paneNodeLens,
+      activeLenses,
+      comparisonPaths: compareActive ? flipPaths : undefined,
+      selectedPath,
+      matchedPaths,
+      searchActive,
+      filenameSuffix,
+    });
+    setExportStatus(status);
+    if (exportTimer.current) clearTimeout(exportTimer.current);
+    exportTimer.current = setTimeout(() => setExportStatus(null), 2600);
+  };
+  const runExport = () => exportPaneSvg({
+    paneNodeLens: nodeLens,
+    label: compareActive ? primaryLabel : undefined,
+    filenameSuffix: "",
+  });
   const diagramProps = {
     structure,
     sharedLayout,
@@ -399,18 +430,32 @@ function ArchitectureTab({
       {structure && nodeLensResult && !nodeLensResult.ok && <div className="cost-plan-error">{t(language, "coverage.baseInvalid", { errors: formatIssues(language, nodeLensResult.errors) })}</div>}
       {structure && compareLensResult && !compareLensResult.ok && <div className="cost-plan-error">{t(language, "coverage.compareInvalid", { errors: formatIssues(language, compareLensResult.errors) })}</div>}
       {compareScenario && compareLensResult?.ok && <div className={`lens-flips${flips.length === 0 ? " empty" : ""}`}>{flips.length > 0 ? <>{english ? "Bound flips: " : "瓶颈类型翻转："}{flips.length} {english ? "nodes" : "个节点"}（{flips.slice(0, 4).map((flip) => `${flip.primary}→${flip.secondary}`).join(english ? ", " : "、")}{flips.length > 4 ? "…" : ""}）</> : (english ? "No bound flips under the current conditions" : "当前条件下没有瓶颈类型翻转")}</div>}
-      {structure ? (compareScenario && compareLensResult?.ok ? <div className="diagram-compare">
+      {structure ? (compareActive ? <div className="diagram-compare">
         <DiagramPane
-          label={scenarioLabel(ui.base, primaryScenario, language)}
+          label={primaryLabel}
           syncId="primary"
+          exportLabel={`${ui.exportSvg} (${ui.base})`}
+          exportDisabled={!sharedLayout?.graph}
+          onExportSvg={() => exportPaneSvg({
+            paneNodeLens: nodeLens,
+            label: primaryLabel,
+            filenameSuffix: "-primary",
+          })}
           {...diagramProps}
           nodeLens={nodeLens}
           comparisonPaths={flipPaths}
           onHoverPathChange={setDiagramHoveredPath}
         />
         <DiagramPane
-          label={scenarioLabel(comparisonMode === COMPARISON_MODE.CHIP ? ui.chipComparison : ui.planComparison, compareScenario, language)}
+          label={compareLabel}
           syncId="compare"
+          exportLabel={`${ui.exportSvg} (${comparisonMode === COMPARISON_MODE.CHIP ? ui.chipComparison : ui.planComparison})`}
+          exportDisabled={!sharedLayout?.graph}
+          onExportSvg={() => exportPaneSvg({
+            paneNodeLens: compareNodeLens,
+            label: compareLabel,
+            filenameSuffix: "-compare",
+          })}
           {...diagramProps}
           nodeLens={compareNodeLens}
           comparisonPaths={flipPaths}

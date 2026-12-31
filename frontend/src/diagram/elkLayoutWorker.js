@@ -23,7 +23,15 @@ self.onmessage = async (event) => {
   }
   const { id, graph } = event.data;
   try {
-    const data = await layoutWithSubgraphReuse(graph, (input) => solve(event.data, input));
+    const data = await layoutWithSubgraphReuse(graph, (input) => solve(event.data, input), {
+      onFallback: ({ errorMessage, fallbackMs, fallbackCount }) => {
+        if (typeof console !== "undefined" && typeof console.warn === "function") {
+          console.warn(
+            `[elkLayoutWorker] subgraph reuse fallback #${fallbackCount} (${fallbackMs.toFixed(1)}ms): ${errorMessage}`,
+          );
+        }
+      },
+    });
     postMessage.call(self, { id, data }, [
       data.nodeIds.buffer,
       data.boxes.buffer,

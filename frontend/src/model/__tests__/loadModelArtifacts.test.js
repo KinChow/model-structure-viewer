@@ -10,7 +10,7 @@ function shardFile(name, tensors, webkitRelativePath = "") {
   const header = Buffer.from(json.padEnd(Math.ceil(json.length / 8) * 8));
   const size = Buffer.alloc(8);
   size.writeBigUInt64LE(BigInt(header.length));
-  const file = new File([size, header], name);
+  const file = new File([size, header, Buffer.alloc(Math.max(0, ...Object.values(tensors).map(t => t.data_offsets?.[1] ?? 0)))], name);
   if (webkitRelativePath) {
     Object.defineProperty(file, "webkitRelativePath", { value: webkitRelativePath });
   }

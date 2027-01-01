@@ -1,0 +1,23 @@
+{
+  "generated": "Pinned safetensors headers verified against the published shard index",
+  "source": "https://huggingface.co/inclusionAI/Ling-3.3-flash/resolve/074dfaeb977591ddd9a86e813f3426e76ac070cc/model.safetensors.index.json",
+  "revision": "074dfaeb977591ddd9a86e813f3426e76ac070cc",
+  "method": "range-verified",
+  "tensor_count": 211321,
+  "shard_count": 53,
+  "mtp_tensor_count": 0,
+  "parameterTotal": 564499611088,
+  "parameterCount": {
+    "BF16": 2050243440,
+    "F32": 34882144,
+    "F8_E4M3": 562414485504
+  },
+  "storageBytes": 566654500960,
+  "logicalParameterTotal": 564465283888,
+  "logicalParameterCount": {
+    "BF16": 2050243440,
+    "F32": 554944,
+    "F8_E4M3": 562414485504
+  },
+  "parameterTotalKind": "storage-elements"
+}

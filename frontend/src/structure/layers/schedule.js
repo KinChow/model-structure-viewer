@@ -57,16 +57,28 @@ function dsaIndexerSchedule(config, layers) {
     return Array.from({ length: layers || pattern.length }, (_, index) =>
       String(pattern[index] || "").toUpperCase() === "S" ? "reuse" : "compute");
   }
-  const frequency = firstNumber(config, ["index_topk_freq"]) ?? 1;
-  const offset = firstNumber(config, ["index_skip_topk_offset"]) ?? 2;
+  const dsaConfig = typeof config?.dsa_config === "object" && config.dsa_config ? config.dsa_config : null;
+  const dsaLayers = Array.isArray(dsaConfig?.dsa_layers) ? new Set(dsaConfig.dsa_layers) : null;
+  const frequency = firstNumber(config, ["index_topk_freq"]) ?? firstNumber(dsaConfig, ["index_topk_freq"]) ?? 1;
+  const offset = firstNumber(config, ["index_skip_topk_offset"]) ?? firstNumber(dsaConfig, ["index_skip_topk_offset"]) ?? 2;
+  if (dsaLayers && dsaLayers.size > 0 && layers) {
+    let rank = 0;
+    return Array.from({ length: layers }, (_, index) => {
+      if (!dsaLayers.has(index + 1)) return null;
+      const mode = Math.max(rank - offset + 1, 0) % frequency === 0 ? "compute" : "reuse";
+      rank += 1;
+      return mode;
+    });
+  }
   return Array.from({ length: layers || 0 }, (_, index) =>
     Math.max(index - offset + 1, 0) % frequency === 0 ? "compute" : "reuse");
 }
 
-function attentionKindForLayerType(layerType, useQsa = false) {
+function attentionKindForLayerType(layerType, useQsa = false, hasKvLora = false) {
   const kind = String(layerType || "").toLowerCase();
   if (kind.includes("linear") || kind.includes("kda") || kind.includes("delta")) return "linear";
-  if (kind.includes("deepseek") || kind.includes("mla") || kind.includes("sparse")) return useQsa ? "qsa" : "mla";
+  if (kind.includes("sliding")) return hasKvLora ? "mla" : "gqa";
+  if (kind.includes("indexed") || kind.includes("deepseek") || kind.includes("mla") || kind.includes("sparse")) return useQsa ? "qsa" : "mla";
   return kind.includes("full") && useQsa ? "qsa" : "gqa";
 }
 
@@ -76,7 +88,14 @@ function explicitAttentionSchedule(config, layers) {
   //   index_topk + kv_lora_rank 存在  -> DSA over MLA
   //   attn_output_gate 为真           -> 带输出门的 full attention（qwen35_full）
   if (Array.isArray(config?.compress_ratios) && config.compress_ratios.length > 0) {
-    return Array.from({ length: layers || config.compress_ratios.length }, () => "dsv4");
+    const ratios = config.compress_ratios;
+    return Array.from({ length: layers || ratios.length }, (_, index) =>
+      Number(ratios[index] ?? 0) < 0 ? "qsa" : "dsv4");
+  }
+  const hasLayerGroupSize = Array.isArray(config?.layer_group_size) && config.layer_group_size.length > 0;
+  if (hasLayerGroupSize) {
+    const useSparse = firstNumber(config, ["index_topk"]) != null && firstNumber(config, ["kv_lora_rank"]) != null;
+    return config.layer_group_size.map((flag) => (flag === 1 ? "linear" : (useSparse ? "qsa" : "mla")));
   }
   if (firstNumber(config, ["index_topk"]) != null
     && firstNumber(config, ["kv_lora_rank"]) != null
@@ -87,9 +106,10 @@ function explicitAttentionSchedule(config, layers) {
   const layerTypes = config?.layer_types;
   const useQsa = firstNumber(config, ["index_n_heads", "indexer_n_heads"]) != null
     || firstNumber(config, ["index_topk", "indexer_budget"]) != null;
+  const hasKvLora = (firstNumber(config, ["kv_lora_rank"]) || 0) > 0;
   if (Array.isArray(layerTypes) && layerTypes.length > 0) {
     return layerTypes.map((layerType) => {
-      const kind = attentionKindForLayerType(layerType, useQsa);
+      const kind = attentionKindForLayerType(layerType, useQsa, hasKvLora);
       return hasOutputGate && kind === "gqa" && String(layerType).toLowerCase().includes("full")
         ? "qwen35_full"
         : kind;
@@ -99,9 +119,16 @@ function explicitAttentionSchedule(config, layers) {
   if (linearConfig && layers) {
     const full = new Set(Array.isArray(linearConfig.full_attn_layers) ? linearConfig.full_attn_layers : []);
     const linear = new Set(Array.isArray(linearConfig.kda_layers) ? linearConfig.kda_layers : []);
+    const dsa = new Set(Array.isArray(config?.dsa_config?.dsa_layers) ? config.dsa_config.dsa_layers : []);
+    for (const layerNumber of dsa) {
+      if (linear.has(layerNumber)) {
+        throw new Error(`Invalid hybrid attention schedule: layer ${layerNumber} appears in both kda_layers and dsa_layers`);
+      }
+    }
     return Array.from({ length: layers }, (_, index) => {
       const layerNumber = index + 1;
       if (linear.has(layerNumber)) return "linear";
+      if (dsa.has(layerNumber)) return "qsa";
       if (full.has(layerNumber)) return "mla";
       return "gqa";
     });
@@ -144,12 +171,23 @@ export function indexerScheduleOf(config) {
   const text = textConfigOf(config);
   const layers = layerCountOf(config);
   if (Array.isArray(source.indexerSchedule)) return source.indexerSchedule;
-  const hasTopk = (firstNumber(text, ["index_topk"]) ?? firstNumber(source, ["index_topk"])) != null;
-  const kpool = firstNumber(text, ["index_kpool"]) ?? firstNumber(source, ["index_kpool"]) ?? 1;
-  const compressLen = Array.isArray(text?.compress_ratios)
-    ? text.compress_ratios.length
-    : (source?.compress_ratios || []).length;
-  if (!hasTopk || kpool > 1 || compressLen) return undefined;
+  const dsaConfig = text?.dsa_config ?? source?.dsa_config;
+  const hasTopk = (firstNumber(text, ["index_topk"]) ?? firstNumber(dsaConfig, ["index_topk"]) ?? firstNumber(source, ["index_topk"])) != null;
+  const kpool = firstNumber(text, ["index_kpool"]) ?? firstNumber(dsaConfig, ["index_kpool"]) ?? firstNumber(source, ["index_kpool"]) ?? 1;
+  const compressRatios = Array.isArray(text?.compress_ratios)
+    ? text.compress_ratios
+    : (Array.isArray(source?.compress_ratios) ? source.compress_ratios : []);
+  if (!hasTopk || kpool > 1) return undefined;
+  if (compressRatios.length > 0) {
+    if (!compressRatios.some((value) => Number(value) < 0)) return undefined;
+    return compressRatios.map((value) => (Number(value) < 0 ? "compute" : null));
+  }
+  if (Array.isArray(text?.layer_group_size) && text.layer_group_size.length > 0) {
+    return text.layer_group_size.map((flag) => (flag === 0 ? "compute" : null));
+  }
+  if (Array.isArray(text?.layer_types) && text.layer_types.some((t) => String(t).toLowerCase().includes("sliding"))) {
+    return text.layer_types.map((t) => (String(t).toLowerCase().includes("sliding") ? null : "compute"));
+  }
   return dsaIndexerSchedule(text, layers) ?? dsaIndexerSchedule(source, layers);
 }
 
@@ -166,9 +204,9 @@ export function isIndexShareConfig(config) {
 }
 
 /** shared 层复用紧邻其前的最后一个 full 层生成的 top-k index。 */
-export function indexShareSourceLayerOf(config, index) {
+export function indexShareSourceLayerOf(config, index, precomputedSchedule = null) {
   if (!isIndexShareConfig(config)) return null;
-  const schedule = indexerScheduleOf(config);
+  const schedule = Array.isArray(precomputedSchedule) ? precomputedSchedule : indexerScheduleOf(config);
   if (!Array.isArray(schedule) || schedule[index] !== "reuse") return null;
   for (let source = index - 1; source >= 0; source -= 1) {
     if (schedule[source] === "compute") return source;

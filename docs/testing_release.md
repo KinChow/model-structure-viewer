@@ -127,7 +127,7 @@ API 验证必须包含正常请求和错误请求；响应应为合法 JSON，�
 
 ## 7. 浏览器验证
 
-`npm --prefix frontend run test:e2e`（`verify:page` 为兼容别名）会启动隔离 Vite 服务，并在桌面/移动 Chrome 中验证当前 React Flow 页面。全量 60 模型展开回归在桌面运行；`framework-accounting.spec.js` 在桌面和移动端分别扫描全部 60 模型的成本、账本和图可见性。移动端另覆盖代表家族与纯前端边界用例；成本扫描不等同于全量展开验证。
+`npm --prefix frontend run test:e2e`（`verify:page` 为兼容别名）会启动隔离 Vite 服务，并在桌面/移动 Chrome 中验证当前 React Flow 页面。全量目录内置模型（随 `models/catalog.json` 动态扩展，现 75 个）展开回归在桌面运行；`framework-accounting.spec.js` 在桌面和移动端分别扫描全部目录模型的成本、账本和图可见性。移动端另覆盖代表家族与纯前端边界用例；成本扫描不等同于全量展开验证。
 
 浏览器验收至少覆盖：
 

@@ -323,7 +323,7 @@ bytes 差额 == 驻留中间量，`__tests__/identities.test.js` 容差 0）。
 
 > 生成物（`scripts/gen-cost-counts.mjs`，勿手改）：逐条 = FORMULAS 注册表；`分类`/三分量
 > 由单元探针（形状全 1，同 counts.test.js）判定。符号 bytes 公式见上方 F1–F9；复合节点
-> 分解见「复合节点」表。共 **60** 条。
+> 分解见「复合节点」表。共 **62** 条。
 
 | 条目 | group | 分类 | matrix | vector | sfu | bytes |
 |---|---|---|---|---|---|---|
@@ -354,6 +354,8 @@ bytes 差额 == 驻留中间量，`__tests__/identities.test.js` 容差 0）。
 | `linear` | gemm | 计算+访存 | ✓ | 0 | 0 | ✓ |
 | `linear_attention` | mamba | 计算+访存 | ✓ | ✓ | ✓ | ✓ |
 | `linear_attention_gate` | attention | 仅访存 | 0 | ✓ | ✓ | ✓ |
+| `loop_region_gate` | elementwise | 计算+访存 | ✓ | ✓ | ✓ | ✓ |
+| `lse_merge` | attention | 仅访存 | 0 | ✓ | ✓ | ✓ |
 | `matmul` | gemm | 计算+访存 | ✓ | 0 | 0 | ✓ |
 | `mhc_contract` | elementwise | 分解 | 复合 | 复合 | 复合 | 复合 |
 | `mhc_fused_post_pre` | elementwise | 分解 | 复合 | 复合 | 复合 | 复合 |

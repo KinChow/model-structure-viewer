@@ -1922,3 +1922,22 @@ label {
 .manual-chip-backdrop.theme-light .manual-chip-cancel { border-color: #cbd6e0; color: #657386; }
 .manual-chip-backdrop :is(button, input):focus-visible { outline: 2px solid #f4ab52; outline-offset: 2px; }
 .manual-chip-backdrop.theme-light :is(button, input):focus-visible { outline-color: #3178b7; }
+
+.diagram-panel { position: relative; }
+.diagram-panel .toolbar-actions { flex-wrap: wrap; }
+.diagram-panel .toolbar-actions button:disabled { opacity: .45; }
+.diagram-panel .toolbar-actions button[aria-expanded="true"],
+.model-tree button[aria-current="true"] { color: #df962c; }
+.explorer-host, .explorer-host iframe { border: 0; display: block; width: 100%; min-height: 480px; height: 70vh; }
+.model-tree { position: absolute; top: 58px; left: 0; width: min(310px, 95%); max-height: 52vh; overflow: auto;
+  z-index: 8; padding: 10px; border: 1px solid #526277; border-radius: 8px; background: #162231; box-shadow: 0 8px 24px #0003; }
+.theme-light .model-tree { background: #fff; }
+.model-tree ul { list-style: none; padding-left: 12px; }
+.model-tree > ul { padding: 0; }
+.model-tree button { color: inherit; background: transparent; border: 0; padding: 6px; cursor: pointer; text-align: left; }
+.model-tree button:hover { background: #7297b626; }
+@media (min-width: 961px) {
+  .detail-page .detail-main:not(.cost-open) .diagram-frame { min-height: max(420px, 70vh); }
+  .detail-page .detail-main:not(.cost-open) .diagram-panel { flex-shrink: 0; }
+  .detail-page .detail-main:not(.cost-open) .diagram-compare-pane .diagram-frame { min-height: 420px; }
+}

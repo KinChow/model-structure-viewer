@@ -125,3 +125,10 @@ export function multimodalDecoderNetwork(resolved, normalized, { draft } = {}) {
   ];
   return networkSpecWithDraft("model", resolved.architecture || normalized.modelType || "Model", resolved.architecture, children, draft, {}, entry);
 }
+
+/** Shared text/multimodal entry point for decoder families with optional vision tower. */
+export function assembleDecoderModel(resolved, normalized, opts = {}) {
+  return normalized.hasVision
+    ? multimodalDecoderNetwork(resolved, normalized, opts)
+    : textDecoderNetwork(resolved, normalized, opts);
+}

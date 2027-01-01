@@ -112,11 +112,13 @@ def clear_structure_cache() -> None:
 
 def _get_cached_structure(cache_key: str) -> ModelStructure | None:
     with _STRUCTURE_CACHE_LOCK:
+        if not _structure_cache_size():
+            return None
         cached = _STRUCTURE_CACHE.get(cache_key)
         if cached is None:
             return None
         _STRUCTURE_CACHE.move_to_end(cache_key)
-        return cached
+        return cached.model_copy(deep=True)
 
 
 def _put_cached_structure(cache_key: str, structure: ModelStructure) -> ModelStructure:
@@ -124,7 +126,7 @@ def _put_cached_structure(cache_key: str, structure: ModelStructure) -> ModelStr
     if limit <= 0:
         return structure
     with _STRUCTURE_CACHE_LOCK:
-        _STRUCTURE_CACHE[cache_key] = structure
+        _STRUCTURE_CACHE[cache_key] = structure.model_copy(deep=True)
         _STRUCTURE_CACHE.move_to_end(cache_key)
         while len(_STRUCTURE_CACHE) > limit:
             _STRUCTURE_CACHE.popitem(last=False)

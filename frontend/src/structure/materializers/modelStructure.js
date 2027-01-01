@@ -83,7 +83,7 @@ export function materializeModelStructure(ir) {
     ? logicalParameterSummaryFromTensors(rawTruth.tensors, quant)
     : null;
   const logicalParameterTotal = rawTruth
-    ? logicalParameterTotalFromHeader(rawTruth, quant)
+    ? logicalParameterTotalFromHeader(rawTruth, quant, { roleSummary: logicalRoleSummary })
     : null;
   const truth = rawTruth
     ? {

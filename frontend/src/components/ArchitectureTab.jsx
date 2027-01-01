@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import ModelTree from "../diagram/ModelTree";
+import ExplorerPane from "../diagram/renderers/ExplorerPane";
 import StructureDiagram from "../diagram/ReactFlowStructureDiagram";
 import { useSharedDiagramLayout } from "../diagram/useSharedDiagramLayout.js";
 import EmptyState from "./EmptyState";
@@ -160,6 +162,8 @@ function ArchitectureTab({
   const [formulaOpen, setFormulaOpen] = useState(false);
   const scrollSync = useMemo(() => ({ group: new Map() }), []);
   const advancedOpen = !compactControls;
+  const [treeOpen, setTreeOpen] = useState(false);
+  const [explorerOpen, setExplorerOpen] = useState(false);
   const [canvasFocus, setCanvasFocus] = useState(false);
   const exitCanvasFocus = useCallback(() => setCanvasFocus(false), []);
   const [exportStatus, setExportStatus] = useState(null);
@@ -237,7 +241,203 @@ function ArchitectureTab({
   const flipPaths = useMemo(() => new Set(flips.map((flip) => flip.path)), [flips]);
   const sharedHoveredPath = formulaHoveredPath ?? diagramHoveredPath;
   const activeFormulaPath = sharedHoveredPath ?? selectedPath;
-  const ui = language === "en" ? {
+  const ui = diagramLabels(language);
+  // M11-P1-3：η 披露——vector/SFU 路固定 1.0，滑块不作用于它（见 ui.js 注释）
+  const etaNote = etaDisclosureModel({ english });
+
+  const primaryLabel = scenarioLabel(ui.base, primaryScenario, language);
+  const compareActive = Boolean(compareScenario && compareLensResult?.ok);
+  const showingExplorer = explorerOpen && !compareActive;
+  const sharedLayout = useSharedDiagramLayout({ structure: showingExplorer ? null : structure, expandedGroups, focusPath });
+  const compareLabel = compareActive
+    ? scenarioLabel(comparisonMode === COMPARISON_MODE.CHIP ? ui.chipComparison : ui.planComparison, compareScenario, language)
+    : "";
+  const exportPaneSvg = ({ paneNodeLens, label, filenameSuffix = "" }) => {
+    const theme = typeof document !== "undefined" && document.querySelector(".detail-page.theme-dark")
+      ? "dark"
+      : "light";
+    const status = downloadSvg(structure, sharedLayout?.graph, {
+      title: structure?.summary?.model_family || structure?.summary?.model_type || "model",
+      scenarioLabel: label,
+      theme,
+      language,
+      nodeLens: paneNodeLens,
+      activeLenses,
+      comparisonPaths: compareActive ? flipPaths : undefined,
+      selectedPath,
+      matchedPaths,
+      searchActive,
+      filenameSuffix,
+    });
+    setExportStatus(status);
+    if (exportTimer.current) clearTimeout(exportTimer.current);
+    exportTimer.current = setTimeout(() => setExportStatus(null), 2600);
+  };
+  const runExport = () => exportPaneSvg({
+    paneNodeLens: nodeLens,
+    label: compareActive ? primaryLabel : undefined,
+    filenameSuffix: "",
+  });
+  const diagramProps = {
+    structure,
+    sharedLayout,
+    zoom,
+    fitNonce,
+    selectedPath,
+    matchedPaths,
+    expandedGroups,
+    externalHoveredPath: sharedHoveredPath,
+    searchActive,
+    onSelectNode,
+    onFit,
+    activeLenses,
+    focusMode: canvasFocus,
+    onExitFocus: exitCanvasFocus,
+    scrollSync,
+    language,
+    focusPath,
+    onFocusPathChange,
+  };
+  return (
+    <section className={`diagram-panel${canvasFocus ? " canvas-focus" : ""}`}>
+      <div className="panel-toolbar">
+        <h2>
+          {ui.architecture}
+          {searchActive && (
+            <span className="hit-count inline"> · {english ? `${hitCount} match${hitCount === 1 ? "" : "es"}` : `${hitCount} 个匹配`}</span>
+          )}
+        </h2>
+        <div className="toolbar-actions">
+          <button type="button" aria-label={english ? "Back" : "后退"} disabled={!diagram.back} onClick={diagram.back}>←</button>
+          <button type="button" aria-label={english ? "Forward" : "前进"} disabled={!diagram.forward} onClick={diagram.forward}>→</button>
+          <button type="button" aria-expanded={treeOpen} onClick={() => setTreeOpen(!treeOpen)}>{english ? "Model tree" : "模型树"}</button>
+          {!compareActive && <button type="button" aria-pressed={explorerOpen} onClick={() => setExplorerOpen(!explorerOpen)}>{explorerOpen ? "React Flow" : "Model Explorer β"}</button>}
+          <button type="button" onClick={() => setCanvasFocus((value) => !value)}>{canvasFocus ? ui.exitFocus : ui.focus}</button>
+          {!showingExplorer && (focusPath || focusTopLevelPath(selectedPath)) && <button type="button" onClick={() => onFocusPathChange?.(focusPath ? null : focusTopLevelPath(selectedPath))}>{focusPath ? ui.closeModule : ui.openModule}</button>}
+          {costAvailable && advancedOpen && <div className="toolbar-analysis" aria-label={ui.analysis}>
+          {!compactControls && <label className="lens-control">GPU<select value={chip?.id || ""} onChange={(event) => changeChip(event.target.value)}>{chips.map((entry) => <option key={entry.id} value={entry.id}>{chipOptionText(entry)}</option>)}</select></label>}
+          {!compactControls && <>
+            {activeMode === "pd" && <label className="lens-control">{ui.phase}<select value={phase} onChange={(event) => changePhase(event.target.value)}><option value="prefill">Prefill</option><option value="decode">Decode</option></select></label>}
+            <label className="lens-control">TP<input type="number" min="1" value={plan.tp} onChange={(event) => updatePlan({ ...plan, tp: Math.max(1, Number(event.target.value) || 1) })} /></label>
+            <label className="lens-control">EP<input type="number" min="1" value={plan.ep} onChange={(event) => updatePlan({ ...plan, ep: Math.max(1, Number(event.target.value) || 1) })} /></label>
+            <label className="lens-control">{ui.attention}<select value={plan.attnMode} onChange={(event) => updatePlan({ ...plan, attnMode: event.target.value })}><option value="tp">TP</option><option value="dp">DP</option></select></label>
+          </>}
+          <div className="lens-mode-switch" role="group" aria-label={ui.compare}>
+            <span>{ui.compare}</span>
+            {[
+              [COMPARISON_MODE.OFF, ui.off],
+              [COMPARISON_MODE.CHIP, ui.chip],
+              [COMPARISON_MODE.PLAN, ui.plan],
+            ].map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                className={comparisonMode === mode ? "active" : ""}
+                aria-pressed={comparisonMode === mode}
+                onClick={() => {
+                  changeComparisonMode(mode);
+                  setDiagramHoveredPath(null);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {comparisonMode === COMPARISON_MODE.CHIP && <label className="lens-control">{ui.compareChip}<select value={candidateChip?.id || ""} onChange={(event) => changeCompareChip(event.target.value)}>{chips.map((entry) => <option key={entry.id} value={entry.id}>{chipOptionText(entry)}</option>)}</select></label>}
+          {comparisonMode === COMPARISON_MODE.PLAN && <label className="lens-control">{ui.compareTp}<input type="number" min="1" value={comparePlan.tp} onChange={(event) => changeComparePlan({ ...comparePlan, tp: Math.max(1, Number(event.target.value) || 1) })} /></label>}
+          {comparisonMode === COMPARISON_MODE.PLAN && <label className="lens-control">{ui.compareEp}<input type="number" min="1" value={comparePlan.ep} onChange={(event) => changeComparePlan({ ...comparePlan, ep: Math.max(1, Number(event.target.value) || 1) })} /></label>}
+          {comparisonMode === COMPARISON_MODE.PLAN && <label className="lens-control">{ui.compareAttention}<select value={comparePlan.attnMode} onChange={(event) => changeComparePlan({ ...comparePlan, attnMode: event.target.value })}><option value="tp">TP</option><option value="dp">DP</option></select></label>}
+          <label className="lens-control">{ui.flops}<input type="number" min="0.1" max="1" step="0.05" value={efficiency.flops} onChange={(event) => changeEfficiency({ ...efficiency, flops: Math.min(1, Math.max(0.1, Number(event.target.value) || 0.7)) })} /></label>
+          <label className="lens-control">{ui.hbm}<input type="number" min="0.1" max="1" step="0.05" value={efficiency.hbm} onChange={(event) => changeEfficiency({ ...efficiency, hbm: Math.min(1, Math.max(0.1, Number(event.target.value) || 0.9)) })} /></label>
+          <label className="lens-control">{ui.comm}<input type="number" min="0.1" max="1" step="0.05" value={efficiency.intra_node_comm} onChange={(event) => changeEfficiency({ ...efficiency, intra_node_comm: Math.min(1, Math.max(0.1, Number(event.target.value) || 0.8)) })} /></label>
+          <span className="lens-eta-note" title={etaNote.detail}>{etaNote.short}</span>
+          {!compactControls && <ManualChipForm language={language} onAdd={(entry) => { onAddChip?.(entry); changeChip(entry.id); }} />}
+          </div>}
+          {compactControls && !showingExplorer && <>
+            <button type="button" onClick={onExpandAllGroups}>{ui.expandAll}</button>
+            <button type="button" onClick={onCollapseAllGroups}>{ui.collapseAll}</button>
+          </>}
+          <button type="button" title={ui.exportSvg} aria-label={ui.exportSvg} onClick={runExport} disabled={!sharedLayout?.graph}>
+            {ui.exportSvg}
+          </button>
+          {exportStatus && <span className="export-status" role="status" aria-live="polite">{exportStatus === "ok" ? ui.exportOk : exportStatus === "empty" ? ui.exportEmpty : ui.exportFail}</span>}
+        </div>
+      </div>
+      {costAvailable && <div className="diagram-lens-status" aria-label="Active Cost Lens">
+        <span className="lens-status-mode">{activeMode === "pd" ? "PD" : english ? "Centralized" : "集中式"}</span>
+        <span>{chip?.name || "Unknown GPU"}</span>
+        {activeMode === "pd" && <span>{phase}</span>}
+        <span>{activeNodes?.[activeMode === "pd" ? phase : "centralized"] || 1} {activeNodes?.[activeMode === "pd" ? phase : "centralized"] === 1 ? (english ? "node" : "节点") : (english ? "nodes" : "节点")} × {gpusPerNode} GPU</span>
+        <span>TP{plan.tp} / PP{plan.pp || 1} / EP{plan.ep} / DP{plan.dp || 1}</span>
+        <span>{english ? "Cost Lens" : "成本 Lens"}: {["compute", "memory", "vram"].filter((id) => activeLenses.has(id)).map((id) => id === "vram" ? "VRAM" : id === "memory" ? (english ? "Memory traffic" : "访存流量") : "Compute").join(" · ") || "None"}</span>
+      </div>}
+      <div className="diagram-legend" aria-label={language === "en" ? "Node and edge legend" : "节点与连线图例"}>{[["model", language === "en" ? "Container" : "容器"], ["embedding", "Embedding"], ["attention", "Attention"], ["mlp", "MLP / MoE"], ["output", language === "en" ? "Output" : "输出"]].map(([kind, label]) => <span key={kind}><i className={`legend-dot ${kind}`} />{label}</span>)}<span><i className="legend-frame structure" />{language === "en" ? "Structure containers" : "结构容器"}</span><span><i className="legend-line dataflow" />{language === "en" ? "Data flow" : "数据流"}</span><span><i className="legend-line selected-path" />{language === "en" ? "Selected path" : "选中路径"}</span><span><i className="legend-dot selected-node" />{language === "en" ? "Path nodes" : "路径节点"}</span></div>
+      {formulaLinks.length > 0 && <div className={`formula-strip${formulaOpen ? " is-open" : ""}`} aria-label={language === "en" ? "Formula index" : "公式索引"}>
+        <button type="button" className="formula-strip-toggle" aria-expanded={formulaOpen} aria-controls="formula-index-items" onClick={() => setFormulaOpen((value) => !value)}>
+          <span className="formula-strip-label">{language === "en" ? "Formula index" : "公式索引"}</span>
+          <span className="formula-strip-count">{formulaLinks.length}</span>
+          {activeFormulaPath && <span className="formula-strip-active">{formulaLinks.find((link) => link.path === activeFormulaPath)?.formulaId || "linked"}</span>}
+          <span className="formula-strip-chevron" aria-hidden="true">{formulaOpen ? "−" : "+"}</span>
+        </button>
+        <div id="formula-index-items" className="formula-strip-links" hidden={!formulaOpen}>{formulaLinks.map((link) => <button key={link.path} data-node-path={link.path} className={activeFormulaPath === link.path ? "active" : ""} aria-pressed={activeFormulaPath === link.path} title={language === "en" ? formulaExplanation(link.formulaId, link.formulaId) : (link.explanation || link.formulaId)} onMouseEnter={() => setFormulaHoveredPath(link.path)} onMouseLeave={() => setFormulaHoveredPath(null)} onClick={() => onSelectNode?.(link.path)}>{link.formulaId}</button>)}</div>
+      </div>}
+      {/* M11-P1-1：coverage 行移出 compactControls 条件——compact 态此前永不渲染，
+          芯片缺项与"跨节点偏乐观"警告全部丢失（DetailWorkspace 恒传 compactControls）。 */}
+      {chip && <div className="lens-coverage"><b>{chip.name}</b>{coverage.missing.length > 0 && <span>{t(language, "coverage.missing")}{coverage.missing.join(english ? ", " : "、")}</span>}{coverage.warnings.map((warning, index) => <span key={issueKey(warning, index)}>{coverageWarningText(warning, language)}</span>)}{chip.source?.startsWith("http") && <a href={chip.source} target="_blank" rel="noreferrer">{t(language, "coverage.specSource")}</a>}{(english ? chip.notes_en : chip.notes)?.filter(Boolean).map((note, index) => <span key={`chip-note-${index}`} className="lens-note">{note}</span>)}{comparisonMode === COMPARISON_MODE.CHIP && compareScenario?.chip && compareCoverage && <><b>{compareScenario.chip.name}</b>{compareCoverage.missing.length > 0 && <span>{t(language, "coverage.missing")}{compareCoverage.missing.join(english ? ", " : "、")}</span>}{compareCoverage.warnings.map((warning, index) => <span key={`${compareScenario.chip.id}-${issueKey(warning, index)}`}>{coverageWarningText(warning, language)}</span>)}{compareScenario.chip.source?.startsWith("http") && <a href={compareScenario.chip.source} target="_blank" rel="noreferrer">{t(language, "coverage.specSource")}</a>}{(english ? compareScenario.chip.notes_en : compareScenario.chip.notes)?.filter(Boolean).map((note, index) => <span key={`cmp-note-${index}`} className="lens-note">{note}</span>)}</>}</div>}
+      {structure && nodeLensResult && !nodeLensResult.ok && <div className="cost-plan-error">{t(language, "coverage.baseInvalid", { errors: formatIssues(language, nodeLensResult.errors) })}</div>}
+      {structure && compareLensResult && !compareLensResult.ok && <div className="cost-plan-error">{t(language, "coverage.compareInvalid", { errors: formatIssues(language, compareLensResult.errors) })}</div>}
+      {compareScenario && compareLensResult?.ok && <div className={`lens-flips${flips.length === 0 ? " empty" : ""}`}>{flips.length > 0 ? <>{english ? "Bound flips: " : "瓶颈类型翻转："}{flips.length} {english ? "nodes" : "个节点"}（{flips.slice(0, 4).map((flip) => `${flip.primary}→${flip.secondary}`).join(english ? ", " : "、")}{flips.length > 4 ? "…" : ""}）</> : (english ? "No bound flips under the current conditions" : "当前条件下没有瓶颈类型翻转")}</div>}
+      {treeOpen && structure && <ModelTree graph={structure.graph} selected={selectedPath} onSelect={onSelectNode} english={english} />}
+      {structure ? (compareActive ? <div className="diagram-compare">
+        <DiagramPane
+          label={primaryLabel}
+          syncId="primary"
+          exportLabel={`${ui.exportSvg} (${ui.base})`}
+          exportDisabled={!sharedLayout?.graph}
+          onExportSvg={() => exportPaneSvg({
+            paneNodeLens: nodeLens,
+            label: primaryLabel,
+            filenameSuffix: "-primary",
+          })}
+          {...diagramProps}
+          nodeLens={nodeLens}
+          comparisonPaths={flipPaths}
+          onHoverPathChange={setDiagramHoveredPath}
+        />
+        <DiagramPane
+          label={compareLabel}
+          syncId="compare"
+          exportLabel={`${ui.exportSvg} (${comparisonMode === COMPARISON_MODE.CHIP ? ui.chipComparison : ui.planComparison})`}
+          exportDisabled={!sharedLayout?.graph}
+          onExportSvg={() => exportPaneSvg({
+            paneNodeLens: compareNodeLens,
+            label: compareLabel,
+            filenameSuffix: "-compare",
+          })}
+          {...diagramProps}
+          nodeLens={compareNodeLens}
+          comparisonPaths={flipPaths}
+          onHoverPathChange={setDiagramHoveredPath}
+        />
+      </div> : explorerOpen ? <ExplorerPane graph={structure.graph} selectedPath={selectedPath}
+          onSelectNode={onSelectNode} nodeLens={nodeLens} language={language}/> : <StructureDiagram
+          {...diagramProps}
+          nodeLens={nodeLens}
+          onHoverPathChange={setDiagramHoveredPath}
+          onToggleGroup={onToggleGroup}
+          showGroupToggle
+        />)
+      : (
+        <EmptyState />
+      )}
+    </section>
+  );
+}
+
+export default ArchitectureTab;
+
+function diagramLabels(language) {
+  return language === "en" ? {
     architecture: "Architecture",
     analysis: "Analysis",
     hideAnalysis: "Hide analysis",
@@ -305,188 +505,4 @@ function ArchitectureTab({
     chipComparison: "芯片对比",
     planComparison: "方案对比",
   };
-  // M11-P1-3：η 披露——vector/SFU 路固定 1.0，滑块不作用于它（见 ui.js 注释）
-  const etaNote = etaDisclosureModel({ english });
-  const sharedLayout = useSharedDiagramLayout({ structure, expandedGroups, focusPath });
-  const primaryLabel = scenarioLabel(ui.base, primaryScenario, language);
-  const compareActive = Boolean(compareScenario && compareLensResult?.ok);
-  const compareLabel = compareActive
-    ? scenarioLabel(comparisonMode === COMPARISON_MODE.CHIP ? ui.chipComparison : ui.planComparison, compareScenario, language)
-    : "";
-  const exportPaneSvg = ({ paneNodeLens, label, filenameSuffix = "" }) => {
-    const theme = typeof document !== "undefined" && document.querySelector(".detail-page.theme-dark")
-      ? "dark"
-      : "light";
-    const status = downloadSvg(structure, sharedLayout?.graph, {
-      title: structure?.summary?.model_family || structure?.summary?.model_type || "model",
-      scenarioLabel: label,
-      theme,
-      language,
-      nodeLens: paneNodeLens,
-      activeLenses,
-      comparisonPaths: compareActive ? flipPaths : undefined,
-      selectedPath,
-      matchedPaths,
-      searchActive,
-      filenameSuffix,
-    });
-    setExportStatus(status);
-    if (exportTimer.current) clearTimeout(exportTimer.current);
-    exportTimer.current = setTimeout(() => setExportStatus(null), 2600);
-  };
-  const runExport = () => exportPaneSvg({
-    paneNodeLens: nodeLens,
-    label: compareActive ? primaryLabel : undefined,
-    filenameSuffix: "",
-  });
-  const diagramProps = {
-    structure,
-    sharedLayout,
-    zoom,
-    fitNonce,
-    selectedPath,
-    matchedPaths,
-    expandedGroups,
-    externalHoveredPath: sharedHoveredPath,
-    searchActive,
-    onSelectNode,
-    onFit,
-    activeLenses,
-    focusMode: canvasFocus,
-    onExitFocus: exitCanvasFocus,
-    scrollSync,
-    language,
-    focusPath,
-    onFocusPathChange,
-  };
-  return (
-    <section className={`diagram-panel${canvasFocus ? " canvas-focus" : ""}`}>
-      <div className="panel-toolbar">
-        <h2>
-          {ui.architecture}
-          {searchActive && (
-            <span className="hit-count inline"> · {english ? `${hitCount} match${hitCount === 1 ? "" : "es"}` : `${hitCount} 个匹配`}</span>
-          )}
-        </h2>
-        <div className="toolbar-actions">
-          <button type="button" onClick={() => setCanvasFocus((value) => !value)}>{canvasFocus ? ui.exitFocus : ui.focus}</button>
-          {(focusPath || focusTopLevelPath(selectedPath)) && <button type="button" onClick={() => onFocusPathChange?.(focusPath ? null : focusTopLevelPath(selectedPath))}>{focusPath ? ui.closeModule : ui.openModule}</button>}
-          {costAvailable && advancedOpen && <div className="toolbar-analysis" aria-label={ui.analysis}>
-          {!compactControls && <label className="lens-control">GPU<select value={chip?.id || ""} onChange={(event) => changeChip(event.target.value)}>{chips.map((entry) => <option key={entry.id} value={entry.id}>{chipOptionText(entry)}</option>)}</select></label>}
-          {!compactControls && <>
-            {activeMode === "pd" && <label className="lens-control">{ui.phase}<select value={phase} onChange={(event) => changePhase(event.target.value)}><option value="prefill">Prefill</option><option value="decode">Decode</option></select></label>}
-            <label className="lens-control">TP<input type="number" min="1" value={plan.tp} onChange={(event) => updatePlan({ ...plan, tp: Math.max(1, Number(event.target.value) || 1) })} /></label>
-            <label className="lens-control">EP<input type="number" min="1" value={plan.ep} onChange={(event) => updatePlan({ ...plan, ep: Math.max(1, Number(event.target.value) || 1) })} /></label>
-            <label className="lens-control">{ui.attention}<select value={plan.attnMode} onChange={(event) => updatePlan({ ...plan, attnMode: event.target.value })}><option value="tp">TP</option><option value="dp">DP</option></select></label>
-          </>}
-          <div className="lens-mode-switch" role="group" aria-label={ui.compare}>
-            <span>{ui.compare}</span>
-            {[
-              [COMPARISON_MODE.OFF, ui.off],
-              [COMPARISON_MODE.CHIP, ui.chip],
-              [COMPARISON_MODE.PLAN, ui.plan],
-            ].map(([mode, label]) => (
-              <button
-                key={mode}
-                type="button"
-                className={comparisonMode === mode ? "active" : ""}
-                aria-pressed={comparisonMode === mode}
-                onClick={() => {
-                  changeComparisonMode(mode);
-                  setDiagramHoveredPath(null);
-                }}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          {comparisonMode === COMPARISON_MODE.CHIP && <label className="lens-control">{ui.compareChip}<select value={candidateChip?.id || ""} onChange={(event) => changeCompareChip(event.target.value)}>{chips.map((entry) => <option key={entry.id} value={entry.id}>{chipOptionText(entry)}</option>)}</select></label>}
-          {comparisonMode === COMPARISON_MODE.PLAN && <label className="lens-control">{ui.compareTp}<input type="number" min="1" value={comparePlan.tp} onChange={(event) => changeComparePlan({ ...comparePlan, tp: Math.max(1, Number(event.target.value) || 1) })} /></label>}
-          {comparisonMode === COMPARISON_MODE.PLAN && <label className="lens-control">{ui.compareEp}<input type="number" min="1" value={comparePlan.ep} onChange={(event) => changeComparePlan({ ...comparePlan, ep: Math.max(1, Number(event.target.value) || 1) })} /></label>}
-          {comparisonMode === COMPARISON_MODE.PLAN && <label className="lens-control">{ui.compareAttention}<select value={comparePlan.attnMode} onChange={(event) => changeComparePlan({ ...comparePlan, attnMode: event.target.value })}><option value="tp">TP</option><option value="dp">DP</option></select></label>}
-          <label className="lens-control">{ui.flops}<input type="number" min="0.1" max="1" step="0.05" value={efficiency.flops} onChange={(event) => changeEfficiency({ ...efficiency, flops: Math.min(1, Math.max(0.1, Number(event.target.value) || 0.7)) })} /></label>
-          <label className="lens-control">{ui.hbm}<input type="number" min="0.1" max="1" step="0.05" value={efficiency.hbm} onChange={(event) => changeEfficiency({ ...efficiency, hbm: Math.min(1, Math.max(0.1, Number(event.target.value) || 0.9)) })} /></label>
-          <label className="lens-control">{ui.comm}<input type="number" min="0.1" max="1" step="0.05" value={efficiency.intra_node_comm} onChange={(event) => changeEfficiency({ ...efficiency, intra_node_comm: Math.min(1, Math.max(0.1, Number(event.target.value) || 0.8)) })} /></label>
-          <span className="lens-eta-note" title={etaNote.detail}>{etaNote.short}</span>
-          {!compactControls && <ManualChipForm language={language} onAdd={(entry) => { onAddChip?.(entry); changeChip(entry.id); }} />}
-          </div>}
-          {compactControls && <>
-            <button type="button" onClick={onExpandAllGroups}>{ui.expandAll}</button>
-            <button type="button" onClick={onCollapseAllGroups}>{ui.collapseAll}</button>
-          </>}
-          <button type="button" title={ui.exportSvg} aria-label={ui.exportSvg} onClick={runExport} disabled={!structure}>
-            {ui.exportSvg}
-          </button>
-          {exportStatus && <span className="export-status" role="status" aria-live="polite">{exportStatus === "ok" ? ui.exportOk : exportStatus === "empty" ? ui.exportEmpty : ui.exportFail}</span>}
-        </div>
-      </div>
-      {costAvailable && <div className="diagram-lens-status" aria-label="Active Cost Lens">
-        <span className="lens-status-mode">{activeMode === "pd" ? "PD" : english ? "Centralized" : "集中式"}</span>
-        <span>{chip?.name || "Unknown GPU"}</span>
-        {activeMode === "pd" && <span>{phase}</span>}
-        <span>{activeNodes?.[activeMode === "pd" ? phase : "centralized"] || 1} {activeNodes?.[activeMode === "pd" ? phase : "centralized"] === 1 ? (english ? "node" : "节点") : (english ? "nodes" : "节点")} × {gpusPerNode} GPU</span>
-        <span>TP{plan.tp} / PP{plan.pp || 1} / EP{plan.ep} / DP{plan.dp || 1}</span>
-        <span>{english ? "Cost Lens" : "成本 Lens"}: {["compute", "memory", "vram"].filter((id) => activeLenses.has(id)).map((id) => id === "vram" ? "VRAM" : id === "memory" ? (english ? "Memory traffic" : "访存流量") : "Compute").join(" · ") || "None"}</span>
-      </div>}
-      <div className="diagram-legend" aria-label={language === "en" ? "Node and edge legend" : "节点与连线图例"}>{[["model", language === "en" ? "Container" : "容器"], ["embedding", "Embedding"], ["attention", "Attention"], ["mlp", "MLP / MoE"], ["output", language === "en" ? "Output" : "输出"]].map(([kind, label]) => <span key={kind}><i className={`legend-dot ${kind}`} />{label}</span>)}<span><i className="legend-frame structure" />{language === "en" ? "Structure containers" : "结构容器"}</span><span><i className="legend-line dataflow" />{language === "en" ? "Data flow" : "数据流"}</span><span><i className="legend-line selected-path" />{language === "en" ? "Selected path" : "选中路径"}</span><span><i className="legend-dot selected-node" />{language === "en" ? "Path nodes" : "路径节点"}</span></div>
-      {formulaLinks.length > 0 && <div className={`formula-strip${formulaOpen ? " is-open" : ""}`} aria-label={language === "en" ? "Formula index" : "公式索引"}>
-        <button type="button" className="formula-strip-toggle" aria-expanded={formulaOpen} aria-controls="formula-index-items" onClick={() => setFormulaOpen((value) => !value)}>
-          <span className="formula-strip-label">{language === "en" ? "Formula index" : "公式索引"}</span>
-          <span className="formula-strip-count">{formulaLinks.length}</span>
-          {activeFormulaPath && <span className="formula-strip-active">{formulaLinks.find((link) => link.path === activeFormulaPath)?.formulaId || "linked"}</span>}
-          <span className="formula-strip-chevron" aria-hidden="true">{formulaOpen ? "−" : "+"}</span>
-        </button>
-        <div id="formula-index-items" className="formula-strip-links" hidden={!formulaOpen}>{formulaLinks.map((link) => <button key={link.path} data-node-path={link.path} className={activeFormulaPath === link.path ? "active" : ""} aria-pressed={activeFormulaPath === link.path} title={language === "en" ? formulaExplanation(link.formulaId, link.formulaId) : (link.explanation || link.formulaId)} onMouseEnter={() => setFormulaHoveredPath(link.path)} onMouseLeave={() => setFormulaHoveredPath(null)} onClick={() => onSelectNode?.(link.path)}>{link.formulaId}</button>)}</div>
-      </div>}
-      {/* M11-P1-1：coverage 行移出 compactControls 条件——compact 态此前永不渲染，
-          芯片缺项与"跨节点偏乐观"警告全部丢失（DetailWorkspace 恒传 compactControls）。 */}
-      {chip && <div className="lens-coverage"><b>{chip.name}</b>{coverage.missing.length > 0 && <span>{t(language, "coverage.missing")}{coverage.missing.join(english ? ", " : "、")}</span>}{coverage.warnings.map((warning, index) => <span key={issueKey(warning, index)}>{coverageWarningText(warning, language)}</span>)}{chip.source?.startsWith("http") && <a href={chip.source} target="_blank" rel="noreferrer">{t(language, "coverage.specSource")}</a>}{(english ? chip.notes_en : chip.notes)?.filter(Boolean).map((note, index) => <span key={`chip-note-${index}`} className="lens-note">{note}</span>)}{comparisonMode === COMPARISON_MODE.CHIP && compareScenario?.chip && compareCoverage && <><b>{compareScenario.chip.name}</b>{compareCoverage.missing.length > 0 && <span>{t(language, "coverage.missing")}{compareCoverage.missing.join(english ? ", " : "、")}</span>}{compareCoverage.warnings.map((warning, index) => <span key={`${compareScenario.chip.id}-${issueKey(warning, index)}`}>{coverageWarningText(warning, language)}</span>)}{compareScenario.chip.source?.startsWith("http") && <a href={compareScenario.chip.source} target="_blank" rel="noreferrer">{t(language, "coverage.specSource")}</a>}{(english ? compareScenario.chip.notes_en : compareScenario.chip.notes)?.filter(Boolean).map((note, index) => <span key={`cmp-note-${index}`} className="lens-note">{note}</span>)}</>}</div>}
-      {structure && nodeLensResult && !nodeLensResult.ok && <div className="cost-plan-error">{t(language, "coverage.baseInvalid", { errors: formatIssues(language, nodeLensResult.errors) })}</div>}
-      {structure && compareLensResult && !compareLensResult.ok && <div className="cost-plan-error">{t(language, "coverage.compareInvalid", { errors: formatIssues(language, compareLensResult.errors) })}</div>}
-      {compareScenario && compareLensResult?.ok && <div className={`lens-flips${flips.length === 0 ? " empty" : ""}`}>{flips.length > 0 ? <>{english ? "Bound flips: " : "瓶颈类型翻转："}{flips.length} {english ? "nodes" : "个节点"}（{flips.slice(0, 4).map((flip) => `${flip.primary}→${flip.secondary}`).join(english ? ", " : "、")}{flips.length > 4 ? "…" : ""}）</> : (english ? "No bound flips under the current conditions" : "当前条件下没有瓶颈类型翻转")}</div>}
-      {structure ? (compareActive ? <div className="diagram-compare">
-        <DiagramPane
-          label={primaryLabel}
-          syncId="primary"
-          exportLabel={`${ui.exportSvg} (${ui.base})`}
-          exportDisabled={!sharedLayout?.graph}
-          onExportSvg={() => exportPaneSvg({
-            paneNodeLens: nodeLens,
-            label: primaryLabel,
-            filenameSuffix: "-primary",
-          })}
-          {...diagramProps}
-          nodeLens={nodeLens}
-          comparisonPaths={flipPaths}
-          onHoverPathChange={setDiagramHoveredPath}
-        />
-        <DiagramPane
-          label={compareLabel}
-          syncId="compare"
-          exportLabel={`${ui.exportSvg} (${comparisonMode === COMPARISON_MODE.CHIP ? ui.chipComparison : ui.planComparison})`}
-          exportDisabled={!sharedLayout?.graph}
-          onExportSvg={() => exportPaneSvg({
-            paneNodeLens: compareNodeLens,
-            label: compareLabel,
-            filenameSuffix: "-compare",
-          })}
-          {...diagramProps}
-          nodeLens={compareNodeLens}
-          comparisonPaths={flipPaths}
-          onHoverPathChange={setDiagramHoveredPath}
-        />
-      </div> : <StructureDiagram
-          {...diagramProps}
-          nodeLens={nodeLens}
-          onHoverPathChange={setDiagramHoveredPath}
-          onToggleGroup={onToggleGroup}
-          showGroupToggle
-        />)
-      : (
-        <EmptyState />
-      )}
-    </section>
-  );
 }
-
-export default ArchitectureTab;

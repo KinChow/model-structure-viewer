@@ -47,7 +47,30 @@ function decoderLayerEdges({ isMhc, layerMix, isLastLayer, hasPle, hasHyper, has
   return edges;
 }
 
-export function decoderLayerModule(id, normalized, { layerKind, attentionKind, layerIndex = 0, forceLastMhc = false }) {
+function markSharedWeightSubtree(node, sourcePrefix, ownPrefix, loopCycle) {
+  if (!node || typeof node !== "object") return node;
+  const rel = node.id?.startsWith(`${ownPrefix}.`) ? node.id.slice(ownPrefix.length + 1) : null;
+  const nextAttrs = {
+    ...(node.attributes || {}),
+    checkpoint_module: false,
+    weight_resident: false,
+    loop_cycle: loopCycle,
+    ...(rel ? { weight_source_path: `${sourcePrefix}.${rel}` } : { weight_source_path: sourcePrefix }),
+  };
+  return {
+    ...node,
+    attributes: nextAttrs,
+    children: Array.isArray(node.children)
+      ? node.children.map((child) => markSharedWeightSubtree(child, sourcePrefix, ownPrefix, loopCycle))
+      : node.children,
+  };
+}
+
+export function decoderLayerModule(id, normalized, {
+  layerKind, attentionKind, layerIndex = 0, forceLastMhc = false,
+  loopCycle = 0, weightSourcePrefix = null, executionIndex = null,
+  indexerSchedule = null,
+}) {
   const shapes = tensorShapes(normalized);
   const dims = tensorDims(normalized);
   const isMhc = normalized.multiHyperConnection;
@@ -60,11 +83,21 @@ export function decoderLayerModule(id, normalized, { layerKind, attentionKind, l
   const hasAttnRes = Boolean(normalized.attnResBlockSize);
   const attnAttr = hfAttentionAttr(normalized, attentionKind);
   const ffnAttr = hfFfnAttr(normalized, layerKind);
-  const ffn = layerKind === "moe"
+  const attnOpts = {
+    ...(loopCycle > 0
+      ? { loopCycle, weightSourcePrefix: weightSourcePrefix ? `${weightSourcePrefix}.${attnAttr}` : null }
+      : {}),
+    ...(indexerSchedule ? { indexerSchedule } : {}),
+  };
+  const rawAttn = attentionModule(`${id}.${attnAttr}`, normalized, attentionKind, layerIndex, attnOpts);
+  const rawFfn = layerKind === "moe"
     ? moeModule(`${id}.${ffnAttr}`, normalized, { layerIndex })
     : mlpModule(`${id}.${ffnAttr}`, normalized.denseIntermediateSize
       ? { ...normalized, intermediateSize: normalized.denseIntermediateSize }
       : normalized);
+  const ffn = loopCycle > 0 && weightSourcePrefix
+    ? markSharedWeightSubtree(rawFfn, `${weightSourcePrefix}.${ffnAttr}`, `${id}.${ffnAttr}`, loopCycle)
+    : rawFfn;
   if (hasAttnRes) {
     const stage = attentionResidualStage(normalized, layerIndex);
     const aggregate = (suffix, point, candidates, skipped = false) => attentionResidualModule(`${id}.${suffix}`, normalized, {
@@ -78,7 +111,7 @@ export function decoderLayerModule(id, normalized, { layerKind, attentionKind, l
       aggregate("attn_res_pre", "pre_attention", stage.before + 1, layerIndex === 0),
       residualBankState(`${id}.bank_out`, normalized, stage.after, stage.write),
       rmsNormModule(`${id}.input_layernorm`, "input layernorm", normalized),
-      attentionModule(`${id}.${attnAttr}`, normalized, attentionKind, layerIndex),
+      rawAttn,
       operatorSpec(`${id}.prefix_after_attn`, stage.write ? "start new block prefix" : "accumulate attention into prefix",
         stage.write ? "identity" : "residual_add", {
           checkpoint_module: false, prefix_reset: stage.write,
@@ -119,7 +152,7 @@ export function decoderLayerModule(id, normalized, { layerKind, attentionKind, l
           formula: "R' = R + PLE(R, token_ids)",
         }, { input: wide, output: wide })] : []),
       hyperConnectionModule(`${id}.attn_hyper_connection`, normalized, "attn_mix"),
-      attentionModule(`${id}.${attnAttr}`, normalized, attentionKind, layerIndex),
+      rawAttn,
       gatedResidualWrite(`${id}.attn_residual_add`, normalized),
       hyperConnectionModule(`${id}.mlp_hyper_connection`, normalized, "mlp_combine_mix"),
       ffn, gatedResidualWrite(`${id}.ffn_residual_add`, normalized)];
@@ -143,7 +176,7 @@ export function decoderLayerModule(id, normalized, { layerKind, attentionKind, l
   const children = isMhc ? [
     ...(hasEngram ? [engramModule(`${id}.engram`, normalized, { layerIndex })] : []),
     multiHyperConnectionModule(`${id}.mhc_attn_pre`, normalized, "pre"),
-    attentionModule(`${id}.${attnAttr}`, normalized, attentionKind, layerIndex),
+    rawAttn,
     residualAddSpec(`${id}.attn_residual_add`, normalized, "attention"),
     multiHyperConnectionModule(`${id}.mhc_ffn_pre`, normalized, "fused_post_pre"),
     ffn,
@@ -154,10 +187,14 @@ export function decoderLayerModule(id, normalized, { layerKind, attentionKind, l
     ] : []),
   ] : [
     layerInSpec(`${id}.layer_in`, normalized),
-    rmsNormModule(`${id}.input_layernorm`, "input layernorm", normalized),
-    attentionModule(`${id}.${attnAttr}`, normalized, attentionKind, layerIndex),
+    ...(loopCycle > 0 && weightSourcePrefix
+      ? [markSharedWeightSubtree(rmsNormModule(`${id}.input_layernorm`, "input layernorm", normalized), `${weightSourcePrefix}.input_layernorm`, `${id}.input_layernorm`, loopCycle)]
+      : [rmsNormModule(`${id}.input_layernorm`, "input layernorm", normalized)]),
+    rawAttn,
     residualAddSpec(`${id}.attn_residual_add`, normalized, "attention"),
-    rmsNormModule(`${id}.post_attention_layernorm`, "post attention layernorm", normalized),
+    ...(loopCycle > 0 && weightSourcePrefix
+      ? [markSharedWeightSubtree(rmsNormModule(`${id}.post_attention_layernorm`, "post attention layernorm", normalized), `${weightSourcePrefix}.post_attention_layernorm`, `${id}.post_attention_layernorm`, loopCycle)]
+      : [rmsNormModule(`${id}.post_attention_layernorm`, "post attention layernorm", normalized)]),
     ffn,
     residualAddSpec(`${id}.ffn_residual_add`, normalized, "feed-forward"),
     ...(hasPle ? [pleModule(`${id}.ple`, normalized, { layerIndex })] : []),
@@ -173,6 +210,14 @@ export function decoderLayerModule(id, normalized, { layerKind, attentionKind, l
     {
       class: hfNamedClass(normalized, "decoderLayerClass", "DecoderLayer"),
       layer_kind: layerKind,
+      ...(loopCycle > 0 ? {
+        checkpoint_module: false,
+        weight_resident: false,
+        loop_cycle: loopCycle,
+        physical_layer: layerIndex,
+        weight_source_path: weightSourcePrefix || undefined,
+      } : {}),
+      ...(executionIndex != null ? { execution_index: executionIndex } : {}),
       dataflow_edges: decoderLayerEdges({ isMhc, layerMix, isLastLayer, hasPle, hasHyper, hasEngram, attnAttr, ffnAttr }),
       ...shapeFlow(shapes.hidden, shapes.hidden),
     },

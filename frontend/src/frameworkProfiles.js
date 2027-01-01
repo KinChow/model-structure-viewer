@@ -113,8 +113,17 @@ function resolveCacheAllocation(node, { draft = false, dspark = false, config = 
     windowSize: a.sliding_window || config.slidingWindow || 0,
     windowDtype: "BF16",
     // 共享 allocator 或 full-to-SWA 映射不等于共享 storage。
-    // 当前 vLLM DSpark 是逐层 cache，SGLang 会分配 draft ring。
-    rule: dspark ? "dspark-private-swa-unless-explicit-pool-alias" : "graph-cache-ownership",
+    // 当前 vLLM DSpark 是逐层 cache，SGLang 会分配 draft ring；
+    // Loop Transformer 第二轮的 local SWA 窗口区分算法访问窗口与引擎分页分配。
+    rule: dspark
+      ? "dspark-private-swa-unless-explicit-pool-alias"
+      : a.loop_swa_window > 0
+        ? (framework === "vllm"
+          ? "vllm-loop-two-bank-paged-swa-cache"
+          : framework === "sglang"
+            ? "sglang-loop-two-bank-swa-cache"
+            : "loop-cycle-two-bank-swa-algorithmic-window")
+        : "graph-cache-ownership",
   };
 }
 

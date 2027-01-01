@@ -1,11 +1,13 @@
+import { graphChildren, graphNodeAt } from "../structure/graph/selectors.js";
 // 给定 TP/PP/EP/DP 计划的资源投影；不搜索计划，也不预测吞吐或延迟。
 // 容量 walk 图声明；切分规则见 details/parallel_protocol.md。不再参考 llm-analysis。
 
 import { graphWeightLedger } from "./memory.js";
-import { childResidentRepeat, graphNodeToNode, walkStructure } from "./traverse.js";
+import { childResidentRepeat, graphNodeToNode, isDiagnosticNode, walkStructure } from "./traverse.js";
 import { LAYER_INDEX_RE } from "../structure/operators/formulas/extractor.js";
 import { declaredWeightBytesPerCard, expertShardDivisor, resolveFrameworkPlan } from "./sharding.js";
 import { normalizeParallelPlan } from "./parallelPlan.js";
+import { quantizationConfigOf } from "./quantBytes.js";
 
 function positiveInteger(value) {
   return Number.isInteger(value) && value > 0;
@@ -113,7 +115,7 @@ export function nodeCostPerCard(cost = {}, node, plan = {}) {
     ...cost,
     ...(actions ? { actions } : {}),
     macs: divide(cost.macs, projection.divisor),
-    weightBytes: projection.bytes,
+    weightBytes: cost.weightBytes === null ? null : projection.bytes,
     actInBytes: divide(cost.actInBytes, actInDivisor),
     actOutBytes: divide(cost.actOutBytes, actOutDivisor),
     projection: { axis: projection.axis, divisor: projection.divisor, split },
@@ -158,7 +160,7 @@ function layerSpanForNode(node) {
     return { start, end };
   }
   const path = String(node?.id || "");
-  if (/(^|\.)mtp(\.|$)/.test(path)) return null;
+  if (/(^|\.)(?:mtp|dfly_layers)(\.|$)/.test(path)) return null;
   const match = path.match(LAYER_INDEX_RE);
   if (match && !/(^|\.)experts(\.|$)/.test(path) && Number.isFinite(node?.repeat) && node.repeat > 1) {
     const start = Number(match[1]);
@@ -179,7 +181,9 @@ function layerSpanForNode(node) {
 export function projectPlan({ graph, accounting, weightBytes = 0, kvBytes = 0, stateBytes = 0, config = {}, plan = {} } = {}) {
   if (accounting) {
     const effective = resolveFrameworkPlan(plan, accounting.framework, config);
-    const projection = projectPlan({ graph, weightBytes: accounting.total.weightBytes, config, plan: effective });
+    const projection = projectPlan({ graph, weightBytes: accounting.total.weightBytes,
+      config: accounting.targetPrecision ? { ...config, targetPrecision: accounting.targetPrecision } : config,
+      plan: effective });
     if (!projection.ok) return projection;
     const pp = projection.plan.pp;
     const fraction = (scope, stage) => {
@@ -205,8 +209,16 @@ export function projectPlan({ graph, accounting, weightBytes = 0, kvBytes = 0, s
         stage.speculativeStateBytes += pool.speculativeStateBytes * share / state.shardFactor;
       }
       for (const buffer of accounting.buffers) stage.bufferBytes += buffer.bytes * fraction(buffer.scope, stage.stage);
-      stage.totalBytes = stage.weightBytes + stage.kvBytes + stage.stateBytes
-        + stage.speculativeStateBytes + stage.bufferBytes;
+      // Unknown placement can range from fully partitioned to replicated.
+      if (accounting.unattributedWeightBytes > 0 && stage.weightBytes != null) {
+        const gap = Math.min(accounting.unattributedWeightBytes, accounting.total.weightBytes);
+        const ranks = stage.ranks * pp;
+        stage.placementUncertainty = gap * (1 - 1 / ranks);
+      }
+      stage.totalBytes = stage.weightBytes == null
+        ? null
+        : stage.weightBytes + stage.kvBytes + stage.stateBytes
+          + stage.speculativeStateBytes + stage.bufferBytes;
     }
     return { ...projection, accounting };
   }
@@ -215,11 +227,11 @@ export function projectPlan({ graph, accounting, weightBytes = 0, kvBytes = 0, s
   const { pp, dp } = checked.plan;
   if (graph?.nodes?.length) {
     const projected = projectNodePlan({ graph, targetWeightBytes: weightBytes, kvBytes, stateBytes, config, plan: checked.plan });
-    if (projected.stages.some((stage) => stage.weightBytes > 0) || weightBytes <= 0) return projected;
+    if (weightBytes == null || projected.stages.some((stage) => stage.weightBytes > 0) || weightBytes <= 0) return projected;
   }
   const kv = kvBytesPerCard(kvBytes, config, checked.plan);
   const state = stateBytesPerCard(stateBytes, config, checked.plan);
-  const perStageWeight = weightBytes / pp;
+  const perStageWeight = weightBytes == null ? null : weightBytes / pp;
   return {
     ok: true,
     errors: [],
@@ -234,7 +246,7 @@ export function projectPlan({ graph, accounting, weightBytes = 0, kvBytes = 0, s
         kvBytes: kvStage,
         stateBytes: stateStage,
         dpRanks: dp,
-        totalBytes: perStageWeight + kvStage + (stateStage || 0),
+        totalBytes: perStageWeight == null ? null : perStageWeight + kvStage + (stateStage || 0),
       };
     }),
   };
@@ -249,19 +261,28 @@ export function projectPlan({ graph, accounting, weightBytes = 0, kvBytes = 0, s
  */
 const lastWeightProjection = new WeakMap();
 
-function weightStagesForPlan(graph, targetWeightBytes, layerCount, plan) {
-  const weights = graphWeightLedger(graph);
+function weightStagesForPlan(graph, targetWeightBytes, layerCount, plan, quant = null) {
+  const weights = graphWeightLedger(graph, { quant });
   const signature = JSON.stringify(plan);
   const cached = lastWeightProjection.get(weights);
   if (cached?.signature === signature && Object.is(cached.targetWeightBytes, targetWeightBytes)
     && Object.is(cached.layerCount, layerCount)) return cached.stages;
   const { pp, dp } = plan;
+  if (targetWeightBytes === null) {
+    const stages = Array.from({ length: pp }, (_, stage) => ({
+      stage, ranks: plan.tp * dp, weightBytes: null, kvBytes: 0, stateBytes: 0, dpRanks: dp,
+      expertWeightBytes: null, expertCount: null,
+    }));
+    lastWeightProjection.set(weights, { signature, targetWeightBytes, layerCount, stages });
+    return stages;
+  }
   const naturalWeightBytes = weights.graphBytes;
   const weightScale = Number.isFinite(targetWeightBytes) && targetWeightBytes >= 0 && naturalWeightBytes > 0
     ? targetWeightBytes / naturalWeightBytes : 1;
   const stages = Array.from({ length: pp }, (_, stage) => ({ stage, ranks: plan.tp * dp, weightBytes: 0, kvBytes: 0, stateBytes: 0, dpRanks: dp, expertWeightBytes: 0, expertCount: null }));
   const boundsByStage = layerCount ? stages.map(({ stage }) => stageLayerBounds(stage, layerCount, pp)) : [];
   function accountNode(node, ownBytes, inheritedRepeat, inheritedLayerSpan, children, visitChild) {
+    if (isDiagnosticNode(node) || node?.attributes?.weight_resident === false) return;
     const nodeForScope = children.length ? { ...node, children } : node;
     const path = String(node?.id || "").toLowerCase();
     const ownLayerSpan = layerSpanForNode(nodeForScope);
@@ -270,12 +291,14 @@ function weightStagesForPlan(graph, targetWeightBytes, layerCount, plan) {
     const projected = rawWeight === 0 ? 0 : weightBytesPerCard(rawWeight, node, plan).bytes;
     // P5：专家块识别改走声明（ep 组在场）——与权重归属同一事实源，路径正则
     // 随规则表一起退役。
-    const isExpert = Array.isArray(node?.attributes?.weightMatrices)
-      && node.attributes.weightMatrices.some((group) => group.class === "ep");
-    // N2-4 W-B：expertWeightRange 的专家数接声明的 count（声明即语义——不再
-    // 从 config 反推）；无声明的专家叶保持 config.experts。
-    const declaredCount = Array.isArray(node?.attributes?.weightMatrices)
-      ? node.attributes.weightMatrices.filter((group) => group.class === "ep").reduce((sum, group) => sum + (group.count ?? 1), 0)
+    const epGroups = Array.isArray(node?.attributes?.weightMatrices)
+      ? node.attributes.weightMatrices.filter((group) => group.class === "ep")
+      : [];
+    const isExpert = epGroups.length > 0;
+    // N2-4 W-B：expertWeightRange 的专家数接声明的 count（多个矩阵组属于同一批
+    // E 个专家，取最大 count 而非相加）；无声明的专家叶保持 config.experts。
+    const declaredCount = isExpert
+      ? Math.max(...epGroups.map((group) => group.count ?? 1))
       : null;
     if (layerSpan && layerCount) {
       for (const stage of stages) {
@@ -291,7 +314,7 @@ function weightStagesForPlan(graph, targetWeightBytes, layerCount, plan) {
       }
     } else {
       let stage = 0;
-      if (/(lm_head|output_head|language_model_head|(?:^|\.)mtp(?:\.|$))/.test(path)) stage = pp - 1;
+      if (/(lm_head|output_head|language_model_head|(?:^|\.)(?:mtp|dfly_layers)(?:\.|$))/.test(path)) stage = pp - 1;
       else if (/(final_norm|norm$)/.test(path) && pp > 1) stage = pp - 1;
       stages[stage].weightBytes += projected;
       if (isExpert) {
@@ -301,26 +324,17 @@ function weightStagesForPlan(graph, targetWeightBytes, layerCount, plan) {
     }
     const layerRepeatHandled = Boolean(ownLayerSpan);
     const childMultiplier = childResidentRepeat(nodeForScope, inheritedRepeat, { repeatHandled: layerRepeatHandled });
-    for (const child of children) visitChild(child, childMultiplier, layerSpan);
+    children.forEach((_, index) => visitChild(index, childMultiplier, layerSpan));
   }
   function visitGraph(graphValue) {
-    const byId = new Map((graphValue.nodes || []).map((node) => [node.id, node]));
-    const childrenByParent = new Map();
-    for (const node of graphValue.nodes || []) {
-      if (node.parent_id == null) continue;
-      const children = childrenByParent.get(node.parent_id) || [];
-      children.push(node);
-      childrenByParent.set(node.parent_id, children);
-    }
-    for (const children of childrenByParent.values()) children.sort((left, right) => (left.order || 0) - (right.order || 0));
     function visitNode(nodeId, inheritedRepeat = 1, inheritedLayerSpan = null) {
-      const graphNode = byId.get(nodeId);
+      const graphNode = graphNodeAt(graphValue, nodeId);
       if (!graphNode) return;
       const node = graphNodeToNode(graphNode);
-      const children = childrenByParent.get(nodeId) || [];
+      const children = graphChildren(graphValue, nodeId);
       const childNodes = children.map(graphNodeToNode);
-      accountNode(node, weights.byPath.get(nodeId) ?? 0, inheritedRepeat, inheritedLayerSpan, childNodes, (child, multiplier, layerSpan) => {
-        visitNode(children.find((candidate) => (candidate.module_id || candidate.id) === child.id)?.id, multiplier, layerSpan);
+      accountNode(node, weights.byPath.get(nodeId) ?? 0, inheritedRepeat, inheritedLayerSpan, childNodes, (index, multiplier, layerSpan) => {
+        visitNode(children[index].id, multiplier, layerSpan);
       });
     }
     visitNode(graphValue.root_id || graphValue.nodes.find((node) => node.parent_id == null)?.id || "root");
@@ -334,7 +348,8 @@ export function projectNodePlan({ graph, targetWeightBytes, kvBytes = 0, stateBy
   const checked = validatePlan(plan, config);
   if (!checked.ok) return { ok: false, errors: checked.errors, stages: [] };
   const { pp } = checked.plan;
-  const stages = weightStagesForPlan(graph, targetWeightBytes, config.layers, checked.plan).map((stage) => ({ ...stage }));
+  const quant = config.targetPrecision ? null : quantizationConfigOf(config);
+  const stages = weightStagesForPlan(graph, targetWeightBytes, config.layers, checked.plan, quant).map((stage) => ({ ...stage }));
   const kv = kvBytesPerCard(kvBytes, config, checked.plan);
   const state = stateBytesPerCard(stateBytes, config, checked.plan);
   for (const stage of stages) {
@@ -347,14 +362,20 @@ export function projectNodePlan({ graph, targetWeightBytes, kvBytes = 0, stateBy
     // N2-4 W-B：不均衡区间的集合切分度来自组合语义（EP 启用 = epSize，未启用 =
     // dp——DP 也切专家集合）；专家数优先用声明的 count，缺省回 config.experts。
     const sharding = expertShardDivisor(checked.plan);
-    const expertRange = expertWeightRange(stage.expertWeightBytes, stage.expertCount ?? config.experts, sharding.setDegree);
+    const expertRange = stage.expertWeightBytes == null
+      ? { averageBytes: null, worstBytes: null }
+      : expertWeightRange(stage.expertWeightBytes / sharding.moeTp, stage.expertCount ?? config.experts, sharding.setDegree);
     stage.expertWeightAverageBytes = expertRange.averageBytes;
     stage.expertWeightWorstBytes = expertRange.worstBytes;
     stage.weightAverageBytes = stage.weightBytes;
-    stage.weightWorstBytes = expertRange.averageBytes != null
-      ? stage.weightBytes - expertRange.averageBytes + expertRange.worstBytes
-      : stage.weightBytes;
-    stage.totalBytes = stage.weightBytes + stage.kvBytes + (stage.stateBytes || 0);
+    stage.weightWorstBytes = stage.weightBytes == null
+      ? null
+      : expertRange.averageBytes != null
+        ? stage.weightBytes - expertRange.averageBytes + expertRange.worstBytes
+        : stage.weightBytes;
+    stage.totalBytes = stage.weightBytes == null
+      ? null
+      : stage.weightBytes + stage.kvBytes + (stage.stateBytes || 0);
     delete stage.expertWeightBytes;
     delete stage.expertCount;
   }
@@ -375,13 +396,17 @@ export function projectPdFit({ graph, prefillAccounting, decodeAccounting, weigh
     const capacity = chip?.memory_bytes;
     const stages = projection.stages.map((stage) => {
       const totalBytes = stage.totalBytes;
-      const worstTotalBytes = (stage.weightWorstBytes ?? stage.weightBytes) + stage.kvBytes
-        + (stage.stateBytes || 0) + (stage.speculativeStateBytes || 0) + (stage.bufferBytes || 0);
+      const worstWeight = stage.weightWorstBytes ?? stage.weightBytes;
+      const worstTotalBytes = worstWeight == null
+        ? null
+        : worstWeight + stage.kvBytes
+          + (stage.stateBytes || 0) + (stage.speculativeStateBytes || 0) + (stage.bufferBytes || 0);
       return { ...stage, totalBytes, worstTotalBytes,
-        fit: positiveNumber(capacity) ? totalBytes <= capacity : null,
-        worstFit: positiveNumber(capacity) ? worstTotalBytes <= capacity : null };
+        averageFit: positiveNumber(capacity) && Number.isFinite(totalBytes) ? totalBytes <= capacity : null,
+        fit: planFitsCard({ ...projection, stages: [stage] }, capacity),
+        worstFit: positiveNumber(capacity) && Number.isFinite(worstTotalBytes) ? worstTotalBytes <= capacity : null };
     });
-    const fit = positiveNumber(capacity) ? stages.every((stage) => stage.fit === true) : null;
+    const fit = planFitsCard(projection, capacity);
     return { chipId: chip?.id || null, capacityBytes: capacity ?? null, stages, fit };
   }
   return {
@@ -395,15 +420,29 @@ export function projectPdFit({ graph, prefillAccounting, decodeAccounting, weigh
 /** 集中式 Fit / card：只比投影后每卡驻留和芯片容量。plan 无效 → 未知。 */
 export function planFitsCard(projection, capacityBytes) {
   if (projection == null) return undefined;
-  if (!projection.ok) return null;
+  if (!projection.ok || (projection.plan && !ranksAvailable(projection.plan))) return null;
   if (!positiveNumber(capacityBytes) || !projection.stages?.length) return null;
-  return projection.stages.every((stage) => stage.totalBytes <= capacityBytes);
+  if (!projection.stages.every((stage) => Number.isFinite(stage.totalBytes))) return null;
+  let fit = true;
+  for (const stage of projection.stages) {
+    const worst = stage.totalBytes + ((stage.weightWorstBytes ?? stage.weightBytes ?? 0) - (stage.weightBytes ?? 0));
+    const margin = stage.placementUncertainty || 0;
+    if (worst - margin > capacityBytes) return false;
+    if (worst + margin > capacityBytes) fit = null;
+  }
+  return fit;
 }
 
 function combineThreeValuedFit(left, right) {
   if (left === false || right === false) return false;
   if (left === true && right === true) return true;
   return null;
+}
+
+// Expert groups share TP/DP ranks. Pipeline stages cannot lend ranks to each other.
+function ranksAvailable(plan) {
+  const ranks = (plan.tp ?? 1) * (plan.dp ?? 1);
+  return ranks % expertShardDivisor(plan).divisor === 0;
 }
 
 function evaluateSingleDeploymentFit({
@@ -428,8 +467,8 @@ function evaluateSingleDeploymentFit({
     ? resolveFrameworkPlan(inputPlan, frameworkProfile, config)
     : inputPlan;
   const checked = validatePlan(resolvedInputPlan, config);
-  const planValid = Boolean(checked.ok) && (projection ? projection.ok !== false : true);
   const effectivePlan = projection?.ok && projection?.plan ? projection.plan : checked.plan;
+  const planValid = checked.ok && ranksAvailable(checked.plan) && ranksAvailable(effectivePlan) && projection?.ok !== false;
   const tp = effectivePlan?.tp ?? 1;
   const pp = effectivePlan?.pp ?? 1;
   const dp = effectivePlan?.dp ?? 1;
@@ -576,8 +615,9 @@ export function evaluateDeploymentFit(options = {}) {
 /** 给定 stage 投影下，由最紧张 stage 决定最大上下文。 */
 export function maxContextForStages(stages = [], { capacityBytes, sequence = 1 } = {}) {
   if (!positiveNumber(capacityBytes) || !positiveNumber(sequence) || stages.length === 0) return null;
+  if (stages.some(stage => stage.weightBytes == null || stage.kvBytes == null || stage.placementUncertainty > 0)) return null;
   const limits = stages.map((stage) => {
-    const fixedBytes = stage.weightBytes + (stage.stateBytes || 0)
+    const fixedBytes = (stage.weightWorstBytes ?? stage.weightBytes) + (stage.stateBytes || 0)
       + (stage.speculativeStateBytes || 0) + (stage.bufferBytes || 0)
       + (stage.boundedKvBytes || 0);
     if (fixedBytes > capacityBytes) return 0;

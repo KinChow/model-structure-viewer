@@ -54,7 +54,8 @@ function declaredElementsByDomain(graph) {
   let mtp = 0;
   let norm = 0;
   let routed = 0;
-  walkStructure(graph, ({ node, resident }) => {
+  walkStructure(graph, ({ node, multiplier }) => {
+    if (multiplier === 0) return;
     const declaration = node?.attributes?.weightMatrices;
     if (!Array.isArray(declaration) || declaration.length === 0) return;
     let n = 0;
@@ -65,7 +66,7 @@ function declaredElementsByDomain(graph) {
     if (n <= 0) return;
     const id = String(node?.id || "");
     const op = String(node?.attributes?.operator_id || node?.type || "");
-    const elements = n * resident;
+    const elements = n * multiplier;
     if (/(^|\.)embed(_tokens)?$/.test(id) || node?.type === "embedding") embedding += elements;
     else if (isVisionPath(id) || node?.attributes?.modality === "vision") {
       // Learned visual position tables are read and added, never multiplied
@@ -120,14 +121,42 @@ function extraMatmulWithoutWeights(normalized, T) {
         pairs = scoredPairs({ phase: "prefill", queryTokens: T, keyTokens: keys });
       }
     } else if (kind === "qsa") {
-      const selected = Math.min(T, normalized.qsaIndexerBudget || T);
+      const selected = Math.min(T, normalized.qsaIndexerBudget || normalized.dsaIndexTopk || T);
       pairs = scoredPairs({ phase: "prefill", queryTokens: T, keyTokens: selected });
     } else if (kind === "sparse") {
       const selectedBlocks = (normalized.sparseTopkBlocks || 0) + (normalized.sparseInitBlock || 0) + (normalized.sparseLocalBlock || 0);
       const selected = Math.min(T, selectedBlocks * (normalized.sparseBlockSize || 1));
       pairs = scoredPairs({ phase: "prefill", queryTokens: T, keyTokens: selected });
     }
-    score += heads * pairs * (dim + vDim);
+    const isMlaKind = (kind === "mla" || kind === "qsa") && (normalized.kvLoraRank || 0) > 0;
+    const isHybridMla = kind === "qsa" && (normalized.hybridMlaKvLoraRank || 0) > 0;
+    const mlaDim = isHybridMla && normalized.hybridMlaQkNopeHeadDim && normalized.hybridMlaQkRopeHeadDim
+      ? normalized.hybridMlaQkNopeHeadDim + normalized.hybridMlaQkRopeHeadDim
+      : isMlaKind && normalized.qkNopeHeadDim && normalized.qkRopeHeadDim
+        ? normalized.qkNopeHeadDim + normalized.qkRopeHeadDim
+        : dim;
+    const layerVDim = isHybridMla && normalized.hybridMlaVHeadDim ? normalized.hybridMlaVHeadDim : vDim;
+    const layerType = String(normalized.textConfig?.layer_types?.[i] || normalized.raw?.layer_types?.[i] || "").toLowerCase();
+    const isSliding = kind === "mla" && layerType.includes("sliding");
+    const layerHeads = isHybridMla && normalized.hybridMlaHeads
+      ? normalized.hybridMlaHeads
+      : isSliding && normalized.swaAttentionHeads ? normalized.swaAttentionHeads : heads;
+    if (isSliding && normalized.slidingWindow > 0) {
+      pairs = scoredPairs({ phase: "prefill", queryTokens: T, keyTokens: Math.min(T, normalized.slidingWindow) });
+    }
+    score += layerHeads * pairs * (mlaDim + layerVDim);
+  }
+  const loopCycles = normalized.loopCycles || 1;
+  const loopLayers = normalized.loopLayers || 0;
+  if (loopCycles > 1 && loopLayers > 0) {
+    const replayPasses = loopCycles - 1;
+    const selectedGlobal = Math.min(T, normalized.dsaIndexTopk || T);
+    const globalPairs = scoredPairs({ phase: "prefill", queryTokens: T, keyTokens: selectedGlobal });
+    const swaWindow = normalized.loopSwaWindow || 0;
+    const localPairs = swaWindow > 0
+      ? scoredPairs({ phase: "prefill", queryTokens: T, keyTokens: Math.min(T, swaWindow) })
+      : 0;
+    score += replayPasses * loopLayers * heads * (globalPairs + localPairs) * (dim + vDim);
   }
   return score + state;
 }
@@ -246,8 +275,16 @@ test("S3 模板图声明对 header 逻辑元素", async () => {
   const rows = [];
   for (const entry of catalog.models) {
     if (entry.structure_mode === "checkpoint-skeleton" || HEADER_SKIP.has(entry.model_id)) continue;
-    const sidecar = path.join(repoRoot, "models", path.dirname(entry.config_path), "header-truth.json");
-    const header = JSON.parse(await fs.readFile(sidecar, "utf8"));
+    const modelDir = path.join(repoRoot, "models", path.dirname(entry.config_path));
+    const skeletonSidecar = path.join(modelDir, "skeleton-truth.json");
+    const headerSidecar = path.join(modelDir, "header-truth.json");
+    let header;
+    try {
+      header = JSON.parse(await fs.readFile(skeletonSidecar, "utf8"));
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      header = JSON.parse(await fs.readFile(headerSidecar, "utf8"));
+    }
     assert.ok(Number.isFinite(header.parameterTotal) && header.parameterTotal > 0, entry.model_id);
     const config = JSON.parse(await fs.readFile(path.join(repoRoot, "models", entry.config_path), "utf8"));
     const structure = buildStructureFromConfig(config, { modelId: entry.model_id, source: "header-truth-identity" });

@@ -19,7 +19,12 @@ const VOCAB_KEYS = ["vocab_size"];
 const EXPERT_KEYS = ["num_local_experts", "n_routed_experts", "num_experts", "moe_num_experts"];
 const EXPERTS_PER_TOKEN_KEYS = ["num_experts_per_tok", "num_experts_per_token", "moe_top_k"];
 const SHARED_EXPERT_KEYS = ["num_shared_experts", "n_shared_experts"];
-const SHARED_EXPERT_INTERMEDIATE_KEYS = ["shared_expert_intermediate_size", "shared_expert_hidden_size", "shared_intermediate_size"];
+const SHARED_EXPERT_INTERMEDIATE_KEYS = [
+  "shared_expert_intermediate_size",
+  "shared_expert_hidden_size",
+  "shared_intermediate_size",
+  "moe_shared_expert_intermediate_size",
+];
 // Qwen 系 gate / 个数回退只认这两键。MiniMax 的 shared_intermediate_size 是宽度
 // （0 = 无 shared expert），不能拿来当 gate。vLLM qwen3_moe.py:178：`> 0`。
 const QWEN_SHARED_EXPERT_WIDTH_KEYS = ["shared_expert_intermediate_size", "shared_expert_hidden_size"];
@@ -42,7 +47,10 @@ export function firstNumber(config, keys) {
   for (const key of keys) {
     const value = config?.[key];
     if (typeof value === "number" && Number.isFinite(value)) return value;
-    if (typeof value === "string" && value.trim() && !Number.isNaN(Number(value))) return Number(value);
+    if (typeof value === "string" && value.trim()) {
+      const parsed = Number(value);
+      if (Number.isFinite(parsed)) return parsed;
+    }
   }
   return undefined;
 }
@@ -107,7 +115,7 @@ function visionTokenCount(config) {
   // 扁平 vision 配置（DeepSeek V4 Flash Vision 的 vision_* 顶层字段）没有
   // image_size，无法从 patch 网格推 token 数，但直接给了送进 LLM 的**上限**
   // vision_max_n_token（已过 downsample，不再除 merge²）。优先用它。
-  const declared = firstNumber(config, ["max_n_token", "max_image_tokens"]);
+  const declared = firstNumber(config, ["max_n_token", "max_image_tokens", "img_max_token_num"]);
   if (declared) return declared;
   const patchTokens = visionPatchTokenCount(config);
   const merge = visionMergeSize(config);
@@ -116,25 +124,13 @@ function visionTokenCount(config) {
 
 export function normalizeConfig(config) {
   const textConfig = typeof config?.text_config === "object" && config.text_config ? config.text_config : config;
-  const nestedVisionConfig = typeof config?.vision_config === "object" && config.vision_config ? config.vision_config : null;
-  const flatVisionConfig = firstNumber(config, ["vision_n_layers"]) != null
-    ? {
-      num_hidden_layers: firstNumber(config, ["vision_n_layers"]),
-      hidden_size: firstNumber(config, ["vision_dim"]),
-      num_attention_heads: firstNumber(config, ["vision_n_heads"]),
-      intermediate_size: firstNumber(config, ["vision_inter_dim"]),
-      patch_size: firstNumber(config, ["vision_patch_size"]),
-      // downsample_ratio 就是空间合并因子；max_n_token 是合并后送进 LLM 的
-      // 视觉 token 上限 —— 两者都只在扁平配置里出现。
-      spatial_merge_size: firstNumber(config, ["vision_downsample_ratio"]),
-      max_n_token: firstNumber(config, ["vision_max_n_token"]),
-    }
-    : null;
-  const visionConfig = nestedVisionConfig || flatVisionConfig;
-  const hasVision = Boolean(visionConfig) && config?.language_model_only !== true;
+  const { nestedVisionConfig, visionConfig, hasVision } = normalizeVisionInput(config);
   const linearAttentionConfig = typeof textConfig?.linear_attn_config === "object" && textConfig.linear_attn_config
     ? textConfig.linear_attn_config
     : null;
+  const dsaConfig = typeof textConfig?.dsa_config === "object" && textConfig.dsa_config
+    ? textConfig.dsa_config
+    : (typeof config?.dsa_config === "object" && config.dsa_config ? config.dsa_config : null);
   // W0.5（refactor_plan）：收敛重复探测，行为与原
   // `firstNumber(textConfig, K) ?? … ?? firstNumber(config, K)` 逐字等价。
   // pick：textConfig 优先，可选中间源，最后回退顶层 config。
@@ -176,7 +172,10 @@ export function normalizeConfig(config) {
   const archNameForBias = Array.isArray(config?.architectures) ? config.architectures[0] : undefined;
   const isSigmoidRouterForBias = String(textConfig?.scoring_func ?? config?.scoring_func ?? "").toLowerCase() === "sigmoid"
     || Boolean(archRecipe(archNameForBias).sigmoidRouter);
-  const routerCorrectionBias = topkMethod === "noaux_tc" || isSigmoidRouterForBias;
+  const routerCorrectionBias = topkMethod === "noaux_tc"
+    || isSigmoidRouterForBias
+    || Boolean(textConfig?.moe_router_enable_expert_bias ?? config?.moe_router_enable_expert_bias)
+    || Boolean(textConfig?.moe_router_use_sigmoid ?? config?.moe_router_use_sigmoid);
   // gate.bias_vl：VL token 路由修正 bias。判据 = 路由修正 bias × 视觉塔 × 存在 compress_ratios
   // （MLA 压缩比数组）配置。checkpoint 实证——三者同时满足的模型有 ffn.gate.bias_vl（如 V4.1-Flash、
   // V4-Flash-Vision-Exp）；缺视觉塔（如 V4-Flash-0731）或无 compress_ratios（如 MiniMax-M3 视觉 MoE）则无。
@@ -271,8 +270,8 @@ export function normalizeConfig(config) {
     linearValueHeads: pick(LINEAR_VALUE_HEADS_KEYS, { source: linearAttentionConfig, keys: ["num_heads"] }),
     linearKeyDim: pick(LINEAR_KEY_DIM_KEYS, { source: linearAttentionConfig, keys: ["head_dim"] }),
     linearValueDim: pick(LINEAR_VALUE_DIM_KEYS, { source: linearAttentionConfig, keys: ["head_dim"] }),
-    linearConvKernelSize: pick(["linear_conv_kernel_dim", "linear_conv_kernel_size"], { source: linearAttentionConfig, keys: ["short_conv_kernel_size"] }),
-    linearLowerBound: pick(["linear_lower_bound"], { source: linearAttentionConfig, keys: ["gate_lower_bound"] }),
+    linearConvKernelSize: pick(["linear_conv_kernel_dim", "linear_conv_kernel_size", "short_conv_kernel_size"], { source: linearAttentionConfig, keys: ["short_conv_kernel_size"] }),
+    linearLowerBound: pick(["linear_lower_bound", "kda_lower_bound"], { source: linearAttentionConfig, keys: ["gate_lower_bound"] }),
     linearUseFullRankGate: Boolean(textConfig?.linear_attn_config?.use_full_rank_gate ?? config?.linear_attn_config?.use_full_rank_gate),
     // recurrent state dtype 覆盖：textConfig → linear_attn_config → 顶层 config 依次取首个字符串。
     // 缺省（无声明）留 undefined，由 normalizeSsmStateDtype 落到 fp32（SGLang/vLLM temporal 默认）。
@@ -287,10 +286,13 @@ export function normalizeConfig(config) {
     //   + index_kpool > 1                -> DSA k-pool 变体（glm5_next）
     //   indexer_budget + indexer_kv_heads-> QSA（qwen4_exp）
     //   sparse_attention_config.*        -> MiniMax 块稀疏（下方 sparse* 字段）
-    dsaIndexHeads: pick(["index_n_heads", "index_heads"]),
-    dsaIndexHeadDim: pick(["index_head_dim"]),
-    dsaIndexTopk: pick(["index_topk"]),
-    dsaIndexKpool: pick(["index_kpool"]),
+    dsaIndexHeads: pick(["index_n_heads", "index_heads"], { source: dsaConfig, keys: ["index_num_heads", "index_n_heads", "index_heads"] }),
+    dsaIndexHeadDim: pick(["index_head_dim"], { source: dsaConfig, keys: ["index_head_dim"] }),
+    dsaIndexTopk: pick(["index_topk"], { source: dsaConfig, keys: ["index_topk"] }),
+    dsaIndexRopeDim: pick(["index_rope_dim"], { source: dsaConfig, keys: ["index_rope_dim"] }),
+    dsaIndexKpool: pick(["index_kpool"], { source: dsaConfig, keys: ["index_kpool"] }),
+    dsaIndexCompressRatio: pick(["index_compress_ratio", "compressed_indexer_compress_ratio"], { source: dsaConfig, keys: ["index_compress_ratio"] }),
+    dsaIndexWeightedPooling: Boolean(textConfig?.index_weighted_pooling ?? config?.index_weighted_pooling) || undefined,
     dsaIndexKpoolSelectTail: Boolean(textConfig?.index_kpool_always_select_tail ?? config?.index_kpool_always_select_tail),
     qsaIndexerHeads: pick(["indexer_n_heads"]),
     qsaIndexerKVHeads: pick(["indexer_kv_heads"]),
@@ -328,6 +330,16 @@ export function normalizeConfig(config) {
     qkNopeHeadDim:
       pick(["qk_nope_head_dim"]),
     valueHeadDim: pick(VALUE_HEAD_DIM_KEYS) ?? headDim,
+    hybridMlaHeads: pick(["hybrid_mla_num_attention_heads"]),
+    hybridMlaKvHeads: pick(["hybrid_mla_num_key_value_heads"]),
+    hybridMlaQLoraRank: pick(["hybrid_mla_q_lora_rank"]),
+    hybridMlaKvLoraRank: pick(["hybrid_mla_kv_lora_rank"]),
+    hybridMlaQkNopeHeadDim: pick(["hybrid_mla_qk_nope_head_dim"]),
+    hybridMlaQkRopeHeadDim: pick(["hybrid_mla_qk_rope_head_dim"]),
+    hybridMlaVHeadDim: pick(["hybrid_mla_v_head_dim"]),
+    useGatedAttn: Boolean(textConfig?.use_gated_attn ?? config?.use_gated_attn) || undefined,
+    gatedAttnUseQLora: Boolean(textConfig?.gated_attn_use_q_lora ?? config?.gated_attn_use_q_lora) || undefined,
+    moeSplitFeatureRouting: Boolean(textConfig?.moe_split_feature_routing ?? config?.moe_split_feature_routing) || undefined,
     intermediateSize: pick(INTERMEDIATE_KEYS),
     denseIntermediateSize: pick(["dense_intermediate_size"]),
     moeIntermediateSize: pick(MOE_INTERMEDIATE_KEYS),
@@ -374,7 +386,15 @@ export function normalizeConfig(config) {
       : false,
     ...quantization,
     experts: pick(EXPERT_KEYS),
-    routedExpertHiddenSize: pick(["routed_expert_hidden_size"]),
+    routedExpertHiddenSize: pick(["routed_expert_hidden_size", "moe_latent_size"]),
+    latentMoeUseNorm: textConfig?.latent_moe_use_norm ?? config?.latent_moe_use_norm,
+    swaAttentionHeads: pick(["swa_num_attention_heads"]),
+    dflyNumHiddenLayers: pick(["dfly_num_hidden_layers"]),
+    dflyIntermediateSize: pick(["dfly_intermediate_size"]),
+    dflyHasOwnLmHead: Boolean(textConfig?.dfly_has_own_lm_head ?? config?.dfly_has_own_lm_head) || undefined,
+    dflyLogitCorrectionRank: pick(["dfly_logit_correction_rank"]),
+    dflyLogitCorrectionIntermediateSize: pick(["dfly_logit_correction_intermediate_size"]),
+    engramLayerHeadVocabSizes: textConfig?.engram_layer_head_vocab_sizes ?? config?.engram_layer_head_vocab_sizes,
     expertsPerToken: pick(EXPERTS_PER_TOKEN_KEYS),
     // Qwen 系（含 qwen4_exp）checkpoint 只给 shared_expert_intermediate_size、
     // 不给 n_shared_experts。vLLM qwen3_moe / Qwen4ExpTextSparseMoeBlock：
@@ -417,7 +437,8 @@ export function normalizeConfig(config) {
     makeNgramVocabSizeDivisibleBy: pick(["make_ngram_vocab_size_divisible_by"]),
     attnResBlockSize: pick(["attn_res_block_size"]),
     mlaUseNope: Boolean(textConfig?.mla_use_nope ?? config?.mla_use_nope),
-    mlaUseOutputGate: Boolean(textConfig?.mla_use_output_gate ?? config?.mla_use_output_gate),
+    mlaUseOutputGate: Boolean(textConfig?.mla_use_output_gate ?? config?.mla_use_output_gate ?? textConfig?.gated_mla ?? config?.gated_mla),
+    mlaGateGranularity: textConfig?.gated_attention_proj_granularity_type ?? config?.gated_attention_proj_granularity_type,
     multiHyperConnection: mhcOn,
     mhcNumResidualStreams: mhcStreams,
     mhcSinkhornIterations: pick(["mhc_sinkhorn_iterations", "hc_sinkhorn_iters"]),
@@ -457,9 +478,38 @@ export function normalizeConfig(config) {
         ? config.engram_num_embeddings.map((value) => Number(value)).filter((value) => Number.isFinite(value))
         : [],
     engramMaxNgramSize: pick(["engram_max_ngram_size"]),
-    engramNHeads: pick(["engram_n_heads"]),
-    engramHeadDim: pick(["engram_head_dim"]),
+    engramNHeads: pick(["engram_n_heads", "engram_n_head_per_ngram"]),
+    engramHeadDim: pick(["engram_head_dim"]) ?? (() => {
+      const perNgram = pick(["engram_n_embed_per_ngram"]);
+      const heads = pick(["engram_n_head_per_ngram"]);
+      return perNgram && heads ? perNgram / heads : undefined;
+    })(),
+    loopPreludeLayers: pick(["loop_prelude_layers"]),
+    loopLayers: pick(["loop_layers"]),
+    loopCodaLayers: pick(["loop_coda_layers"]),
+    loopCycles: pick(["loop_cycles"]),
+    loopSwaWindow: pick(["loop_swa_window"]),
     contextLength: pick(CONTEXT_KEYS),
     tieWordEmbeddings: textConfig?.tie_word_embeddings ?? config?.tie_word_embeddings ?? false,
   };
+}
+
+function normalizeVisionInput(config) {
+  const nestedVisionConfig = typeof config?.vision_config === "object" && config.vision_config ? config.vision_config : null;
+  const flatVisionConfig = firstNumber(config, ["vision_n_layers"]) != null
+    ? {
+      num_hidden_layers: firstNumber(config, ["vision_n_layers"]),
+      hidden_size: firstNumber(config, ["vision_dim"]),
+      num_attention_heads: firstNumber(config, ["vision_n_heads"]),
+      intermediate_size: firstNumber(config, ["vision_inter_dim"]),
+      patch_size: firstNumber(config, ["vision_patch_size"]),
+      // downsample_ratio 就是空间合并因子；max_n_token 是合并后送进 LLM 的
+      // 视觉 token 上限 —— 两者都只在扁平配置里出现。
+      spatial_merge_size: firstNumber(config, ["vision_downsample_ratio"]),
+      max_n_token: firstNumber(config, ["vision_max_n_token"]),
+    }
+    : null;
+  const visionConfig = nestedVisionConfig || flatVisionConfig;
+  const hasVision = Boolean(visionConfig) && config?.language_model_only !== true;
+  return { nestedVisionConfig, visionConfig, hasVision };
 }

@@ -19,25 +19,82 @@ import { paramBytes } from "./paramDtypes.js";
 // 线性注意力 chunked 状态流量 · conv/递推 state cache · KV 读语义。
 // ---------------------------------------------------------------------------
 
+export function completeBlockPrefix(n, r) {
+  if (!(n > 0)) return 0;
+  const m = Math.floor(n / r);
+  return (r * m * (m - 1)) / 2 + m * ((n % r) + 1);
+}
+
+/** Single-position visible key count under optional sliding window / top-k budget and block pooling. */
+export function visibleKeysAtPosition(position, { window = null, blockSize = 1 } = {}) {
+  const pos = Math.max(0, position);
+  const r = Math.max(1, Number(blockSize) || 1);
+  const w = Number.isFinite(window) && window > 0 ? window : null;
+  if (w == null) return pos;
+  if (r <= 1) return Math.min(pos, w);
+  const blockBudget = Math.floor(w / r);
+  return Math.min(Math.floor(pos / r), blockBudget) * r + (pos % r);
+}
+
+function visibleKeysPrefixSum(n, { window = null, blockSize = 1 } = {}) {
+  if (!(n > 0)) return 0;
+  const r = Math.max(1, Number(blockSize) || 1);
+  const w = Number.isFinite(window) && window > 0 ? window : null;
+  if (w == null) return (n * (n + 1)) / 2;
+  if (r <= 1) {
+    if (n <= w) return (n * (n + 1)) / 2;
+    return (w * (w + 1)) / 2 + (n - w) * w;
+  }
+  const k = Math.floor(w / r);
+  const complete = completeBlockPrefix(n, r);
+  const capStart = Math.max(0, k * r - 1);
+  const selectedBlocks = completeBlockPrefix(Math.min(n, capStart), r) + Math.max(0, n - capStart) * k;
+  const tails = (n * (n + 1)) / 2 - r * complete;
+  return selectedBlocks * r + tails;
+}
+
 /**
- * 打分式注意力实际参与打分的 (query, key) 对数（per head）。
- * - prefill：因果掩码下第 t 个 query 只看 t 个 key → Σ_{t=1..T} t = T(T+1)/2；
- *   若有前缀 cache（S > T），前缀部分全可见 → 再加 T·(S−T)。
- * - decode：T=1，可见全长 S → 1·S。
- * 手算校验见 __tests__/counts.test.js「因果对数解析检查」（对小尺寸逐 token
- * 暴力求和比对，避免期望侧与实现侧抄同一假设的同义重复）。
+ * 打分式注意力实际参与打分的 (query, key) 对数（per head，含 batch）。
+ * - prefill：每个独立样本在因果掩码下对查询位置 t = start+1..end 累加可见 key 数，
+ *   支持前缀缓存（prefixTokens）、滑窗 / top-k 预算（window）及块池化 + 尾块（blockSize），
+ *   再乘 batch 保持跨样本线性可加与分块 prefill 等价性。
+ * - decode：每个 query 看位置 keyTokens 的可见 key 数。
  */
-export function scoredPairs({ phase, queryTokens, keyTokens, causal = true }) {
-  if (!causal) return queryTokens * keyTokens;
-  if (phase === "decode") return queryTokens * keyTokens;
-  const t = Math.min(queryTokens, keyTokens);
-  return (t * (t + 1)) / 2 + queryTokens * Math.max(keyTokens - t, 0);
+export function scoredPairs({
+  phase, queryTokens, keyTokens, causal = true, batch = 1, window = null, blockSize = 1, prefixTokens = null,
+}) {
+  const b = Math.max(1, Number(batch) || 1);
+  const effectiveWindow = Number.isFinite(window) && window > 0 ? window : null;
+  const r = Math.max(1, Number(blockSize) || 1);
+  if (!causal) {
+    const visible = visibleKeysAtPosition(keyTokens, { window: effectiveWindow, blockSize: r });
+    return queryTokens * visible;
+  }
+  if (phase === "decode") {
+    const visible = visibleKeysAtPosition(keyTokens, { window: effectiveWindow, blockSize: r });
+    return queryTokens * visible;
+  }
+  const perSeqQuery = queryTokens / b;
+  const end = Number.isFinite(prefixTokens) && prefixTokens >= 0
+    ? prefixTokens + perSeqQuery
+    : keyTokens;
+  if (end < perSeqQuery && effectiveWindow == null) {
+    return b * visibleKeysPrefixSum(perSeqQuery, { window: keyTokens, blockSize: r });
+  }
+  const start = Math.max(0, end - perSeqQuery);
+  const hi = visibleKeysPrefixSum(end, { window: effectiveWindow, blockSize: r });
+  const lo = visibleKeysPrefixSum(start, { window: effectiveWindow, blockSize: r });
+  return b * (hi - lo);
 }
 
 /** 因果/稀疏密度 = 实际打分对数 / 稠密对数。喂给 atoms.matmul 的 density。 */
-export function causalDensity({ phase, queryTokens, keyTokens, causal = true }) {
+export function causalDensity({
+  phase, queryTokens, keyTokens, causal = true, batch = 1, window = null, blockSize = 1, prefixTokens = null,
+}) {
   const dense = queryTokens * keyTokens;
-  return dense > 0 ? scoredPairs({ phase, queryTokens, keyTokens, causal }) / dense : 0;
+  return dense > 0
+    ? scoredPairs({ phase, queryTokens, keyTokens, causal, batch, window, blockSize, prefixTokens }) / dense
+    : 0;
 }
 
 
@@ -81,11 +138,28 @@ export function linearCounts({ logicalShape, tokens, bytesPerElement, weightByte
  * 新算 K/V 写回 cache（kvHeads·T·(D+dv)：prefill 全量、decode 1 token）、
  * scores/probs 写+读（heads）、输出写。
  */
-export function attentionCounts({ heads, queryTokens, keyTokens, headDim, valueDim, bytesPerElement, kvHeads = heads, phase = "prefill", causal = true }) {
+function kvReadKeyTokens({ phase, queryTokens, keyTokens, batch = 1, window = null, blockSize = 1 }) {
+  const b = Math.max(1, Number(batch) || 1);
+  if (phase === "decode") {
+    return b * visibleKeysAtPosition(keyTokens, { window, blockSize });
+  }
+  const perSeqQuery = queryTokens / b;
+  const effectiveWindow = Number.isFinite(window) && window > 0 ? window : null;
+  const perSeqKeys = effectiveWindow != null
+    ? Math.min(keyTokens, perSeqQuery + effectiveWindow - 1)
+    : keyTokens;
+  return b * perSeqKeys;
+}
+
+export function attentionCounts({
+  heads, queryTokens, keyTokens, headDim, valueDim, bytesPerElement, kvHeads = heads, phase = "prefill", causal = true,
+  batch = 1, window = null, blockSize = 1, prefixTokens = null,
+}) {
+  const readKeys = kvReadKeyTokens({ phase, queryTokens, keyTokens, batch, window, blockSize });
   const q = heads * queryTokens * headDim;
-  const k = kvHeads * keyTokens * headDim;
-  const v = kvHeads * keyTokens * valueDim;
-  const scores = heads * scoredPairs({ phase, queryTokens, keyTokens, causal });
+  const k = kvHeads * readKeys * headDim;
+  const v = kvHeads * readKeys * valueDim;
+  const scores = heads * scoredPairs({ phase, queryTokens, keyTokens, causal, batch, window, blockSize, prefixTokens });
   const context = heads * queryTokens * valueDim;
   const kvWrite = kvHeads * queryTokens * (headDim + valueDim);
   return {
@@ -205,14 +279,19 @@ export function dsv4CompressionRopeCounts({
 /**
  * F4 门控乘（sigmoid(G) ⊙ O）。gateProjection = true 时多一个 [W, H] 投影权重。
  */
-export function gateCounts({ tokens, width, bytesPerElement, gateProjection = false, gateProjectionInput = 0, inputCount = 1 }) {
+export function gateCounts({
+  tokens, width, gateWidth = width, bytesPerElement, gateProjection = false, gateProjectionInput = 0, inputCount = 1,
+}) {
+  const actInElements = inputCount === 2
+    ? tokens * (width + gateWidth)
+    : inputCount * tokens * width;
   return {
     matrix: 0,
     vector: tokens * width,
-    sfu: 2 * tokens * width, // sigmoid = exp + rcp
+    sfu: 2 * tokens * gateWidth, // sigmoid = exp + rcp on the gate tensor before broadcast
     bytes: {
-      weights: gateProjection ? gateProjectionInput * width * bytesPerElement : 0,
-      actIn: (inputCount * tokens * width + (gateProjection ? tokens * gateProjectionInput : 0)) * bytesPerElement,
+      weights: gateProjection ? gateProjectionInput * gateWidth * bytesPerElement : 0,
+      actIn: (actInElements + (gateProjection ? tokens * gateProjectionInput : 0)) * bytesPerElement,
       actOut: tokens * width * bytesPerElement,
     },
   };
@@ -494,6 +573,45 @@ export function engramGateCounts({ tokens, hc = 1, hidden, bytesPerElement }) {
   };
 }
 
+/**
+ * Loop region gate: x_{k+1} = x_k + sigmoid(W x_k + b) * (z_k - x_k),
+ * with W [1, H] and scalar bias b [1]. Combines the scalar linear projection,
+ * sigmoid activation (2 SFU), and elementwise residual interpolation.
+ */
+export function loopRegionGateCounts({ tokens, hidden, bytesPerElement }) {
+  return {
+    matrix: tokens * hidden,
+    vector: tokens * (1 + 3 * hidden),
+    sfu: 2 * tokens,
+    bytes: {
+      weights: (hidden + 1) * bytesPerElement,
+      actIn: 2 * tokens * hidden * bytesPerElement,
+      actOut: tokens * hidden * bytesPerElement,
+    },
+  };
+}
+
+/**
+ * Two-bank online log-sum-exp attention merge:
+ * m = max(lse1, lse2); w1 = exp(lse1 - m); w2 = exp(lse2 - m);
+ * O = (w1 * O1 + w2 * O2) / (w1 + w2).
+ */
+export function lseMergeCounts({ tokens, heads = 1, valueDim = 1, bytesPerElement }) {
+  const cells = tokens * heads;
+  const width = heads * valueDim;
+  const lseBytes = 4; // fp32 LSE statistics per head
+  return {
+    matrix: 0,
+    vector: 4 * cells + 3 * tokens * width,
+    sfu: 3 * cells,
+    bytes: {
+      weights: 0,
+      actIn: 2 * tokens * width * bytesPerElement + 2 * cells * lseBytes,
+      actOut: tokens * width * bytesPerElement + cells * lseBytes,
+    },
+  };
+}
+
 /** dsv4 hash 路由：纯查表。tableRows = 哈希表条目数（按参数计 weights）。 */
 // Hash 路由（DeepSeek V4 tid2eid 静态查表）。2026-09-09 分类裁决：
 // tid2eid 是 **buffer 不是参数**（NVIDIA Megatron-Bridge 文档明文 "Buffers are
@@ -580,27 +698,29 @@ export function multimodalFusionCounts({
 export function matmulPartCounts({
   part, heads = 1, queryTokens = 1, keyTokens = 1, headDim = 1, valueDim = 1, bytesPerElement = 1,
   kvHeads, kReadWidth, vReadWidth, latentShared = false, phase = "prefill", causal = true,
+  batch = 1, window = null, blockSize = 1, prefixTokens = null,
 }) {
   kvHeads ??= heads;
   kReadWidth ??= headDim;
   vReadWidth ??= valueDim;
-  const pairs = heads * scoredPairs({ phase, queryTokens, keyTokens, causal });
+  const readKeys = kvReadKeyTokens({ phase, queryTokens, keyTokens, batch, window, blockSize });
+  const pairs = heads * scoredPairs({ phase, queryTokens, keyTokens, causal, batch, window, blockSize, prefixTokens });
   if (part === "scores") {
-    const kvRead = keyTokens * kvHeads * kReadWidth * bytesPerElement;
+    const kvRead = readKeys * kvHeads * kReadWidth * bytesPerElement;
     return {
       matrix: pairs * headDim,
       vector: 0,
       sfu: 0,
       bytes: {
         weights: 0,
-        actIn: (queryTokens * heads * headDim + keyTokens * kvHeads * kReadWidth) * bytesPerElement,
+        actIn: (queryTokens * heads * headDim + readKeys * kvHeads * kReadWidth) * bytesPerElement,
         actOut: pairs * bytesPerElement,
         kvRead,
       },
     };
   }
   if (part === "context") {
-    const vRead = latentShared ? 0 : keyTokens * kvHeads * vReadWidth;
+    const vRead = latentShared ? 0 : readKeys * kvHeads * vReadWidth;
     return {
       matrix: pairs * valueDim,
       vector: 0,
@@ -613,7 +733,10 @@ export function matmulPartCounts({
       },
     };
   }
-  return attentionCounts({ heads, queryTokens, keyTokens, headDim, valueDim, bytesPerElement, kvHeads, phase });
+  return attentionCounts({
+    heads, queryTokens, keyTokens, headDim, valueDim, bytesPerElement, kvHeads, phase, causal,
+    batch, window, blockSize, prefixTokens,
+  });
 }
 
 /**
@@ -623,16 +746,19 @@ export function matmulPartCounts({
 export function sdpaAttentionCounts({
   heads = 1, queryTokens = 1, keyTokens = 1, headDim = 1, valueDim = 1, bytesPerElement = 1,
   kvHeads, phase = "prefill", kReadWidth, vReadWidth, latentShared = false, causal = true,
+  batch = 1, window = null, blockSize = 1, prefixTokens = null,
 }) {
   kvHeads ??= heads;
   kReadWidth ??= headDim;
   vReadWidth ??= valueDim;
+  const readKeys = kvReadKeyTokens({ phase, queryTokens, keyTokens, batch, window, blockSize });
   const fused = attentionCounts({
     heads, queryTokens, keyTokens, headDim, valueDim, bytesPerElement, kvHeads, phase, causal,
+    batch, window, blockSize, prefixTokens,
   });
   const q = heads * queryTokens * headDim;
-  const kRead = kvHeads * keyTokens * kReadWidth;
-  const vRead = latentShared ? 0 : kvHeads * keyTokens * vReadWidth;
+  const kRead = kvHeads * readKeys * kReadWidth;
+  const vRead = latentShared ? 0 : kvHeads * readKeys * vReadWidth;
   const context = heads * queryTokens * valueDim;
   const kvWrite = latentShared ? 0 : kvHeads * queryTokens * (headDim + valueDim);
   fused.bytes = {
@@ -652,12 +778,23 @@ export function sdpaAttentionCounts({
 export function sparseLeafAttentionCounts({
   heads = 1, tokens = 1, selected = 1, headDim = 1, valueDim = 1, bytesPerElement = 1,
   kvHeads, kWidth, vWidth, latentRead = false, kvWrite = 0, dsv4Window = 0, phase = "prefill",
-  scorePairs, indexElements = tokens * selected, indexBytes = bytesPerElement, kvReadBatch = 1,
+  scorePairs, indexElements = tokens * selected, indexBytes = bytesPerElement, kvReadBatch,
+  batch = 1, keyTokens, budget, blockSize = 1, pool, prefixTokens = null,
 }) {
   kvHeads ??= heads;
   kWidth ??= headDim;
   vWidth ??= valueDim;
-  const scores = heads * (scorePairs ?? scoredPairs({ phase, queryTokens: tokens, keyTokens: selected }));
+  const effectiveBatch = kvReadBatch ?? batch;
+  const effectiveBlockSize = pool ?? blockSize ?? 1;
+  const scores = heads * (scorePairs ?? scoredPairs({
+    phase,
+    queryTokens: tokens,
+    keyTokens: keyTokens ?? selected,
+    batch,
+    window: budget ?? selected,
+    blockSize: effectiveBlockSize,
+    prefixTokens,
+  }));
   const context = tokens * heads * valueDim;
   const kvSpan = latentRead ? Math.max(kWidth, vWidth) : kWidth + vWidth;
   return {
@@ -667,11 +804,11 @@ export function sparseLeafAttentionCounts({
     bytes: {
       weights: 0,
       actIn: (tokens * heads * headDim
-        + kvReadBatch * kvHeads * selected * kvSpan
+        + effectiveBatch * kvHeads * selected * kvSpan
         + dsv4Window
         + 2 * scores) * bytesPerElement + indexElements * indexBytes,
       actOut: (2 * scores + context + kvWrite + dsv4Window) * bytesPerElement,
-      kvRead: (kvReadBatch * kvHeads * selected * kvSpan + dsv4Window) * bytesPerElement,
+      kvRead: (effectiveBatch * kvHeads * selected * kvSpan + dsv4Window) * bytesPerElement,
     },
   };
 }
@@ -679,9 +816,17 @@ export function sparseLeafAttentionCounts({
 /** MiniMax 块稀疏 GQA：选中块 + cache 写回（融合核内，dense 侧由 k/v_proj 计）。 */
 export function minimaxSparseAttentionCounts({
   heads = 1, tokens = 1, selected = 1, headDim = 1, valueDim = 1, bytesPerElement = 1, kvHeads, phase = "prefill",
+  batch = 1, keyTokens, budget, prefixTokens = null,
 }) {
   kvHeads ??= heads;
-  const scores = heads * scoredPairs({ phase, queryTokens: tokens, keyTokens: selected });
+  const scores = heads * scoredPairs({
+    phase,
+    queryTokens: tokens,
+    keyTokens: keyTokens ?? selected,
+    batch,
+    window: budget ?? selected,
+    prefixTokens,
+  });
   return {
     matrix: scores * (headDim + valueDim),
     vector: 0,
@@ -689,12 +834,12 @@ export function minimaxSparseAttentionCounts({
     bytes: {
       weights: 0,
       actIn: (heads * tokens * headDim
-        + kvHeads * selected * (headDim + valueDim)
+        + batch * kvHeads * selected * (headDim + valueDim)
         + 2 * scores) * bytesPerElement,
       actOut: (2 * scores
         + heads * tokens * valueDim
         + kvHeads * tokens * (headDim + valueDim)) * bytesPerElement,
-      kvRead: kvHeads * selected * (headDim + valueDim) * bytesPerElement,
+      kvRead: batch * kvHeads * selected * (headDim + valueDim) * bytesPerElement,
     },
   };
 }
@@ -712,20 +857,28 @@ export function dsv4VisibleKeys({ sequence, phase = "prefill", ratio = 0, slidin
 /** DeepSeek V4 sliding-window MQA（compress_ratio=0）。 */
 export function dsv4SwaAttentionCounts({
   batch = 1, sequence = 1, phase = "prefill", ratio = 0, slidingWindow,
-  heads = 1, headDim = 1, valueDim = 1, kvHeads = 1, bytesPerElement = 1,
+  heads = 1, headDim = 1, valueDim = 1, kvHeads = 1, bytesPerElement = 1, prefixTokens = null,
 }) {
   const queryTokens = batch * (phase === "decode" ? 1 : sequence);
-  const keyTokens = dsv4VisibleKeys({ sequence, ratio, slidingWindow });
-  const scores = heads * scoredPairs({ phase, queryTokens, keyTokens });
+  const effectiveSeq = prefixTokens != null ? prefixTokens + (phase === "decode" ? 1 : sequence) : sequence;
+  const keyTokens = dsv4VisibleKeys({ sequence: effectiveSeq, ratio, slidingWindow });
+  const scores = heads * scoredPairs({
+    phase,
+    queryTokens,
+    keyTokens: effectiveSeq,
+    batch,
+    window: slidingWindow || null,
+    prefixTokens,
+  });
   return {
     matrix: scores * (headDim + valueDim),
     vector: 0,
     sfu: 0,
     bytes: {
       weights: 0,
-      actIn: (heads * queryTokens * headDim + kvHeads * keyTokens * headDim + 2 * scores) * bytesPerElement,
+      actIn: (heads * queryTokens * headDim + batch * kvHeads * keyTokens * headDim + 2 * scores) * bytesPerElement,
       actOut: (2 * scores + heads * queryTokens * valueDim + kvHeads * queryTokens * headDim) * bytesPerElement,
-      kvRead: kvHeads * keyTokens * headDim * bytesPerElement,
+      kvRead: batch * kvHeads * keyTokens * headDim * bytesPerElement,
     },
   };
 }

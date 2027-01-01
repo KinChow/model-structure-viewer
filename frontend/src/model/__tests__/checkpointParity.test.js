@@ -8,7 +8,7 @@ import { fetchCheckpointTruth } from "../checkpointTruth.js";
 import { readLocalSafetensorsHeaders, readSafetensorsHeaders } from "../safetensorsReader.js";
 import { CHECKPOINT_TRUTH_STATUS, createModelArtifacts, loadModelArtifacts } from "../loadModelArtifacts.js";
 import { buildStructureFromArtifacts } from "../../structure/buildStructure.js";
-import { aggregateModelMemory } from "../../cost/aggregate.js";
+import { aggregateCost, aggregateModelMemory } from "../../cost/aggregate.js";
 import { evaluateDeploymentFit, projectPlan } from "../../cost/parallel.js";
 import { normalizeConfig } from "../../structure/config/normalize.js";
 import {
@@ -374,4 +374,110 @@ test("P2 loadModelArtifacts preserves partial status and original endpoint when 
   assert.equal(artifacts.checkpointTruthRevision, "main");
   assert.equal(artifacts.checkpointTruthDiagnostic?.reason, "missing-shards");
   assert.equal(artifacts.checkpointTruthDiagnostic?.skippedEndpoint, "modelscope");
+});
+
+test("P1 mixed-precision compressed-tensors (fused INT4 experts + FP8 block + learnable hc_scale): 4-path parity", async () => {
+  const mixedConfig = {
+    model_type: "qwen3",
+    architectures: ["Qwen3ForCausalLM"],
+    hidden_size: 64,
+    num_hidden_layers: 1,
+    num_attention_heads: 4,
+    num_key_value_heads: 4,
+    head_dim: 16,
+    intermediate_size: 128,
+    vocab_size: 256,
+    quantization_config: {
+      format: "mixed-precision",
+      quant_method: "compressed-tensors",
+      ignore: ["lm_head"],
+      config_groups: {
+        group_0: {
+          targets: ["re:.*self_attn\\.q_proj$"],
+          weights: { type: "float", num_bits: 8, strategy: "block", block_structure: [128, 128] },
+        },
+        group_1: {
+          targets: ["re:.*mlp\\.experts\\.\\d+\\.(down_proj|gate_proj|up_proj)$"],
+          weights: { type: "int", num_bits: 4, strategy: "group", group_size: 32, symmetric: true },
+        },
+      },
+    },
+  };
+
+  // Fused expert down_proj_packed: [2, 32, 4] I32 -> 256 packed I32 = 2,048 logical INT4 elements (1,024 B)
+  // Paired down_proj_scale: [2, 32, 1] BF16 -> 64 elements (128 B), excluded from logical count
+  // Dense FP8 q_proj: [64, 64] F8_E4M3 -> 4,096 logical elements (4,096 B) + weight_scale_inv [1, 1] F32 (4 B, excluded)
+  // Learnable hc_scale: [1] F32 -> 1 logical element (4 B, MUST be preserved!)
+  const shard = packSafetensors({
+    "model.layers.0.self_attn.q_proj.weight": { dtype: "F8_E4M3", shape: [64, 64], data_offsets: [0, 4096] },
+    "model.layers.0.self_attn.q_proj.weight_scale_inv": { dtype: "F32", shape: [1, 1], data_offsets: [4096, 4100] },
+    "model.layers.0.mlp.experts.down_proj_packed": { dtype: "I32", shape: [2, 32, 4], data_offsets: [4100, 5124] },
+    "model.layers.0.mlp.experts.down_proj_scale": { dtype: "BF16", shape: [2, 32, 1], data_offsets: [5124, 5252] },
+    "model.layers.0.hc_scale": { dtype: "F32", shape: [1], data_offsets: [5252, 5256] },
+  });
+  const expectedStorageBytes = 5256;
+  const expectedStorageElements = 4096 + 1 + 256 + 64 + 1; // 4,418
+  const expectedLogicalElements = 4096 + 2048 + 1; // 6,145
+
+  const files = {
+    "config.json": Buffer.from(JSON.stringify(mixedConfig)),
+    "model.safetensors": shard,
+  };
+
+  const hub = await fetchCheckpointTruth({ modelId: "demo/mixed", fetchImpl: createByteMockFetch(files, { exposeHeaders: true }) });
+  const manual = await fetchCheckpointTruth({ modelId: "demo/mixed", fetchImpl: createByteMockFetch(files, { exposeHeaders: false }) });
+  const local = await readLocalSafetensorsHeaders([new File([shard], "model.safetensors")]);
+  const sidecar = {
+    status: "available",
+    method: "range-verified",
+    parameterCount: local.parameterCount,
+    parameterTotal: local.parameterTotal,
+    storageBytes: local.storageBytes,
+    logicalParameterTotal: expectedLogicalElements,
+  };
+
+  const paths = [["hub", hub], ["manual", manual], ["local", local], ["sidecar", sidecar]];
+  for (const [label, truth] of paths) {
+    assert.equal(truth.status, "available", `${label}: status`);
+    assert.equal(truth.parameterTotal, expectedStorageElements, `${label}: physical storage elements`);
+    assert.equal(truth.storageBytes, expectedStorageBytes, `${label}: physical storage bytes`);
+    const structure = buildStructureFromArtifacts(createModelArtifacts({ config: mixedConfig, checkpointTruth: truth }));
+    assert.equal(structure.summary.parameters_total, expectedLogicalElements, `${label}: logical parameters_total`);
+    assert.equal(structure.summary.parameters_storage_bytes, expectedStorageBytes, `${label}: parameters_storage_bytes`);
+    const cost = aggregateCost({
+      graph: structure.graph,
+      config: normalizeConfig(mixedConfig),
+      parameterCount: truth.parameterCount,
+      logicalParameterTotal: structure.summary.parameters_total,
+      storageBytes: truth.storageBytes,
+      checkpointTruthStatus: truth.status,
+      phase: "decode",
+      batch: 1,
+      sequence: 64,
+    });
+    assert.equal(cost.memory.weightBytes, expectedStorageBytes, `${label}: memory weightBytes uses physical storage`);
+  }
+
+  // Cross-source MAC invariance: full tensor truth (with checkpoint-gaps diagnostic nodes)
+  // must produce identical forward MACs as config-only and summary sidecar.
+  const cfgNorm = normalizeConfig(mixedConfig);
+  const configOnlyStruct = buildStructureFromArtifacts(createModelArtifacts({ config: mixedConfig }));
+  const fullStruct = buildStructureFromArtifacts(createModelArtifacts({ config: mixedConfig, checkpointTruth: local }));
+  const sidecarStruct = buildStructureFromArtifacts(createModelArtifacts({ config: mixedConfig, checkpointTruth: sidecar }));
+  const evalMacs = (g) => aggregateCost({ graph: g, config: cfgNorm, phase: "decode", batch: 1, sequence: 64 }).totalMacs;
+  assert.equal(evalMacs(fullStruct.graph), evalMacs(configOnlyStruct.graph), "full truth diagnostic gaps must not alter forward MACs");
+  assert.equal(evalMacs(sidecarStruct.graph), evalMacs(configOnlyStruct.graph), "sidecar summary must match config-only MACs");
+
+  // Missing logical parameter total on mixed-precision checkpoint refuses what-if fabrication.
+  const unknownWhatIf = aggregateModelMemory({
+    graph: sidecarStruct.graph,
+    config: cfgNorm,
+    parameterCount: local.parameterCount,
+    logicalParameterTotal: null,
+    storageBytes: local.storageBytes,
+    weightBytesPerParameter: 2,
+  });
+  assert.equal(unknownWhatIf.weightSource, "unknown");
+  assert.equal(unknownWhatIf.memory.weightBytes, null);
+  assert.equal(unknownWhatIf.memory.totalBytes, null);
 });

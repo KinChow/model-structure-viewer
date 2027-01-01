@@ -46,6 +46,8 @@ export function sdpaAttentionModule(prefix, shapes, dims, {
       inputs: formula?.inputs,
       outputs: formula?.outputs,
       attention_kind: scores.attention_kind || context.attention_kind,
+      head_dim: scores.head_dim,
+      sliding_window: scores.sliding_window,
       attention_mask_kind,
       ...(scores.cacheResident || {}),
       implementation: ["vLLM.Attention", "SGLang.FlashAttentionBackend", "TRT-LLM.GPTAttention"],
@@ -169,59 +171,81 @@ export function qwen35FullAttentionOperatorSpecs(prefix, normalized) {
   ];
 }
 
-export function mlaAttentionOperatorSpecs(prefix, normalized) {
-  const { shapes, dims } = shapesAndDims(normalized);
-  const paths = mlaPaths(normalized);
+export function mlaAttentionOperatorSpecs(prefix, normalized, { slidingWindow = 0 } = {}) {
+  const mlaQkDim = (normalized.qkNopeHeadDim || 0) + (normalized.qkRopeHeadDim || 0);
+  const mlaNorm = mlaQkDim > 0 && normalized.headDim !== mlaQkDim
+    ? { ...normalized, headDim: mlaQkDim }
+    : normalized;
+  const { shapes, dims } = shapesAndDims(mlaNorm);
+  const paths = mlaPaths(mlaNorm);
   const specs = [];
-  if (normalized.qLoraRank != null) {
+  if (mlaNorm.qLoraRank != null) {
     // P4-2：q_a + q_a_norm 的组成与 extractor mla_query_compress ctx 同源。
     specs.push(operatorSpec(`${prefix}.q_a_proj`, "query down projection", "mla_query_compress", {
-      ...shapeFlow(shapes.hidden, `[batch, sequence, q latent=${normalized.qLoraRank}]`),
+      ...shapeFlow(shapes.hidden, `[batch, sequence, q latent=${mlaNorm.qLoraRank}]`),
       weightMatrices: [
-        weightMatrixDecl("tp", { shape: [normalized.qLoraRank, dimWidth(dims.hidden)], split: "output" }),
+        weightMatrixDecl("tp", { shape: [mlaNorm.qLoraRank, dimWidth(dims.hidden)], split: "output" }),
       ],
-    }, { input: dims.hidden, output: [-1, -1, normalized.qLoraRank] }));
-    specs.push(operatorSpec(`${prefix}.${paths.qNorm}`, "query latent RMSNorm", "rmsnorm", shapeFlow(`[batch, sequence, q latent=${normalized.qLoraRank}]`, `[batch, sequence, q latent=${normalized.qLoraRank}]`), { input: [-1, -1, normalized.qLoraRank], output: [-1, -1, normalized.qLoraRank] }));
-    specs.push(operatorSpec(`${prefix}.q_b_proj`, "query up projection", "linear", shapeFlow(`[batch, sequence, q latent=${normalized.qLoraRank}]`, shapes.attentionQuery), { input: [-1, -1, normalized.qLoraRank], output: dims.attentionQuery }));
+    }, { input: dims.hidden, output: [-1, -1, mlaNorm.qLoraRank] }));
+    specs.push(operatorSpec(`${prefix}.${paths.qNorm}`, "query latent RMSNorm", "rmsnorm", shapeFlow(`[batch, sequence, q latent=${mlaNorm.qLoraRank}]`, `[batch, sequence, q latent=${mlaNorm.qLoraRank}]`), { input: [-1, -1, mlaNorm.qLoraRank], output: [-1, -1, mlaNorm.qLoraRank] }));
+    specs.push(operatorSpec(`${prefix}.q_b_proj`, "query up projection", "linear", shapeFlow(`[batch, sequence, q latent=${mlaNorm.qLoraRank}]`, shapes.attentionQuery), { input: [-1, -1, mlaNorm.qLoraRank], output: dims.attentionQuery }));
   } else {
     specs.push(operatorSpec(`${prefix}.q_proj`, "q projection", "linear", shapeFlow(shapes.hidden, shapes.attentionQuery), { input: dims.hidden, output: dims.attentionQuery }));
   }
   // P4-2：extractor mla_kv_compress ctx 只有一个 proj 项（out 取叶 output 宽）。
   specs.push(operatorSpec(`${prefix}.${paths.kvProjection}`, "KV compression projection", "mla_kv_compress", {
-    ...(normalized.mlaUseNope ? { position_encoding: "none", explanation: "KV latent and shared key channels; no positional rotation is applied." } : {}),
-    ...shapeFlow(shapes.hidden, `[batch, sequence, kv latent=${normalized.kvLoraRank ?? "unknown"} + rope=${normalized.qkRopeHeadDim ?? "unknown"}]`),
-    weightMatrices: [weightMatrixDecl("tp", { shape: [(normalized.kvLoraRank || 0) + (normalized.qkRopeHeadDim || 0), dimWidth(dims.hidden)], split: "output" })],
-  }, { input: dims.hidden, output: [-1, -1, (normalized.kvLoraRank || 0) + (normalized.qkRopeHeadDim || 0)] }));
-  specs.push(operatorSpec(`${prefix}.kv_split`, normalized.mlaUseNope ? "KV latent and shared key split" : "KV latent and rope split", "mla_kv_split", {
-    ...shapeFlow(`[batch, sequence, kv latent=${normalized.kvLoraRank ?? "unknown"} + rope=${normalized.qkRopeHeadDim ?? "unknown"}]`, `[batch, sequence, kv latent=${normalized.kvLoraRank ?? "unknown"}], [batch, sequence, rope=${normalized.qkRopeHeadDim ?? "unknown"}]`),
-    split_sizes: [normalized.kvLoraRank, normalized.qkRopeHeadDim],
-    ...(normalized.mlaUseNope ? {
+    ...(mlaNorm.mlaUseNope ? { position_encoding: "none", explanation: "KV latent and shared key channels; no positional rotation is applied." } : {}),
+    ...shapeFlow(shapes.hidden, `[batch, sequence, kv latent=${mlaNorm.kvLoraRank ?? "unknown"} + rope=${mlaNorm.qkRopeHeadDim ?? "unknown"}]`),
+    weightMatrices: [weightMatrixDecl("tp", { shape: [(mlaNorm.kvLoraRank || 0) + (mlaNorm.qkRopeHeadDim || 0), dimWidth(dims.hidden)], split: "output" })],
+  }, { input: dims.hidden, output: [-1, -1, (mlaNorm.kvLoraRank || 0) + (mlaNorm.qkRopeHeadDim || 0)] }));
+  specs.push(operatorSpec(`${prefix}.kv_split`, mlaNorm.mlaUseNope ? "KV latent and shared key split" : "KV latent and rope split", "mla_kv_split", {
+    ...shapeFlow(`[batch, sequence, kv latent=${mlaNorm.kvLoraRank ?? "unknown"} + rope=${mlaNorm.qkRopeHeadDim ?? "unknown"}]`, `[batch, sequence, kv latent=${mlaNorm.kvLoraRank ?? "unknown"}], [batch, sequence, rope=${mlaNorm.qkRopeHeadDim ?? "unknown"}]`),
+    split_sizes: [mlaNorm.kvLoraRank, mlaNorm.qkRopeHeadDim],
+    ...(mlaNorm.mlaUseNope ? {
       position_encoding: "none", checkpoint_module: false,
       formula: "[c_KV, k_shared] = split(z); K = concat(K_content, broadcast(k_shared))",
       explanation: "The shared key channels bypass latent normalization and expansion. They are broadcast and concatenated to content keys without RoPE; V comes from the latent expansion.",
     } : {}),
-  }, { input: [-1, -1, (normalized.kvLoraRank || 0) + (normalized.qkRopeHeadDim || 0)], output: [-1, -1, normalized.kvLoraRank] }));
-  specs.push(operatorSpec(`${prefix}.${paths.kvNorm}`, "KV latent RMSNorm", "rmsnorm", shapeFlow(`[batch, sequence, kv latent=${normalized.kvLoraRank ?? "unknown"}]`, `[batch, sequence, kv latent=${normalized.kvLoraRank ?? "unknown"}]`), { input: [-1, -1, normalized.kvLoraRank], output: [-1, -1, normalized.kvLoraRank] }));
+  }, { input: [-1, -1, (mlaNorm.kvLoraRank || 0) + (mlaNorm.qkRopeHeadDim || 0)], output: [-1, -1, mlaNorm.kvLoraRank] }));
+  specs.push(operatorSpec(`${prefix}.${paths.kvNorm}`, "KV latent RMSNorm", "rmsnorm", shapeFlow(`[batch, sequence, kv latent=${mlaNorm.kvLoraRank ?? "unknown"}]`, `[batch, sequence, kv latent=${mlaNorm.kvLoraRank ?? "unknown"}]`), { input: [-1, -1, mlaNorm.kvLoraRank], output: [-1, -1, mlaNorm.kvLoraRank] }));
   // kv_b 真值输出宽 = qk_nope + v_head_dim（128+128=256），非 headDim（nope+rope=192）
   // ——R1 逐项对账审计登记残差（details/cost_counts.md），2026-09-08 修复。
-  specs.push(operatorSpec(`${prefix}.kv_b_proj`, "KV expansion projection", "linear", shapeFlow(`[batch, sequence, kv latent=${normalized.kvLoraRank ?? "unknown"}]`, `[batch, sequence, kv heads=${normalized.kvHeads ?? "unknown"}, kv expansion=${(normalized.qkNopeHeadDim || 0) + (normalized.valueHeadDim || normalized.headDim || 0)}]`), { input: [-1, -1, normalized.kvLoraRank], output: [-1, -1, normalized.kvHeads, (normalized.qkNopeHeadDim || 0) + (normalized.valueHeadDim || normalized.headDim || 0)] }));
+  specs.push(operatorSpec(`${prefix}.kv_b_proj`, "KV expansion projection", "linear", shapeFlow(`[batch, sequence, kv latent=${mlaNorm.kvLoraRank ?? "unknown"}]`, `[batch, sequence, kv heads=${mlaNorm.kvHeads ?? "unknown"}, kv expansion=${(mlaNorm.qkNopeHeadDim || 0) + (mlaNorm.valueHeadDim || mlaNorm.headDim || 0)}]`), { input: [-1, -1, mlaNorm.kvLoraRank], output: [-1, -1, mlaNorm.kvHeads, (mlaNorm.qkNopeHeadDim || 0) + (mlaNorm.valueHeadDim || mlaNorm.headDim || 0)] }));
+  const kvWidth = (mlaNorm.kvLoraRank || 0) + (mlaNorm.qkRopeHeadDim || 0);
+  const swa = Number(slidingWindow) > 0 ? Number(slidingWindow) : 0;
+  const cacheResident = swa > 0
+    ? {
+        cache_kv_elements: 0,
+        cache_kv_growth_elements: 0,
+        cache_window_elements: kvWidth,
+        cache_window_size: swa,
+        cache_window_dtype: "BF16",
+        sliding_window: swa,
+      }
+    : cacheResidentDecl({ kvElements: kvWidth });
   specs.push(...scaledDotProductTail(prefix, shapes, dims, {
-    useRope: !normalized.mlaUseNope,
+    useRope: !mlaNorm.mlaUseNope,
     rope: {
       query_shape: shapes.attentionQuery,
       key_shape: shapes.attentionKey,
     },
-    scoresName: "latent attention scores",
+    scoresName: swa > 0 ? `sliding-window latent attention scores (window=${swa})` : "latent attention scores",
     scores: {
       formula: "S = Q K^T / sqrt(d_qk)",
       attention_kind: "mla",
+      ...(mlaQkDim > 0 ? { head_dim: mlaQkDim } : {}),
+      ...(swa > 0 ? { sliding_window: swa } : {}),
     },
-    context: { attention_kind: "mla" },
-    cacheResident: cacheResidentDecl({ kvElements: (normalized.kvLoraRank || 0) + (normalized.qkRopeHeadDim || 0) }),
+    context: {
+      attention_kind: "mla",
+      ...(mlaQkDim > 0 ? { head_dim: mlaQkDim } : {}),
+      ...(swa > 0 ? { sliding_window: swa } : {}),
+    },
+    cacheResident,
     preOutput: [
-      ...(normalized.mlaUseOutputGate
+      ...(mlaNorm.mlaUseOutputGate
         ? [
-          operatorSpec(`${prefix}.g_proj`, "MLA gate projection", "linear", {
+          operatorSpec(`${prefix}.${paths.gateProj || "g_proj"}`, "MLA gate projection", "linear", {
             ...shapeFlow(shapes.hidden, shapes.attentionContext),
             semantic_role: "attention_output_gate_projection",
             weightMatrices: [weightMatrixDecl("tp", { shape: [dimWidth(dims.attentionContext), dimWidth(dims.hidden)], split: "output" })],

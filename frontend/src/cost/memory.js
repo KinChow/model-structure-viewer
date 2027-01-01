@@ -5,6 +5,12 @@ import { paramBytes } from "../structure/operators/formulas/paramDtypes.js";
 import { walkStructure } from "./traverse.js";
 import { graphNodeAt } from "../structure/graph/selectors.js";
 import { getFrameworkRuntimeProfile } from "../frameworkProfiles.js";
+import {
+  isExcludedByQuant,
+  isQuantizedPath,
+  quantLinearWeightBytes,
+  quantizationConfigOf,
+} from "./quantBytes.js";
 
 const BYTES_PER_DTYPE = {
   BF16: 2, F16: 2, FP16: 2, F32: 4, FP32: 4, F8_E4M3: 1, F8_E5M2: 1, F8_E8M0: 1, I8: 1,
@@ -81,10 +87,7 @@ export function nodeWeightCapacityBytes(node, { fallbackBytes = 2 } = {}) {
   ), 0);
 }
 
-function isMtpPath(node) {
-  const id = String(node?.id || "");
-  return node?.type === "mtp" || node?.type === "dspark" || /(^|\.)mtp(\.|$)/.test(id);
-}
+const DRAFT_PATH_RE = /(^|\.)(?:mtp|dfly_layers)(\.|$)/;
 
 const draftPathsByNodes = new WeakMap();
 
@@ -105,7 +108,7 @@ function cachePathSets(graph) {
         dsparkPath = true;
         break;
       }
-      if (current.type === "mtp" || /(^|\.)mtp(\.|$)/.test(String(current.id || ""))) {
+      if (current.type === "mtp" || DRAFT_PATH_RE.test(String(canonOf(current) || ""))) {
         draftPath = true;
       }
       current = current.parent_id != null ? graphNodeAt(graph, current.parent_id) : null;
@@ -192,7 +195,8 @@ export function cacheAccountingFromGraph(graph, {
   }
 
   if (graph?.nodes?.length) {
-    walkStructure(graph, ({ node, resident, path }) => {
+    walkStructure(graph, ({ node, resident, diagnostic, path }) => {
+      if (diagnostic) return;
       const attrs = node?.attributes || {};
       const id = node?.id;
       if (attrs.modality === "vision") return;
@@ -214,6 +218,7 @@ export function cacheAccountingFromGraph(graph, {
         : (attrs.cache_window_elements || 0) * (attrs.cache_window_size || 0)
           * bytesPerDtype(attrs.cache_window_dtype, kvBytes) * resident;
       if (isDspark) unknownFields.add("dsparkBackendPackingAndPageHeadroom");
+      if (attrs.loop_swa_window > 0) unknownFields.add("loopCycleBackendPageHeadroom");
       if (String(attrs.attention_kind || "").startsWith("dsv4_")) {
         unknownFields.add("compressedStateAndBackendWindowAllocation");
       }
@@ -297,64 +302,106 @@ export function cacheAccountingFromGraph(graph, {
 
 const weightLedgers = new WeakMap();
 
-function buildWeightLedger(graph, fallbackBytes = 2) {
+function declaredGroupBytes(group, nodePath, nodeExcluded, fallbackBytes, quant) {
+  if (!quant || nodeExcluded || group.quantizable === false) {
+    return groupBytes(group, fallbackBytes);
+  }
+  const targetPath = group.physical_target || nodePath;
+  if (!isQuantizedPath(targetPath, quant)) {
+    return groupBytes(group, fallbackBytes);
+  }
+  const perMatrix = quantLinearWeightBytes({ out: group.out, inn: group.in, quant, path: targetPath });
+  if (perMatrix == null) return groupBytes(group, fallbackBytes);
+  return perMatrix * (group.count ?? 1) * (group.matrices ?? 1);
+}
+
+function buildWeightLedger(graph, fallbackBytes = 2, quant = null) {
   const withMtp = { elements: 0, bytes: 0 };
   const withoutMtp = { elements: 0, bytes: 0 };
   const byPath = new Map();
   const { draft } = cachePathSets(graph);
+  const containersWithChildWeights = new Set();
+  for (const rawNode of graph?.nodes || []) {
+    if (rawNode.type === "checkpoint-gaps" || rawNode.attributes?.execution_role === "diagnostic") continue;
+    if (!(rawNode.attributes?.weightMatrices?.length > 0)) continue;
+    let parentId = rawNode.parent_id;
+    while (parentId != null && !containersWithChildWeights.has(parentId)) {
+      containersWithChildWeights.add(parentId);
+      parentId = graphNodeAt(graph, parentId)?.parent_id ?? null;
+    }
+  }
   let shapedBytes = 0;
   let bufferElements = 0;
   let draftBytes = 0;
   let graphBytes = 0;
-  walkStructure(graph, ({ node, path, resident }) => {
-    bufferElements += (node.attributes.buffer_elements || 0) * resident;
-    const includeInBackbone = !isMtpPath(node);
-    const shaped = nodeWeightBytes(node);
+  let unattributedBytes = 0;
+  walkStructure(graph, ({ node, path, weightResident, diagnostic }) => {
+    if (diagnostic) {
+      const gapBytes = nodeWeightBytes(node);
+      if (gapBytes > 0) unattributedBytes += gapBytes;
+      return;
+    }
+    if (weightResident === 0) return;
+    bufferElements += (node.attributes.buffer_elements || 0) * weightResident;
+    const isDraft = draft.has(node.id);
+    const includeInBackbone = !isDraft;
+    const isContainerShadowedByChildren = node.children.length > 0
+      && !(node.attributes?.weightMatrices?.length > 0)
+      && containersWithChildWeights.has(path);
+    const shaped = isContainerShadowedByChildren ? 0 : nodeWeightBytes(node);
     let ownBytes = shaped;
     if (shaped > 0) {
-      const bytes = shaped * resident;
+      const bytes = shaped * weightResident;
       shapedBytes += bytes;
       withMtp.bytes += bytes;
       if (includeInBackbone) withoutMtp.bytes += bytes;
     } else {
       ownBytes = 0;
       const declaration = node.attributes.weightMatrices;
+      const nodePath = String(node.id || "");
+      const nodeExcluded = quant ? isExcludedByQuant(nodePath, quant, { expandFused: false }) : false;
       for (const group of Array.isArray(declaration) ? declaration : []) {
         if (group.shared) continue;
-        const elements = groupElements(group) * resident;
-        const bytes = groupBytes(group, fallbackBytes);
+        const elements = groupElements(group) * weightResident;
+        const bytes = declaredGroupBytes(group, nodePath, nodeExcluded, fallbackBytes, quant);
         ownBytes += bytes;
         withMtp.elements += elements;
-        withMtp.bytes += bytes * resident;
+        withMtp.bytes += bytes * weightResident;
         if (includeInBackbone) {
           withoutMtp.elements += elements;
-          withoutMtp.bytes += bytes * resident;
+          withoutMtp.bytes += bytes * weightResident;
         }
       }
     }
     if (ownBytes !== 0) byPath.set(path, ownBytes);
-    const residentBytes = ownBytes * resident;
+    const residentBytes = ownBytes * weightResident;
     graphBytes += residentBytes;
-    if (draft.has(node.id)) draftBytes += residentBytes;
+    if (isDraft) draftBytes += residentBytes;
   });
-  return { withMtp, withoutMtp, byPath, shapedBytes, bufferElements, draftBytes, graphBytes };
+  return { withMtp, withoutMtp, byPath, shapedBytes, bufferElements, draftBytes, graphBytes, unattributedBytes };
 }
 
 const EMPTY_WEIGHT_LEDGER = buildWeightLedger();
 
 /** Static Graph IR facts shared by workload accounting, Fit and node costs. */
-export function graphWeightLedger(graph) {
+export function graphWeightLedger(graph, { fallbackBytes = 2, quant = null } = {}) {
   if (!graph?.nodes?.length) return EMPTY_WEIGHT_LEDGER;
-  const cached = weightLedgers.get(graph);
-  if (cached?.nodes === graph.nodes && cached.rootId === graph.root_id) return cached.ledger;
-  const ledger = buildWeightLedger(graph);
-  weightLedgers.set(graph, { nodes: graph.nodes, rootId: graph.root_id, ledger });
+  let cache = weightLedgers.get(graph);
+  if (!cache || cache.nodes !== graph.nodes || cache.rootId !== graph.root_id) {
+    cache = { nodes: graph.nodes, rootId: graph.root_id, entries: [] };
+    weightLedgers.set(graph, cache);
+  }
+  const hit = cache.entries.find((entry) => entry.fallbackBytes === fallbackBytes && entry.quant === quant);
+  if (hit) return hit.ledger;
+  const ledger = buildWeightLedger(graph, fallbackBytes, quant);
+  cache.entries.push({ fallbackBytes, quant, ledger });
+  if (cache.entries.length > 4) cache.entries.shift();
   return ledger;
 }
 
 /** Preserve checkpoint-shape precedence and the config-only parameter tally. */
-export function graphWeightCapacity(graph, { fallbackBytes = 2, includeMtp = true } = {}) {
-  const ledger = fallbackBytes === 2 ? graphWeightLedger(graph) : buildWeightLedger(graph, fallbackBytes);
+export function graphWeightCapacity(graph, { fallbackBytes = 2, includeMtp = true, quant = null } = {}) {
+  const ledger = graphWeightLedger(graph, { fallbackBytes, quant });
   return { ...(includeMtp ? ledger.withMtp : ledger.withoutMtp) };
 }
 
@@ -445,8 +492,9 @@ export function draftKvBytesPerToken(graph, config = {}, kvBytes = 2, { draftTok
  * 「图声明字节」与「checkpoint 总量」两种口径直接相减产生的双计；不给则回退图绝对字节。
  * 无 mtp/dspark 子树时返回 0（主干模型逐字节不变）。
  */
-export function draftWeightBytes(graph, weightBytesTotal = null) {
-  const { draftBytes, graphBytes } = graphWeightLedger(graph);
+export function draftWeightBytes(graph, weightBytesTotal = null, config = null) {
+  const quant = config ? quantizationConfigOf(config) : null;
+  const { draftBytes, graphBytes } = graphWeightLedger(graph, { quant });
   if (!(graphBytes > 0)) return 0;
   if (typeof weightBytesTotal === "number" && weightBytesTotal > 0) {
     return weightBytesTotal * (draftBytes / graphBytes);
@@ -470,32 +518,47 @@ export function buildCostAccounting({
     kvBytes, batch, tokens, frameworkProfile, config, speculative,
   });
   const buffers = bufferBytes ?? bufferBytesFromGraph(graph);
-  const draftWeight = weightBytes === 0 ? 0 : draftWeightBytes(graph, weightBytes);
+  const weightUnknown = weightBytes == null;
+  const draftWeight = weightUnknown ? null : (weightBytes === 0 ? 0 : draftWeightBytes(graph, weightBytes, config));
   const graphBuffers = allocation.buffers.reduce((sum, entry) => sum + entry.bytes, 0);
   const bufferScale = graphBuffers > 0 ? buffers / graphBuffers : 0;
   const draftBuffers = allocation.buffers.filter((entry) => entry.owner === "draft")
     .reduce((sum, entry) => sum + entry.bytes * bufferScale, 0);
-  const main = { ...allocation.main, weightBytes: weightBytes - draftWeight, bufferBytes: buffers - draftBuffers };
+  const main = { ...allocation.main, weightBytes: weightUnknown ? null : weightBytes - draftWeight, bufferBytes: buffers - draftBuffers };
   const draft = { ...allocation.draft, weightBytes: draftWeight, bufferBytes: draftBuffers };
   const shared = { ...allocation.shared, weightBytes: 0, bufferBytes: 0 };
   for (const bucket of [main, draft, shared]) {
-    bucket.vramBytes = bucket.weightBytes + bucket.bufferBytes + bucket.kvBytes
-      + bucket.stateBytes + bucket.speculativeStateBytes;
+    bucket.vramBytes = bucket.weightBytes == null
+      ? null
+      : bucket.weightBytes + bucket.bufferBytes + bucket.kvBytes
+        + bucket.stateBytes + bucket.speculativeStateBytes;
   }
+  const ledger = graphWeightLedger(graph);
+  const unknownFields = [...allocation.evidence.unknownFields];
+  if (weightUnknown) unknownFields.push("whatIfLogicalParameterTotal");
   return {
-    ...allocation, main, draft, shared,
+    ...allocation,
+    evidence: {
+      ...allocation.evidence,
+      unknownFields,
+    },
+    main, draft, shared,
+    unattributedWeightBytes: ledger.unattributedBytes,
     buffers: graphBuffers > 0 ? allocation.buffers.map((entry) => ({ ...entry, bytes: entry.bytes * bufferScale }))
       : [{ bytes: buffers, scope: { placement: "first" }, owner: "main" }],
     total: {
       weightBytes, bufferBytes: buffers,
+      unattributedWeightBytes: ledger.unattributedBytes,
       kvBytes: allocation.totalKvBytes,
       kvBytesPerToken: allocation.totalKvBytesPerToken,
       boundedKvBytes: allocation.boundedKvBytes,
       stateBytes: allocation.totalStateBytes,
       stateBytesPerSequence: allocation.totalStateBytesPerSequence,
       speculativeStateBytes: allocation.totalSpeculativeStateBytes,
-      vramBytes: weightBytes + buffers + allocation.totalKvBytes
-        + allocation.totalStateBytes + allocation.totalSpeculativeStateBytes,
+      vramBytes: weightUnknown
+        ? null
+        : weightBytes + buffers + allocation.totalKvBytes
+          + allocation.totalStateBytes + allocation.totalSpeculativeStateBytes,
     },
   };
 }

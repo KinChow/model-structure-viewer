@@ -6,6 +6,9 @@ import { buildStructureFromArtifacts, buildStructureFromConfig } from "../fronte
 import { normalizeConfig } from "../frontend/src/structure/config/normalize.js";
 import { isCheckpointSkeletonGraph } from "../frontend/src/structure/graph/selectors.js";
 import { formulaForOperator } from "../frontend/src/structure/operators/formulas/index.js";
+import { prepareNodeLensRows } from "../frontend/src/cost/nodeLens.js";
+import { projectPlan } from "../frontend/src/cost/parallel.js";
+import { aggregateCost } from "../frontend/src/cost/aggregate.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const catalog = JSON.parse(await fs.readFile(path.join(repoRoot, "models", "catalog.json"), "utf8"));
@@ -118,6 +121,43 @@ for (const entry of catalog.models) {
     const template = checkpointOnly ? null
       : buildStructureFromConfig(config, { modelId, source: "built-in config verification" });
     if (template) errors.push(...collectValidationErrors(template, normalized).map((error) => `config-only: ${error}`));
+    let costComplete = false;
+    let evidenceMacParity = false;
+    let weightParity = false;
+    if (!checkpointOnly && template) {
+      const liveCost = aggregateCost({
+        graph: structure.graph,
+        config: normalized,
+        parameterCount: structure.summary.parameters_by_dtype,
+        logicalParameterTotal: structure.summary.parameters_total,
+        storageBytes: structure.summary.parameters_storage_bytes,
+        phase: "decode",
+        batch: 1,
+        sequence: 2048,
+      });
+      const tplCost = aggregateCost({
+        graph: template.graph,
+        config: normalized,
+        phase: "decode",
+        batch: 1,
+        sequence: 2048,
+      });
+      const lens = prepareNodeLensRows(structure, {
+        phase: "decode", batch: 1, sequence: 2048, nodeCosts: liveCost.nodes, config: normalized,
+      });
+      const projection = projectPlan({ graph: structure.graph, config: normalized, accounting: liveCost.memory.accounting });
+      const root = lens.rows?.find(row => row.path === structure.graph.root_id);
+      const total = liveCost.memory.weightBytes;
+      weightParity = total > 0 && [root?.aggregate_weightBytes, projection.stages[0]?.weightBytes]
+        .every(value => Number.isFinite(value) && Math.abs(value - total) <= total * 1e-6);
+      if (!weightParity) errors.push("single-device root and stage weights must match resident weights");
+      costComplete = Boolean(liveCost.computeComplete && tplCost.computeComplete);
+      evidenceMacParity = liveCost.totalMacs === tplCost.totalMacs;
+      if (!costComplete) errors.push("cost accounting incomplete at decode seq=2048");
+      if (!evidenceMacParity) {
+        errors.push(`truth/template MAC mismatch: live=${liveCost.totalMacs} vs template=${tplCost.totalMacs}`);
+      }
+    }
     if (dumpDir && structure?.graph) {
       const file = path.join(dumpDir, `${entry.model_id.replace(/\//g, "__")}.graph.json`);
       await fs.writeFile(file, JSON.stringify(template?.graph ?? structure.graph));
@@ -126,6 +166,10 @@ for (const entry of catalog.models) {
     results.push({
       model_id: entry.model_id,
       ok,
+      structure_mode: checkpointOnly ? "checkpoint-skeleton" : "forward-template",
+      cost_complete: costComplete,
+      weight_parity: weightParity,
+      evidence_mac_parity: evidenceMacParity,
       architecture: structure?.summary?.architecture || null,
       graph_root: structure?.graph?.nodes?.find((node) => node.id === structure.graph.root_id)?.name || null,
       nodes: structure?.graph?.nodes?.length || 0,
@@ -144,7 +188,20 @@ for (const entry of catalog.models) {
 }
 
 const failed = results.filter((result) => !result.ok);
-console.log(JSON.stringify({ total: results.length, passed: results.length - failed.length, failed: failed.length }, null, 2));
+const forwardTemplates = results.filter((result) => result.structure_mode === "forward-template").length;
+const checkpointSkeletons = results.filter((result) => result.structure_mode === "checkpoint-skeleton").length;
+const costCompleteCount = results.filter((result) => result.cost_complete).length;
+const evidenceParityCount = results.filter((result) => result.evidence_mac_parity).length;
+console.log(JSON.stringify({
+  total: results.length,
+  passed: results.length - failed.length,
+  failed: failed.length,
+  forward_templates: forwardTemplates,
+  checkpoint_skeletons: checkpointSkeletons,
+  cost_complete: costCompleteCount,
+  weight_parity: results.filter(result => result.weight_parity).length,
+  evidence_mac_parity: evidenceParityCount,
+}, null, 2));
 
 if (failed.length > 0) {
   console.log(JSON.stringify(failed, null, 2));

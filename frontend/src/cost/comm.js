@@ -2,7 +2,7 @@
 // 公式见 details/modules.md §9.5 与 details/parallel_protocol.md Q6。不再参考 llm-analysis。
 
 import { kvBytesPerCard, stateBytesPerCard, validatePdPlan } from "./parallel.js";
-import { walkStructure } from "./traverse.js";
+import { isDiagnosticNode, walkStructure } from "./traverse.js";
 import { getFrameworkRuntimeProfile } from "../frameworkProfiles.js";
 import { FORMULAS } from "../structure/operators/formulas/index.js";
 
@@ -25,10 +25,68 @@ export function expertAllToAllBytes({ batch = 1, tokens = 1, hidden, expertsPerT
   return operations * batch * tokens * expertsPerToken * hidden * bytesPerElement;
 }
 
-/** PP 相邻 stage 间一次激活传输的字节数；总量按 stage 边界数线性扩展。 */
-export function pipelineP2PBytes({ batch = 1, tokens = 1, hidden, bytesPerElement = 2, pp = 1 } = {}) {
+/** PP 相邻 stage 间一次激活传输的字节数；总量按实际跨 stage 边界数（顺序模型为 pp-1，循环模型按执行序列跨段跳数）扩展。 */
+export function pipelineP2PBytes({ batch = 1, tokens = 1, hidden, bytesPerElement = 2, pp = 1, hops } = {}) {
   if (!Number.isInteger(pp) || pp < 1 || !Number.isFinite(hidden) || hidden < 0) return 0;
-  return Math.max(0, pp - 1) * batch * tokens * hidden * bytesPerElement;
+  const transitions = Number.isInteger(hops) && hops >= 0 ? hops : Math.max(0, pp - 1);
+  return transitions * batch * tokens * hidden * bytesPerElement;
+}
+
+/**
+ * Count actual pipeline stage boundary crossings along the executed layer
+ * sequence when physical layer ranges are declared (e.g., Loop Transformer
+ * cycle replay crossing stage boundaries multiple times). Falls back to
+ * `pp - 1` for plain sequential models.
+ */
+export function pipelineStageHops({ graph, config = {}, pp = 1 } = {}) {
+  if (!Number.isInteger(pp) || pp <= 1) return 0;
+  const totalLayers = Number(config?.layers);
+  if (!graph?.nodes?.length || !Number.isFinite(totalLayers) || totalLayers <= 0) {
+    return pp - 1;
+  }
+  const executedPhysicalLayers = [];
+  walkStructure(graph, ({ node, multiplier, diagnostic }) => {
+    if (diagnostic || !(multiplier > 0)) return;
+    if (node?.type !== "layer-group") return;
+    const raw = node?.attributes?.physical_range;
+    if (typeof raw !== "string" || !/^\d+\.\.\d+$/.test(raw)) return;
+    const [start, end] = raw.split("..").map(Number);
+    for (let idx = start; idx <= end; idx += 1) executedPhysicalLayers.push(idx);
+  });
+  if (executedPhysicalLayers.length === 0) return pp - 1;
+  const bounds = Array.from({ length: pp }, (_, stage) => ({
+    start: Math.floor((stage * totalLayers) / pp),
+    end: Math.floor(((stage + 1) * totalLayers) / pp) - 1,
+  }));
+  const stageOf = (layerIdx) => {
+    const found = bounds.findIndex((b) => layerIdx >= b.start && layerIdx <= b.end);
+    return found >= 0 ? found : Math.min(pp - 1, Math.max(0, Math.floor((layerIdx * pp) / totalLayers)));
+  };
+  let hops = 0;
+  let prevStage = stageOf(executedPhysicalLayers[0]);
+  for (let i = 1; i < executedPhysicalLayers.length; i += 1) {
+    const nextStage = stageOf(executedPhysicalLayers[i]);
+    if (nextStage !== prevStage) {
+      hops += 1;
+      prevStage = nextStage;
+    }
+  }
+  return hops;
+}
+
+function shapeWidth(shape) {
+  if (!Array.isArray(shape) || shape.length === 0) return null;
+  const positive = shape.filter((value) => Number.isFinite(value) && value > 0);
+  if (positive.length === 0) return null;
+  return positive.reduce((product, value) => product * value, 1);
+}
+
+function payloadWidthForNode(node, config, preferredShape = "input_shape") {
+  const primary = shapeWidth(node?.[preferredShape]);
+  if (primary != null) return primary;
+  const fallback = shapeWidth(preferredShape === "input_shape" ? node?.output_shape : node?.input_shape);
+  if (fallback != null) return fallback;
+  return config?.hiddenSize;
 }
 
 export function communicationCounter(config, plan, options) {
@@ -48,23 +106,28 @@ export function communicationCounter(config, plan, options) {
   const dispatchExpertsPerToken = (config.expertsPerToken ?? 0) + (sharedFused ? config.sharedExperts : 0);
   const dp = plan.dp ?? plan.DP ?? 1;
   return (node) => {
+    if (isDiagnosticNode(node)) return 0;
     const path = String(node?.id || "").toLowerCase();
     const role = node?.attributes?.communication_role;
     if (role === "tp_attention_output") {
       if (attnMode === "dp") return 0;
-      return ringAllReduceBytes({ batch, tokens, hidden: config.hiddenSize, bytesPerElement, tp, operations: 1 });
+      const hidden = payloadWidthForNode(node, config, "output_shape");
+      return ringAllReduceBytes({ batch, tokens, hidden, bytesPerElement, tp, operations: 1 });
     }
     if (role === "tp_mlp_output") {
-      return ringAllReduceBytes({ batch, tokens, hidden: config.hiddenSize, bytesPerElement, tp, operations: 1 });
+      const hidden = payloadWidthForNode(node, config, "output_shape");
+      return ringAllReduceBytes({ batch, tokens, hidden, bytesPerElement, tp, operations: 1 });
     }
     if (role === "ep_dispatch" || role === "ep_combine") {
       if (ep <= 1 && dp <= 1) return 0;
-      return expertAllToAllBytes({ batch, tokens, hidden: config.hiddenSize, expertsPerToken: dispatchExpertsPerToken, bytesPerElement, operations: 1 });
+      const hidden = payloadWidthForNode(node, config, "input_shape");
+      return expertAllToAllBytes({ batch, tokens, hidden, expertsPerToken: dispatchExpertsPerToken, bytesPerElement, operations: 1 });
     }
     const routedExpert = /(?:^|\.)(?:experts|expert_mlp)(?:\.|$)/.test(path);
     if (/(o_proj|output projection|down_proj)/.test(path) && !routedExpert) {
       if (attnMode === "dp" && /(self_attn|attention|o_proj)/.test(path) && !/down_proj/.test(path)) return 0;
-      return ringAllReduceBytes({ batch, tokens, hidden: config.hiddenSize, bytesPerElement, tp, operations: 1 });
+      const hidden = payloadWidthForNode(node, config, "output_shape");
+      return ringAllReduceBytes({ batch, tokens, hidden, bytesPerElement, tp, operations: 1 });
     }
     // 来源：evolution_design.md F12；dispatch 与 combine 各归因一次，合计正好两次 all-to-all。
     if (/(?:^|\.)(?:dispatch|combine)(?:\.|$)/.test(path)) {
@@ -72,7 +135,8 @@ export function communicationCounter(config, plan, options) {
       // 仍需 all-to-all；EP 启用时走上面 ep 分支。attnMode=tp 时 token 已按
       // DP 复制、专家域含 dp——同样触发。口径标注近似（Q3：无 moe_dp 轴，用 dp 近似）。
       if (ep <= 1 && !(dp > 1)) return 0;
-      return expertAllToAllBytes({ batch, tokens, hidden: config.hiddenSize, expertsPerToken: dispatchExpertsPerToken, bytesPerElement, operations: 1 });
+      const hidden = payloadWidthForNode(node, config, "input_shape");
+      return expertAllToAllBytes({ batch, tokens, hidden, expertsPerToken: dispatchExpertsPerToken, bytesPerElement, operations: 1 });
     }
     return 0;
   };
@@ -160,7 +224,8 @@ export function planCommunicationBytes({
     ? communicationCounter(config, plan, { ...commonOpts, tokens: chunkTokens })
     : bytesForFull;
 
-  const account = ({ node, multiplier }) => {
+  const account = ({ node, multiplier, diagnostic }) => {
+    if (diagnostic || !(multiplier > 0)) return;
     const fullBytes = bytesForFull(node) * multiplier;
     const chunkBytes = isChunked ? bytesForChunk(node) * multiplier : fullBytes;
     nodeBytes += fullBytes;
@@ -182,11 +247,11 @@ export function planCommunicationBytes({
   else walkStructure(graph, account);
 
   const pp = plan.pp ?? plan.PP ?? 1;
-  const ppBytes = pipelineP2PBytes({ batch, tokens, hidden: config.hiddenSize, bytesPerElement, pp });
+  const perChunkPpOps = pipelineStageHops({ graph, config, pp });
+  const ppBytes = pipelineP2PBytes({ batch, tokens, hidden: config.hiddenSize, bytesPerElement, pp, hops: perChunkPpOps });
   const perChunkPpBytes = isChunked
-    ? pipelineP2PBytes({ batch, tokens: chunkTokens, hidden: config.hiddenSize, bytesPerElement, pp })
+    ? pipelineP2PBytes({ batch, tokens: chunkTokens, hidden: config.hiddenSize, bytesPerElement, pp, hops: perChunkPpOps })
     : ppBytes;
-  const perChunkPpOps = Math.max(0, pp - 1);
   const perChunkOps = perChunkNodeOps + perChunkPpOps;
   const nodeOps = perChunkNodeOps * numChunks;
   const ppOps = perChunkPpOps * numChunks;

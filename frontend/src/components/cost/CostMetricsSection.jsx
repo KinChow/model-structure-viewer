@@ -100,35 +100,8 @@ export default function CostMetricsSection({
     .map((field) => unknownFieldLabel(field, english));
   const unknownFieldsText = unknownFields.join(missingSep);
 
-  const memoryBreakdownRows = [
-    [t(language, "cost.weights"), cost.memory.weightBytes],
-    [t(language, "cost.buffers"), cost.memory.bufferBytes || 0],
-    [t(language, "cost.kv"), cost.memory.kvBytes],
-    [t(language, "cost.kdaState"), cost.memory.stateBytes],
-    ...(cost.memory.speculativeStateBytes > 0
-      ? [[t(language, "cost.speculativeScratch"), cost.memory.speculativeStateBytes]]
-      : []),
-  ];
-
-  const kvOwners = [
-    ["main", english ? "Main KV" : "主模型 KV"],
-    ["draft", english ? "Draft KV" : "草稿 KV"],
-    ["shared", english ? "Shared KV" : "共享 KV"],
-    ["total", english ? "Total KV" : "总 KV"],
-  ];
-
-  const rooflineRows = [
-    ["compute", english ? "Compute" : "算力", rCompute],
-    ["memory", english ? "Memory" : "访存", rMem],
-    ["comm", english ? "Comm" : "通信", rComm],
-  ];
-
-  const pdTransferSecondsText = pd?.transferSeconds != null
-    ? ` · ≈${pd.transferSeconds >= 1
-      ? `${pd.transferSeconds.toFixed(2)} s`
-      : `${(pd.transferSeconds * 1000).toFixed(1)} ms`}`
-    : "";
-
+  const { memoryBreakdownRows, kvOwners, rooflineRows, pdTransferSecondsText } =
+    metricRows({ cost, language, english, rCompute, rMem, rComm, pd });
   return (
     <>
       {(draftWeight > 0 || draftKvBytes > 0) && (
@@ -404,4 +377,36 @@ export default function CostMetricsSection({
       </div>
     </>
   );
+}
+
+function metricRows({ cost, language, english, rCompute, rMem, rComm, pd }) {
+  const memoryBreakdownRows = [
+    [t(language, "cost.weights"), cost.memory.weightBytes],
+    [t(language, "cost.buffers"), cost.memory.bufferBytes || 0],
+    [t(language, "cost.kv"), cost.memory.kvBytes],
+    [t(language, "cost.kdaState"), cost.memory.stateBytes],
+    ...(cost.memory.speculativeStateBytes > 0
+      ? [[t(language, "cost.speculativeScratch"), cost.memory.speculativeStateBytes]]
+      : []),
+  ];
+
+  const kvOwners = [
+    ["main", english ? "Main KV" : "主模型 KV"],
+    ["draft", english ? "Draft KV" : "草稿 KV"],
+    ["shared", english ? "Shared KV" : "共享 KV"],
+    ["total", english ? "Total KV" : "总 KV"],
+  ];
+
+  const rooflineRows = [
+    ["compute", english ? "Compute" : "算力", rCompute],
+    ["memory", english ? "Memory" : "访存", rMem],
+    ["comm", english ? "Comm" : "通信", rComm],
+  ];
+
+  const pdTransferSecondsText = pd?.transferSeconds != null
+    ? ` · ≈${pd.transferSeconds >= 1
+      ? `${pd.transferSeconds.toFixed(2)} s`
+      : `${(pd.transferSeconds * 1000).toFixed(1)} ms`}`
+    : "";
+  return { memoryBreakdownRows, kvOwners, rooflineRows, pdTransferSecondsText };
 }

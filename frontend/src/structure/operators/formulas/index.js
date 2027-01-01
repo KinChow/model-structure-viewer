@@ -14,6 +14,7 @@ import {
   fusedMoeMlpCounts, embedGatherCounts, multimodalFusionCounts, matmulPartCounts, sdpaAttentionCounts,
   sparseLeafAttentionCounts, minimaxSparseAttentionCounts, dsv4SwaAttentionCounts,
   dsv4CompressedAttentionCounts, gatedDeltaStateCounts, engramGateCounts,
+  loopRegionGateCounts, lseMergeCounts,
   dsv4WindowReduceCounts, dsv4PositionBiasCounts, dsv4CompressionRopeCounts,
 } from "./counts.js";
 import { sparseIndexerCounts } from "./modules.js";
@@ -723,6 +724,26 @@ export const FORMULAS = {
     outputs: ["hidden streams"],
     counts: engramGateCounts,
   },
+  loop_region_gate: {
+    title: "Loop Region Gate",
+    // ref: 三等分解声明 = F1([1,H] 投影 + bias) + sigmoid(2 SFU, A5) + 逐元素线性插值
+    //      x + g·(z - x)；对照 GLM-5.4 loop_region_gate_1_{0,1} 权重形状 [1, hidden] + [1]。
+    formula: "x_{k+1} = x_k + sigmoid(W x_k + b) * (z_k - x_k)",
+    explanation: "Loop Transformer 跨轮状态过渡门控：标量线性投影与 sigmoid 后对前后状态做残差插值，输出保持全 hidden 宽度。",
+    inputs: ["x_k", "z_k", "W", "b"],
+    outputs: ["x_{k+1}"],
+    counts: loopRegionGateCounts,
+  },
+  lse_merge: {
+    title: "Two-Bank LSE Merge",
+    // ref: 三等分解声明（在线 log-sum-exp 双池合并：max + 2·exp + rcp + 加权求和，A5）；
+    //      对照 GLM-5.4 循环第 2 轮 global sparse + local SWA 双池注意力合并。
+    formula: "O = merge_lse(O_1, lse_1, O_2, lse_2)",
+    explanation: "使用各池的 log-sum-exp 统计量在线合并双分支注意力输出；按每头 3 次 SFU（两次 exp + 一次倒数）与逐元素加权合并计数。",
+    inputs: ["O_1", "lse_1", "O_2", "lse_2"],
+    outputs: ["O"],
+    counts: lseMergeCounts,
+  },
 };
 
 export function formulaForOperator(operatorId) {
@@ -739,7 +760,7 @@ export const FORMULA_GROUPS = {
     "qsa_sparse_attention", "dsa_sparse_mla", "dsv4_sparse_mla",
     "minimax_sparse_indexer", "minimax_sparse_attention",
     "dsv4_swa_attention", "dsv4_compressed_attention",
-    "attention_output_gate", "mla_output_gate",
+    "attention_output_gate", "mla_output_gate", "lse_merge",
     "dsv4_window_reduce", "dsv4_position_bias", "dsv4_compression_rope",
   ],
   moe: ["topk", "moe_dispatch", "moe_combine", "fused_moe_mlp", "moe_add", "shared_expert_gate", "dsv4_hash_route"],
@@ -749,7 +770,7 @@ export const FORMULA_GROUPS = {
   elementwise: [
     "residual_add", "identity", "index_reuse",
     "mhc_pre", "mhc_fused_post_pre", "mhc_post", "mhc_contract",
-    "hyper_connection", "attention_residual", "engram_gate",
+    "hyper_connection", "attention_residual", "engram_gate", "loop_region_gate",
   ],
   memory: ["split", "mla_kv_split", "qwen_qkvz_split", "attention_qkv_split", "vision_merge", "multimodal_fusion", "attn_res_snapshot"],
   mamba: ["linear_attention", "gated_delta_attention", "causal_conv1d"],

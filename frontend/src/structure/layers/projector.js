@@ -33,6 +33,29 @@ export function projectorModule(normalized = null) {
   const projectorKind = recipeValue(normalized, "visionProjectorKind")
     || (projectorType.includes("patchmerger") ? "patchmerger" : "linear");
 
+  if (projectorKind === "mlp_gelu_sequential") {
+    const inWidth = normalized?.visionOutputSize || mergedWidth || mmHidden;
+    const inShape = `[batch, merged visual tokens, vision output=${inWidth}]`;
+    const outShape = shapes ? shapes.hidden : `[batch, tokens, hidden=${textHidden}]`;
+    const children = [
+      operatorSpec(child("0"), "projector first projection", "linear", {
+        ...shapeFlow(inShape, outShape), modality: "vision", bias: true,
+      }, { input: [-1, -1, inWidth], output: dims?.hidden }),
+      operatorSpec(child("1"), "projector GELU", "vision_activation", {
+        ...shapeFlow(outShape, outShape), modality: "vision",
+      }, { input: dims?.hidden, output: dims?.hidden }),
+      operatorSpec(child("2"), "projector output projection", "linear", {
+        ...shapeFlow(outShape, outShape), modality: "vision", bias: true,
+      }, { input: dims?.hidden, output: dims?.hidden }),
+    ];
+    return withShapeDims(moduleSpec(baseId, "Multi-modal Projector", "projector", {
+      class: "Sequential",
+      implementation: ["nn.Sequential(Linear, GELU, Linear)"],
+      dataflow_edges: [[child("0"), child("1")], [child("1"), child("2")]],
+      ...flow,
+    }, children), [-1, -1, inWidth], dims?.hidden);
+  }
+
   if (projectorKind === "deepseek_aligner") {
     const downsample = normalized?.visionDownsampleRatio || 1;
     const alignWidth = mmHidden * downsample * downsample;

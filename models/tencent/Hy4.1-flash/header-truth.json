@@ -1,0 +1,19 @@
+{
+  "generated": "Pinned safetensors headers verified against the published shard index",
+  "source": "https://huggingface.co/tencent/Hy4.1-flash/resolve/e08355106a4203e212bc512c809912a28d2509ff/model.safetensors.index.json",
+  "revision": "e08355106a4203e212bc512c809912a28d2509ff",
+  "method": "range-verified",
+  "tensor_count": 1968,
+  "shard_count": 132,
+  "mtp_tensor_count": 91,
+  "parameterTotal": 220257630765,
+  "parameterCount": {
+    "BF16": 220248415768,
+    "F32": 8731725,
+    "I32": 483272
+  },
+  "storageBytes": 440533691524,
+  "logicalParameterTotal": 220257630765,
+  "logicalParameterCount": null,
+  "parameterTotalKind": "logical-elements"
+}

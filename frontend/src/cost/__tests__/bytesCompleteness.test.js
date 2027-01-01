@@ -64,6 +64,20 @@ test("bytes 完整性：全部 leaf 算子的访存分量不得全零（view 豁
         assert.equal(row.actions.matrix + row.actions.vector + row.actions.sfu, 0);
         continue;
       }
+      // Conditional-threshold stages (e.g. Ling CSA indexer active only when seq >= (block_budget+1)*block_size)
+      // intentionally produce zero bytes below threshold; verify they are non-zero once active.
+      const minSeq = Number(row.node?.attributes?.activation_min_sequence);
+      if (Number.isFinite(minSeq) && minSeq > 128) {
+        assert.equal(row.actions.matrix + row.actions.vector + row.actions.sfu, 0);
+        const activeRows = computeNodeCosts(structure.graph, normalized, { batch: 1, sequence: minSeq, phase: "prefill" });
+        const activeRow = activeRows.find((candidate) => candidate.path === row.path);
+        const activeBytes = activeRow?.actions?.bytes || {};
+        if (!(activeBytes.weights > 0 || activeBytes.actIn > 0 || activeBytes.actOut > 0)) {
+          if (!offenders.has(op)) offenders.set(op, new Set());
+          offenders.get(op).add(entry.model_id);
+        }
+        continue;
+      }
       const { weights, actIn, actOut } = row.actions.bytes;
       if (!(weights > 0 || actIn > 0 || actOut > 0)) {
         if (!offenders.has(op)) offenders.set(op, new Set());

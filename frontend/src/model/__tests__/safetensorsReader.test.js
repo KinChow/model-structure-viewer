@@ -428,3 +428,25 @@ test("local directory: AbortSignal cancellation before and mid-read rejects with
   midController.abort();
   await assert.rejects(promise, { name: "AbortError" });
 });
+
+test("reject truncated, overlapping, unsafe and shape-inconsistent payloads", async () => {
+  const tensor = { dtype: "BF16", shape: [4, 4], data_offsets: [0, 32] };
+  const load = (header, size = 32) => readLocalSafetensorsHeaders([
+    new File([fakeSafetensorsBytes(header), new Uint8Array(size)], "model.safetensors"),
+  ]);
+  assert.equal((await load({ x: tensor })).status, "available");
+  assert.equal((await load({ x: tensor }, 31)).status, "unavailable");
+  assert.equal((await load({ x: tensor, y: tensor })).status, "unavailable");
+  for (const end of [1, 2 ** 53]) {
+    assert.equal((await load({ x: { ...tensor, data_offsets: [0, end] } })).status, "unavailable");
+  }
+});
+
+test("indexed headers with comparable physical lengths must agree with total_size", async () => {
+  const data = new File([fakeSafetensorsBytes({ w: { dtype: "F32", shape: [1], data_offsets: [0, 4] } }),
+    new Uint8Array(4)], "a.safetensors");
+  const index = new File([JSON.stringify({ metadata: { total_size: 8 }, weight_map: { w: "a.safetensors" } })],
+    "model.safetensors.index.json");
+  const result = await readLocalSafetensorsHeaders([data, index]);
+  assert.equal(result.diagnostic.reason, "size-mismatch");
+});

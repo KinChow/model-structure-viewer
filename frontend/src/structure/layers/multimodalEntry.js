@@ -8,9 +8,9 @@ import { tensorDims } from "../config/dims.js";
 // This is semantic dataflow, not a new checkpoint module or a runtime kernel.
 // The workload sequence is already the LM's post-fusion length; a Kimi
 // placeholder expansion must not add visual tokens to that length again.
-export function multimodalEntry(normalized) {
+export function multimodalEntry(normalized, { vision: customVision = null } = {}) {
   const dims = tensorDims(normalized);
-  const vision = visionTowerModule(normalized);
+  const vision = customVision || visionTowerModule(normalized);
   const projectorSpec = normalized.hasVisionProjector && !recipeVisionInternalMerger(normalized)
     ? projectorModule(normalized) : null;
   const projectors = projectorSpec ? (Array.isArray(projectorSpec) ? projectorSpec : [projectorSpec]) : [];

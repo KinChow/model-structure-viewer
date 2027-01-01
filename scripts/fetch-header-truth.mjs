@@ -107,9 +107,15 @@ if (only && entries.length === 0) {
   entries.push({ model_id: only, config_path: `${only}/config.json` });
 }
 
-function sidecarPath(entry) {
-  const filename = entry.structure_mode === "checkpoint-skeleton" ? "skeleton-truth.json" : "header-truth.json";
-  return path.join(repoRoot, "models", path.dirname(entry.config_path), filename);
+const writeSkeleton = process.argv.includes("--skeleton");
+
+async function sidecarPath(entry) {
+  const dir = path.join(repoRoot, "models", path.dirname(entry.config_path));
+  const skeletonFile = path.join(dir, "skeleton-truth.json");
+  if (entry.structure_mode === "checkpoint-skeleton" || writeSkeleton || await exists(skeletonFile)) {
+    return skeletonFile;
+  }
+  return path.join(dir, "header-truth.json");
 }
 
 async function exists(filePath) {
@@ -130,7 +136,8 @@ async function processEntry(entry) {
     console.log(`· ${modelId} skipped (kimi-k3-no-dump)`);
     return;
   }
-  const dest = sidecarPath(entry);
+  const dest = await sidecarPath(entry);
+  const keepSkeleton = dest.endsWith("skeleton-truth.json");
   if (!overwrite && await exists(dest)) {
     report.skipped.push({ model_id: modelId, reason: "exists" });
     console.log(`· ${modelId} skipped (exists)`);
@@ -149,7 +156,7 @@ async function processEntry(entry) {
     }
     const quant = quantizationConfigOf(config);
     const logicalRoleSummary = logicalParameterSummaryFromTensors(truth.tensors, quant);
-    const logicalParameterTotal = logicalParameterTotalFromHeader(truth, quant);
+    const logicalParameterTotal = logicalParameterTotalFromHeader(truth, quant, { roleSummary: logicalRoleSummary });
     const payload = {
       generated: entry.revision
         ? "Pinned safetensors headers verified against the published shard index"
@@ -171,10 +178,10 @@ async function processEntry(entry) {
         : { logicalParameterSource: logicalRoleSummary
           ? "tensor-role"
           : (quant ? "dtype-fallback" : "storage-equals-logical") }),
-      ...(checkpointOnly ? { skeleton: buildSkeleton(truth.tensors) } : {}),
+      ...(keepSkeleton ? { skeleton: buildSkeleton(truth.tensors) } : {}),
     };
     await fs.mkdir(path.dirname(dest), { recursive: true });
-    await fs.writeFile(dest, `${JSON.stringify(payload, null, checkpointOnly ? undefined : 2)}\n`);
+    await fs.writeFile(dest, `${JSON.stringify(payload, null, keepSkeleton ? undefined : 2)}\n`);
     report.wrote.push({
       model_id: modelId,
       parameterTotal: payload.parameterTotal,

@@ -84,8 +84,7 @@ GPTQ 的 `qzeros` / `g_idx` / `scales` 与 compressed-tensors 的
 展示层使用逻辑参数量，成本 actual weight bytes 使用存储单元；两者不可混用。
 
 若目录条目设置 `structure_mode: "checkpoint-skeleton"`，页面从固定版本的
-`skeleton-truth.json` 展示含参模块路径、权重形状和 dtype。GLM-5.4 三个版本
-及 Kimi-K3.1-Pro 使用该模式。运行时成本分析适用于另有组网模板的条目。
+`skeleton-truth.json` 展示含参模块路径、权重形状和 dtype。当前全部 75 个内置模型均已具备完整前向组网模板与成本分析能力。
 
 `catalog.json` 是前端静态部署使用的模型索引。新增或删除模型后，在仓库根目录执行：
 
@@ -177,9 +176,9 @@ tokenizer、generation 或 processor metadata，也不会覆盖已有文件；�
 
 ### GLM
 
-- `zai-org/GLM-5.4`（检查点骨架）
-- `zai-org/GLM-5.4-BF16`（检查点骨架）
-- `zai-org/GLM-5.4-FP8`（检查点骨架）
+- `zai-org/GLM-5.4`
+- `zai-org/GLM-5.4-BF16`
+- `zai-org/GLM-5.4-FP8`
 - `zai-org/GLM-5.2-FP8`
 - `zai-org/GLM-5.3`
 - `zai-org/GLM-5.3-BF16`
@@ -192,7 +191,7 @@ tokenizer、generation 或 processor metadata，也不会覆盖已有文件；�
 
 ### Kimi
 
-- `moonshotai/Kimi-K3.1-Pro`（检查点骨架）
+- `moonshotai/Kimi-K3.1-Pro`
 - `moonshotai/Kimi-K3`
 - `moonshotai/Kimi-K2-Base`
 - `moonshotai/Kimi-K2-Instruct`
@@ -208,6 +207,21 @@ tokenizer、generation 或 processor metadata，也不会覆盖已有文件；�
 - `MiniMaxAI/MiniMax-M2.7`
 - `MiniMaxAI/MiniMax-M3`
 - `MiniMaxAI/MiniMax-M3-MXFP8`
+
+### Ling (inclusionAI)
+
+- `inclusionAI/Ling-3.3-flash`
+
+### Hunyuan (tencent)
+
+- `tencent/Hy4.1-flash`
+- `tencent/Hy4.1-flash-INT4`
+
+### ERNIE (baidu)
+
+- `baidu/ERNIE-5.5-Flash-Preview`
+- `baidu/ERNIE-5.5-Flash-Preview-BF16`
+- `baidu/ERNIE-5.5-Flash-Preview-FP8`
 ## 内置模型目录
 
 `catalog.json` 的模型条目支持以下元数据。

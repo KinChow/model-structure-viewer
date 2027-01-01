@@ -59,19 +59,30 @@ export function computeNodeCosts(graph, config, options = {}) {
   const weights = graphWeightLedger(graph);
   // A billed compound owns its execution. Still visit its children for
   // resident weights, communication and the inspector's per-node rows.
-  walkStructure(graph, ({ node, path, multiplier, resident, parentContext: covered = false }) => {
+  walkStructure(graph, ({ node, path, multiplier, weightResident, diagnostic, parentContext: covered = false }) => {
+    if (diagnostic) {
+      rows.push({
+        path, node, multiplier: 0, compute_macs: 0, macs_source: "diagnostic",
+        actions: null,
+        weightBytes: 0,
+        estimate_status: "estimated",
+      });
+      return true;
+    }
     const leaf = node.children.length === 0;
     const compound = !leaf && node.attributes.operator_id && node.attributes.billing_mode !== "children";
-    const counts = !covered && (leaf || compound) ? count(node) : null;
+    const counts = !multiplier || covered || !(leaf || compound) ? null : count(node);
     const ownsExecution = !covered && (leaf || Boolean(counts));
     const macs = ownsExecution ? (counts?.matrix ?? null) : 0;
-    const compute = macs == null ? null : macs * multiplier;
-    const source = covered || (!leaf && !ownsExecution) ? "aggregate"
+    const compute = multiplier === 0 ? 0 : macs == null ? null : macs * multiplier;
+    const source = multiplier === 0 ? "not-compute" : covered || (!leaf && !ownsExecution) ? "aggregate"
       : !counts ? "unknown" : !leaf || counts.matrix > 0 ? "formula" : "not-compute";
     rows.push({
       path, node, multiplier, compute_macs: compute, macs_source: source,
-      actions: ownsExecution && counts ? scaleActions(counts, multiplier) : null,
-      weightBytes: (weights.byPath.get(path) ?? 0) * resident,
+      actions: multiplier === 0 && leaf
+        ? scaleActions({ matrix: 0, vector: 0, sfu: 0, bytes: { weights: 0, actIn: 0, actOut: 0, kvRead: 0, indexRead: 0 } }, 0)
+        : ownsExecution && counts ? scaleActions(counts, multiplier) : null,
+      weightBytes: (weights.byPath.get(path) ?? 0) * weightResident,
       estimate_status: compute == null ? "unknown" : "estimated",
     });
     return covered || (!leaf && ownsExecution);
@@ -110,7 +121,7 @@ export function aggregateNodeCosts(rows = []) {
   const aggregates = new Map(rows.map((row) => [row.path, {
     ...row,
     aggregate_macs: row.compute_macs,
-    aggregate_weightBytes: row.weightBytes || 0,
+    aggregate_weightBytes: row.weightBytes === undefined ? 0 : row.weightBytes,
     // M11-P0-4：子树 actions 汇总——父节点（actions=null）从子节点累加，
     // 使 lens 的父卡也能拿到 vector/sfu 计数（此前只有叶子有 actions）。
     aggregate_actions: row.actions ?? null,
@@ -127,7 +138,7 @@ export function aggregateNodeCosts(rows = []) {
       if (!parent) continue;
       const current = aggregates.get(row.path);
       parent.aggregate_macs = addNullable(parent.aggregate_macs, current.aggregate_macs);
-      parent.aggregate_weightBytes += current.aggregate_weightBytes;
+      parent.aggregate_weightBytes = addNullable(parent.aggregate_weightBytes, current.aggregate_weightBytes);
       parent.aggregate_actions = addActions(parent.aggregate_actions, current.aggregate_actions);
     }
   }

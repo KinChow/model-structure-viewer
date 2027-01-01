@@ -337,6 +337,36 @@
       ]
     },
     {
+      "model_id": "baidu/ERNIE-5.5-Flash-Preview",
+      "release_time": "2026-11-23T09:00:29.000Z",
+      "revision": "32b76b6af10728554292bfc0f53e5dbb827109b4",
+      "config_path": "baidu/ERNIE-5.5-Flash-Preview/config.json",
+      "model_type": "ernie5_5_moe",
+      "architectures": [
+        "Ernie5_5_MoeForCausalLM"
+      ]
+    },
+    {
+      "model_id": "baidu/ERNIE-5.5-Flash-Preview-BF16",
+      "release_time": "2026-11-23T09:01:08.000Z",
+      "revision": "33a9925b17506c5ff57accac2b31a6520c951c4e",
+      "config_path": "baidu/ERNIE-5.5-Flash-Preview-BF16/config.json",
+      "model_type": "ernie5_5_moe",
+      "architectures": [
+        "Ernie5_5_MoeForCausalLM"
+      ]
+    },
+    {
+      "model_id": "baidu/ERNIE-5.5-Flash-Preview-FP8",
+      "release_time": "2026-11-23T09:00:47.000Z",
+      "revision": "be26a1d08b6153aed72a047e8690e1df2d02843b",
+      "config_path": "baidu/ERNIE-5.5-Flash-Preview-FP8/config.json",
+      "model_type": "ernie5_5_moe",
+      "architectures": [
+        "Ernie5_5_MoeForCausalLM"
+      ]
+    },
+    {
       "model_id": "deepseek-ai/DeepSeek-R1",
       "release_time": "2025-01-20T05:48:55.000Z",
       "config_path": "deepseek-ai/DeepSeek-R1/config.json",
@@ -438,6 +468,16 @@
       ]
     },
     {
+      "model_id": "inclusionAI/Ling-3.3-flash",
+      "release_time": "2026-12-24T06:30:25.000Z",
+      "revision": "074dfaeb977591ddd9a86e813f3426e76ac070cc",
+      "config_path": "inclusionAI/Ling-3.3-flash/config.json",
+      "model_type": "bailing_moe_v3_vl",
+      "architectures": [
+        "BailingMoeV3VLForConditionalGeneration"
+      ]
+    },
+    {
       "model_id": "moonshotai/Kimi-K2-Base",
       "release_time": "2025-07-10T17:59:02.000Z",
       "config_path": "moonshotai/Kimi-K2-Base/config.json",
@@ -513,11 +553,30 @@
       "model_id": "moonshotai/Kimi-K3.1-Pro",
       "release_time": "2026-11-02T04:13:51.000Z",
       "revision": "c51ef0766d2cef8b78c972f97710245f9866c939",
-      "structure_mode": "checkpoint-skeleton",
       "config_path": "moonshotai/Kimi-K3.1-Pro/config.json",
       "model_type": "kimi_k31",
       "architectures": [
         "KimiK31ForConditionalGeneration"
+      ]
+    },
+    {
+      "model_id": "tencent/Hy4.1-flash",
+      "release_time": "2026-12-22T12:27:47.000Z",
+      "revision": "e08355106a4203e212bc512c809912a28d2509ff",
+      "config_path": "tencent/Hy4.1-flash/config.json",
+      "model_type": "hy_v4_flash",
+      "architectures": [
+        "HYV4FlashForConditionalGeneration"
+      ]
+    },
+    {
+      "model_id": "tencent/Hy4.1-flash-INT4",
+      "release_time": "2026-12-22T12:28:13.000Z",
+      "revision": "511b3709fccd1889fbc2f5abb8b957fbdbaf1872",
+      "config_path": "tencent/Hy4.1-flash-INT4/config.json",
+      "model_type": "hy_v4_flash",
+      "architectures": [
+        "HYV4FlashForConditionalGeneration"
       ]
     },
     {
@@ -605,7 +664,6 @@
       "model_id": "zai-org/GLM-5.4",
       "release_time": "2026-12-01T12:44:53.000Z",
       "revision": "e123c583d8cea643b7fec941d9b4b925a4ca4c2b",
-      "structure_mode": "checkpoint-skeleton",
       "config_path": "zai-org/GLM-5.4/config.json",
       "model_type": "glm_loop",
       "architectures": [
@@ -616,7 +674,6 @@
       "model_id": "zai-org/GLM-5.4-BF16",
       "release_time": "2026-12-01T12:45:26.000Z",
       "revision": "a546af7b525aac32187222e5fcff6a67ed960a08",
-      "structure_mode": "checkpoint-skeleton",
       "config_path": "zai-org/GLM-5.4-BF16/config.json",
       "model_type": "glm_loop",
       "architectures": [
@@ -627,7 +684,6 @@
       "model_id": "zai-org/GLM-5.4-FP8",
       "release_time": "2026-12-01T12:44:34.000Z",
       "revision": "8821d1de13c36c09d7eb89c3b5c95dc6d24599cd",
-      "structure_mode": "checkpoint-skeleton",
       "config_path": "zai-org/GLM-5.4-FP8/config.json",
       "model_type": "glm_loop",
       "architectures": [

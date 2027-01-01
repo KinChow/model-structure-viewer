@@ -46,7 +46,9 @@ export async function focusDiagramNode(page, node) {
 export async function expectDiagramEdge(page, graph, edge) {
   expect(edge).toBeTruthy();
   const route = page.locator(`.react-flow__edge[data-id="${edge.id}"] path.react-flow__edge-path`);
-  if (!(await route.count())) {
+  // Virtualized edges may only be mounted while the initial viewport is moving.
+  // Anchor to the target before checking its SVG geometry on large graphs.
+  if (graph.nodes.length >= 600 || !(await route.count())) {
     await focusDiagramNode(page, graph.nodes.find((node) => node.id === edge.target));
   }
   await expect(route).toHaveAttribute("d", /^M/);

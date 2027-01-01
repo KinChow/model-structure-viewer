@@ -9,13 +9,18 @@ import { assembleDeepseekV4 } from "./deepseek_v4.js";
 import { assembleDeepseekV41 } from "./deepseek_v41.js";
 import { assembleGlm4Moe } from "./glm4_moe.js";
 import { assembleGlm5Next } from "./glm5_next.js";
+import { assembleGlmLoop } from "./glm_loop.js";
 import { assembleQwen3 } from "./qwen3.js";
 import { assembleQwen3Moe } from "./qwen3_moe.js";
 import { assembleQwen3_5 } from "./qwen3_5.js";
 import { assembleQwen4Exp, assembleQwen4Moe } from "./qwen4_exp.js";
 import { assembleKimiK3 } from "./kimi_k3.js";
+import { assembleKimiK31 } from "./kimi_k31.js";
 import { assembleMiniMaxM2 } from "./minimax_m2.js";
 import { assembleMiniMaxM3 } from "./minimax_m3.js";
+import { assembleBailingMoeV3 } from "./bailing_moe_v3.js";
+import { assembleHunyuanV4Flash } from "./hunyuan_v4_flash.js";
+import { assembleErnie55Moe } from "./ernie5_5_moe.js";
 
 // 对标 vLLM vllm/model_executor/models/registry.py `_TEXT_GENERATION_MODELS` /
 // `_MULTIMODAL_MODELS`：键是 config.architectures[0]，值是装配该 HF 类结构的函数。
@@ -43,9 +48,14 @@ export const MODELS = {
   Qwen4MoeForConditionalGeneration: assembleQwen4Moe,
   KimiK25ForConditionalGeneration: assembleDeepseekV3,  // (1) SGLang kimi_k25 language_model=DeepseekV3ForCausalLM
   KimiK3ForConditionalGeneration: assembleKimiK3,
+  KimiK31ForConditionalGeneration: assembleKimiK31,
   Glm5NextForConditionalGeneration: assembleGlm5Next,
+  GlmLoopForConditionalGeneration: assembleGlmLoop,
   MiniMaxM2ForCausalLM: assembleMiniMaxM2,
   MiniMaxM3SparseForConditionalGeneration: assembleMiniMaxM3,
+  BailingMoeV3VLForConditionalGeneration: assembleBailingMoeV3,
+  HYV4FlashForConditionalGeneration: assembleHunyuanV4Flash,
+  Ernie5_5_MoeForCausalLM: assembleErnie55Moe,
 };
 
 // 复用/共享登记：凡「与他键共享装配器」的注册项都在此附**已核对 SGLang 源码**的依据。

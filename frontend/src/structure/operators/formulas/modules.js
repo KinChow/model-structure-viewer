@@ -55,6 +55,7 @@ import {
   swigluCounts,
   situGluCounts,
   topkCounts,
+  completeBlockPrefix,
   scoredPairs,
   causalDensity,
 } from "./counts.js";
@@ -63,13 +64,13 @@ import {
  * 相位相关的打分对数（per head）。**唯一实现在 counts.js `scoredPairs`**，
  * 本处只做签名适配（modules 的 p 是扁平参数），不复制逻辑。
  */
-export function scorePairs(phase, queryTokens, keyTokens) {
-  return scoredPairs({ phase, queryTokens, keyTokens });
+export function scorePairs(phase, queryTokens, keyTokens, batch = 1, prefixTokens = null) {
+  return scoredPairs({ phase, queryTokens, keyTokens, batch, prefixTokens });
 }
 
 /** 因果/稀疏密度：实际打分对数 / 稠密对数。喂给 atoms.matmul 的 density。 */
-export function scoreDensity(phase, queryTokens, keyTokens) {
-  return causalDensity({ phase, queryTokens, keyTokens });
+export function scoreDensity(phase, queryTokens, keyTokens, batch = 1, prefixTokens = null) {
+  return causalDensity({ phase, queryTokens, keyTokens, batch, prefixTokens });
 }
 
 // ===========================================================================
@@ -664,24 +665,57 @@ function sumFused(...list) {
  * poolStage："none" 逐 token 打分；"key" 先池化 key 再打分（候选 = ⌈S/pool⌉）；
  * "score" 逐 token 打分后按 block 池化分数（打分仍按 S，候选 = ⌈S/pool⌉）。
  */
-function indexerDecomposition(p) {
+function indexerBlockCounts(p) {
   const pool = Math.max(p.pool ?? 1, 1);
   const stage = p.poolStage ?? "none";
-  const scored = stage === "key" ? Math.ceil(p.keyTokens / pool) : p.keyTokens;
-  const candidates = stage === "none" ? p.keyTokens : Math.ceil(p.keyTokens / pool);
-  const density = p.denseScores ? 1 : scoreDensity(p.phase, p.queryTokens, scored);
-  const pairs = p.heads * (p.denseScores
-    ? p.queryTokens * scored : scorePairs(p.phase, p.queryTokens, scored));
+  const completeOnly = Boolean(p.completeBlocksOnly);
+  const blockCount = completeOnly
+    ? Math.floor((p.keyTokens || 0) / pool)
+    : Math.ceil((p.keyTokens || 0) / pool);
+  const scored = stage === "key" ? blockCount : (p.keyTokens || 0);
+  const candidates = stage === "none" ? (p.keyTokens || 0) : blockCount;
+  const k = stage === "none"
+    ? p.budget
+    : (completeOnly ? Math.floor(p.budget / pool) : Math.ceil(p.budget / pool));
+  return { pool, stage, scored, candidates, k };
+}
+
+function indexPairs(p, scored, batch) {
+  if (p.denseScores) return p.queryTokens * scored;
+  if (!p.completeBlocksOnly || p.phase === "decode") {
+    return scorePairs(p.phase, p.queryTokens, scored, batch);
+  }
+  const start = Math.max(0, p.keyTokens - p.queryTokens / batch);
+  return batch * (completeBlockPrefix(p.keyTokens, p.pool) - completeBlockPrefix(start, p.pool));
+}
+
+function indexerDecomposition(p) {
+  const { pool, stage, scored, candidates, k } = indexerBlockCounts(p);
+  const batch = Math.max(1, p.batch ?? 1);
+  if (p.activationMinSequence > 0 && (p.keyTokens || 0) < p.activationMinSequence) {
+    return [];
+  }
+  const density = scored && p.queryTokens ? indexPairs(p, scored, batch) / (p.queryTokens * scored) : 0;
+  const pairs = p.heads * indexPairs(p, scored, batch);
   const scoreBytes = p.scoreBytes ?? 4; // fp32
   const msa = stage === "score";
+  const pooledElements = batch * scored * pool * p.dim;
+  const poolSteps = stage !== "key" ? []
+    : p.weightedPooling
+      ? [
+          { atom: "add", args: { elements: pooledElements, bytesPerElement: p.b } },
+          { atom: "softmax", args: { elements: pooledElements, bytesPerElement: scoreBytes } },
+          { atom: "mul", args: { elements: pooledElements, bytesPerElement: scoreBytes } },
+          { atom: "reduce_sum", args: { elements: pooledElements, groups: batch * scored * p.dim, bytesPerElement: scoreBytes } },
+        ]
+      : [{ atom: "reduce_sum", args: { elements: batch * p.keyTokens * p.dim, groups: batch * scored * p.dim, bytesPerElement: p.b } }];
   return [
-    // key 池化（mean / 取块）：只有 key-pool 变体有
-    ...(stage === "key" ? [{ atom: "reduce_sum", args: { elements: p.keyTokens * p.dim, groups: scored * p.dim, bytesPerElement: p.b } }] : []),
+    ...poolSteps,
     // q·k 打分：index k 单头共享
     { atom: "matmul", args: {
       batch: p.heads, m: p.queryTokens, k: p.dim, n: scored, density, bytesPerElement: p.b,
       lhsElements: p.heads * p.queryTokens * p.dim,
-      rhsElements: (p.batch ?? 1) * scored * p.dim,
+      rhsElements: batch * scored * p.dim,
       outElements: pairs,
     } },
     { atom: "scale", args: { elements: pairs, bytesPerElement: scoreBytes } },
@@ -692,22 +726,29 @@ function indexerDecomposition(p) {
     // score 池化（MSA 的 amax over block）
     ...(msa ? [{ atom: "reduce_max", args: { elements: p.heads * p.queryTokens * scored, groups: p.heads * p.queryTokens * candidates, bytesPerElement: scoreBytes } }] : []),
     { atom: "topk", args: { rows: msa ? p.heads * p.queryTokens : p.queryTokens,
-      candidates, k: Math.ceil(p.budget / (stage === "none" ? 1 : pool)), bytesPerElement: scoreBytes } },
+      candidates, k, bytesPerElement: scoreBytes } },
     // index k cache 写（新 token 的 index key）
     { atom: "scatter", args: { rows: p.keyWriteTokens ?? p.queryTokens, width: p.dim, bytesPerElement: p.b, readIn: false } },
   ];
 }
 
 function indexerResident(p) {
-  const pool = Math.max(p.pool ?? 1, 1);
-  const stage = p.poolStage ?? "none";
-  const scored = stage === "key" ? Math.ceil(p.keyTokens / pool) : p.keyTokens;
-  const pairs = p.heads * (p.denseScores
-    ? p.queryTokens * scored : scorePairs(p.phase, p.queryTokens, scored));
+  if (p.activationMinSequence > 0 && (p.keyTokens || 0) < p.activationMinSequence) {
+    return [];
+  }
+  const { pool, stage, scored } = indexerBlockCounts(p);
+  const batch = Math.max(1, p.batch ?? 1);
+  const pairs = p.heads * indexPairs(p, scored, batch);
+  const scoreBytes = p.scoreBytes ?? 4;
+  const pooledElements = batch * scored * pool * p.dim;
   return [
-    { name: "逐头打分 scores（fp32，不落 HBM）", elements: pairs, bytesPerElement: p.scoreBytes ?? 4 },
-    ...((stage === "score") ? [] : [{ name: "ReLU 后的打分", elements: pairs, bytesPerElement: p.scoreBytes ?? 4 }]),
-    ...(stage === "key" ? [{ name: "池化后的 index key", elements: scored * p.dim }] : []),
+    { name: "逐头打分 scores（fp32，不落 HBM）", elements: pairs, bytesPerElement: scoreBytes },
+    ...((stage === "score") ? [] : [{ name: "ReLU 后的打分", elements: pairs, bytesPerElement: scoreBytes }]),
+    ...(stage === "key" && p.weightedPooling ? [
+      { name: "池化门控 softmax 权重", elements: pooledElements, bytesPerElement: scoreBytes },
+      { name: "加权后的块内 key", elements: pooledElements, bytesPerElement: scoreBytes },
+    ] : []),
+    ...(stage === "key" ? [{ name: "池化后的 index key", elements: batch * scored * p.dim }] : []),
   ];
 }
 
@@ -751,6 +792,14 @@ export function fusedFromDecomposition(entry, p) {
  */
 export function sparseIndexerCounts(params) {
   const p = { scoreBytes: 4, ...params };
+  if (p.activationMinSequence > 0 && (p.keyTokens || 0) < p.activationMinSequence) {
+    return {
+      matrix: 0,
+      vector: 0,
+      sfu: 0,
+      bytes: { weights: 0, actIn: 0, actOut: 0, indexRead: 0 },
+    };
+  }
   const counts = fusedFromDecomposition(
     { decompose: indexerDecomposition, residentIntermediates: indexerResident },
     p,
@@ -759,8 +808,7 @@ export function sparseIndexerCounts(params) {
   //（单头、宽 index_head_dim；key 侧池化的变体按池化后的位置数读）。
   // KV 读恒等式要把它与主注意力的 kvRead 分开比：主注意力按稀疏预算读，
   // indexer 必须扫全长才能选出 top-k，两个乘子不同。indexRead ⊆ actIn，不额外累加。
-  const pool = Math.max(p.pool ?? 1, 1);
-  const scored = (p.poolStage ?? "none") === "key" ? Math.ceil((p.keyTokens || 0) / pool) : (p.keyTokens || 0);
+  const { scored } = indexerBlockCounts(p);
   return {
     ...counts,
     bytes: {

@@ -23,11 +23,11 @@ function normalizeActions(cost = {}) {
       vector: a.vector ?? null,
       sfu: a.sfu ?? null,
       bytes: {
-        weights: a.bytes?.weights ?? a.weights ?? null,
-        actIn: a.bytes?.actIn ?? a.actIn ?? null,
-        actOut: a.bytes?.actOut ?? a.actOut ?? null,
-        kvRead: a.bytes?.kvRead ?? a.kvRead ?? 0,
-        indexRead: a.bytes?.indexRead ?? a.indexRead ?? 0,
+        weights: Object.hasOwn(a.bytes ?? {}, "weights") ? a.bytes.weights : a.weights ?? null,
+        actIn: Object.hasOwn(a.bytes ?? {}, "actIn") ? a.bytes.actIn : a.actIn ?? null,
+        actOut: Object.hasOwn(a.bytes ?? {}, "actOut") ? a.bytes.actOut : a.actOut ?? null,
+        kvRead: Object.hasOwn(a.bytes ?? {}, "kvRead") ? a.bytes.kvRead : a.kvRead ?? 0,
+        indexRead: Object.hasOwn(a.bytes ?? {}, "indexRead") ? a.bytes.indexRead : a.indexRead ?? 0,
       },
       commBytes: a.commBytes ?? null,
       // N4-α：该动作向量对应的集合通信次数（用于 Hockney α·steps 项）；未知按 0。

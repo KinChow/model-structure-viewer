@@ -1,11 +1,26 @@
 // Pure quantization config lookup and checkpoint logical-parameter decoding.
 // Shared between structure/ (materialization) and cost/ (memory & byte formulas)
 // so structure/ never depends on cost/.
+import { canonicalModulePath } from "./modulePath.js";
 
 const SUPPORTED_QUANT_METHODS = new Set(["gptq", "compressed-tensors", "fp8", "mxfp8"]);
 // Exponent-only block scale dtypes are never logical model parameters, even if
 // config.json omits quantization_config.
 const SCALE_ONLY_DTYPES = new Set(["F8_E8M0"]);
+const LITERAL_PATH = /^[A-Za-z0-9_.\-]+$/;
+const GROUP_META_KEYS = new Set([
+  "weights",
+  "input_activations",
+  "output_activations",
+  "targets",
+  "format",
+  "observer_kwargs",
+]);
+const CONTAINER_BITS = {
+  I32: 32, INT32: 32, U32: 32, UINT32: 32,
+  I16: 16, INT16: 16, U16: 16, UINT16: 16,
+  I8: 8, INT8: 8, U8: 8, UINT8: 8,
+};
 
 /** Parse quantization_config from top-level or nested text_config / raw config. */
 export function quantizationConfigOf(config) {
@@ -16,24 +31,263 @@ export function quantizationConfigOf(config) {
     ?? null;
 }
 
+function escapeRegex(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function compilePathRegex(entry) {
+  if (typeof entry !== "string" || !entry) return null;
+  const isRegex = entry.startsWith("re:");
+  const source = isRegex ? entry.slice(3) : entry;
+  try {
+    if (!isRegex && LITERAL_PATH.test(source)) {
+      const normalized = canonicalModulePath(source);
+      if (!normalized) return null;
+      return new RegExp(`(?:^|\\.)${escapeRegex(normalized)}(?:\\.|$)`);
+    }
+    return new RegExp(source);
+  } catch {
+    return null;
+  }
+}
+
+function directMatchPaths(rawPath) {
+  const path = String(rawPath || "");
+  if (!path) return [];
+  const candidates = new Set([path]);
+  const canonical = canonicalModulePath(path);
+  if (canonical) {
+    candidates.add(canonical);
+    if (!canonical.startsWith("model.")) candidates.add(`model.${canonical}`);
+  }
+  if (!path.startsWith("model.")) candidates.add(`model.${path}`);
+  return [...candidates];
+}
+
+function candidateMatchPaths(rawPath) {
+  const candidates = new Set(directMatchPaths(rawPath));
+  if (candidates.size === 0) return [];
+  // Fused expert tensors like `model.layers.1.mlp.experts.gate_up_proj` or
+  // `layers.1.mlp.experts.down_proj` correspond to per-expert target patterns
+  // like `experts.\d+.(?:down_proj|gate_proj|up_proj)`.
+  const expanded = [];
+  for (const candidate of candidates) {
+    const fused = candidate.match(/^(.*(?:\.|^)experts)\.(gate_up_proj|down_proj|gate_proj|up_proj|w13|w1|w2|w3)$/);
+    if (!fused) continue;
+    const [, prefix, proj] = fused;
+    if (proj === "gate_up_proj") {
+      expanded.push(`${prefix}.0.gate_proj`, `${prefix}.0.up_proj`);
+    } else {
+      expanded.push(`${prefix}.0.${proj}`);
+    }
+  }
+  for (const item of expanded) candidates.add(item);
+  return [...candidates];
+}
+
+const compiledQuantCache = new WeakMap();
+
+function compiledQuantInfo(quant) {
+  if (!quant || typeof quant !== "object") {
+    return { excludeRegexes: [], groups: [], packedFallback: { status: "unmatched", group: null } };
+  }
+  const cached = compiledQuantCache.get(quant);
+  if (cached) return cached;
+  const excluded = quant.modules_to_not_convert ?? quant.ignore;
+  const excludeRegexes = Array.isArray(excluded)
+    ? excluded.map(compilePathRegex).filter(Boolean)
+    : [];
+  const rawGroups = collectCompressedTensorGroups(quant);
+  const groups = rawGroups.map((group) => {
+    const targets = group.targets || [];
+    const targetRegexes = [];
+    let hasGeneric = targets.length === 0;
+    for (const target of targets) {
+      if (isGenericTarget(target)) {
+        hasGeneric = true;
+        continue;
+      }
+      const re = compilePathRegex(target);
+      if (re) targetRegexes.push(re);
+    }
+    return {
+      group,
+      signature: weightSpecSignature(group),
+      targetRegexes,
+      hasGeneric,
+      isPacked: isPackQuantizedGroup(group),
+    };
+  });
+  const packedEntries = groups.filter((entry) => entry.isPacked).map((entry) => entry.group);
+  const packedFallback = resolveUniqueGroup(packedEntries);
+  const info = { excludeRegexes, groups, packedFallback };
+  compiledQuantCache.set(quant, info);
+  return info;
+}
+
+function matchesRegexList(candidates, regexes) {
+  for (const re of regexes) {
+    if (candidates.some((candidate) => re.test(candidate))) return true;
+  }
+  return false;
+}
+
+/** Whether `modulePath` is excluded by `modules_to_not_convert` or `ignore`. */
+export function isExcludedByQuant(modulePath, quant, { expandFused = true } = {}) {
+  if (!modulePath || !quant) return false;
+  const { excludeRegexes } = compiledQuantInfo(quant);
+  if (excludeRegexes.length === 0) return false;
+  const candidates = expandFused ? candidateMatchPaths(modulePath) : directMatchPaths(modulePath);
+  return matchesRegexList(candidates, excludeRegexes);
+}
+
+/**
+ * Flatten all config_groups entries (including nested sub-groups such as
+ * Hy4.1-flash-INT4's draft sub-groups) into an order-independent array.
+ */
+export function collectCompressedTensorGroups(quant) {
+  const root = quant?.config_groups;
+  if (!root || typeof root !== "object") return [];
+  const groups = [];
+  const visit = (node, key, inheritedFormat) => {
+    if (!node || typeof node !== "object" || Array.isArray(node)) return;
+    if (node.weights && typeof node.weights === "object") {
+      groups.push({
+        key,
+        format: node.format ?? inheritedFormat ?? quant.format ?? null,
+        targets: Array.isArray(node.targets) ? node.targets : [],
+        weights: node.weights,
+      });
+    }
+    for (const [childKey, child] of Object.entries(node)) {
+      if (GROUP_META_KEYS.has(childKey)) continue;
+      if (child && typeof child === "object" && !Array.isArray(child)) {
+        visit(child, childKey, node.format ?? inheritedFormat);
+      }
+    }
+  };
+  for (const [key, entry] of Object.entries(root)) {
+    visit(entry, key, quant.format ?? null);
+  }
+  return groups;
+}
+
+function weightSpecSignature(group) {
+  const w = group?.weights || {};
+  return JSON.stringify([
+    w.num_bits ?? null,
+    w.type ?? null,
+    w.strategy ?? null,
+    w.group_size ?? null,
+    w.block_structure ?? null,
+    w.symmetric ?? null,
+    w.scale_dtype ?? null,
+  ]);
+}
+
+function isGenericTarget(target) {
+  if (typeof target !== "string") return false;
+  return !target.startsWith("re:") && !target.includes(".") && !target.includes("*");
+}
+
+function resolveUniqueGroup(matches) {
+  if (matches.length === 0) return { status: "unmatched", group: null };
+  const firstSig = weightSpecSignature(matches[0]);
+  for (let index = 1; index < matches.length; index += 1) {
+    if (weightSpecSignature(matches[index]) !== firstSig) {
+      return { status: "conflict", group: null };
+    }
+  }
+  return { status: "matched", group: matches[0] };
+}
+
+/**
+ * Resolve the compressed-tensors config group for a module/tensor path.
+ * Order-independent across config_groups keys; specific regex targets beat
+ * generic class targets ("Linear"); conflicting matches return status="conflict".
+ */
+export function resolveCompressedTensorGroup(modulePath, quant) {
+  const info = compiledQuantInfo(quant);
+  if (info.groups.length === 0) {
+    if (modulePath && isExcludedByQuant(modulePath, quant)) return { status: "ignored", group: null };
+    return { status: "unmatched", group: null };
+  }
+  if (!modulePath) {
+    return resolveUniqueGroup(info.groups.map((entry) => entry.group));
+  }
+  // Direct exclusion on the literal/canonical fused path ignores the whole tensor.
+  if (isExcludedByQuant(modulePath, quant, { expandFused: false })) {
+    return { status: "ignored", group: null };
+  }
+  // Fused gate_up_proj represents both gate_proj and up_proj; resolve each
+  // half independently so single-side exclusion or differing weight specs
+  // surface as an honest conflict instead of silently picking one half.
+  const fusedGateUp = String(modulePath).match(/^(.*(?:\.|^)experts)\.gate_up_proj$/);
+  if (fusedGateUp) {
+    const [, prefix] = fusedGateUp;
+    const gateRes = resolveCompressedTensorGroup(`${prefix}.0.gate_proj`, quant);
+    const upRes = resolveCompressedTensorGroup(`${prefix}.0.up_proj`, quant);
+    if (gateRes.status === "ignored" && upRes.status === "ignored") {
+      return { status: "ignored", group: null };
+    }
+    if (gateRes.status === "unmatched" && upRes.status === "unmatched") {
+      return { status: "unmatched", group: null };
+    }
+    if (gateRes.status === "matched" && upRes.status === "matched") {
+      if (weightSpecSignature(gateRes.group) !== weightSpecSignature(upRes.group)) {
+        return { status: "conflict", group: null };
+      }
+      return gateRes;
+    }
+    return { status: "conflict", group: null };
+  }
+  if (isExcludedByQuant(modulePath, quant, { expandFused: true })) {
+    return { status: "ignored", group: null };
+  }
+  const candidates = candidateMatchPaths(modulePath);
+  const specificMatches = [];
+  const genericMatches = [];
+  for (const entry of info.groups) {
+    if (matchesRegexList(candidates, entry.targetRegexes)) {
+      specificMatches.push(entry.group);
+    } else if (entry.hasGeneric) {
+      genericMatches.push(entry.group);
+    }
+  }
+  if (specificMatches.length > 0) return resolveUniqueGroup(specificMatches);
+  if (genericMatches.length > 0) return resolveUniqueGroup(genericMatches);
+  return { status: "unmatched", group: null };
+}
+
+function isPackQuantizedGroup(group) {
+  const bits = Number(group?.weights?.num_bits);
+  const format = String(group?.format || "").toLowerCase();
+  return (Number.isFinite(bits) && bits > 0 && bits < 8) || format.includes("pack");
+}
+
 function packedWeightBits(quant) {
   if (!quant) return 4;
   if (quant.quant_method === "gptq") return quant.bits || 4;
   if (quant.quant_method === "compressed-tensors") {
-    const weights = Object.values(quant.config_groups || {})[0]?.weights;
-    return weights?.num_bits || 4;
+    const groups = collectCompressedTensorGroups(quant);
+    const packedGroups = groups.filter(isPackQuantizedGroup);
+    const resolved = resolveUniqueGroup(packedGroups.length > 0 ? packedGroups : groups);
+    return resolved.status === "matched" ? (resolved.group?.weights?.num_bits || 4) : null;
   }
   return 4;
 }
 
 function compressedGroupSize(quant) {
-  const weights = Object.values(quant?.config_groups || {})[0]?.weights;
-  return weights?.group_size || 0;
+  const groups = collectCompressedTensorGroups(quant);
+  const packedGroups = groups.filter(isPackQuantizedGroup);
+  const resolved = resolveUniqueGroup(packedGroups.length > 0 ? packedGroups : groups);
+  return resolved.status === "matched" ? (resolved.group?.weights?.group_size || 0) : 0;
 }
 
 /**
  * Unpack safetensors header storage counts into logical elements (out x in).
- * Returns null for unknown/unsupported schemes or missing parameterCount.
+ * Returns null for unknown/unsupported schemes, mixed-precision without
+ * per-tensor metadata, or missing parameterCount.
  */
 export function logicalElementsFromHeader(header, quant) {
   const fromTensors = logicalParameterSummaryFromTensors(header?.tensors, quant);
@@ -42,7 +296,15 @@ export function logicalElementsFromHeader(header, quant) {
   if (!counts || typeof counts !== "object") return null;
   const method = quant?.quant_method;
   if (quant && !SUPPORTED_QUANT_METHODS.has(method)) return null;
+  if (method === "compressed-tensors") {
+    const groups = collectCompressedTensorGroups(quant);
+    const distinctSpecs = new Set(groups.map(weightSpecSignature));
+    if (String(quant.format || "").toLowerCase() === "mixed-precision" || distinctSpecs.size > 1) {
+      return null;
+    }
+  }
   const bits = packedWeightBits(quant);
+  if (!bits || bits <= 0) return null;
   const i32Factor = 32 / bits;
   let packedLogical = 0;
   let passthrough = 0;
@@ -76,9 +338,11 @@ export function logicalElementsFromHeader(header, quant) {
 /**
  * Decode logical parameters from tensor roles when the safetensors header is
  * available. Dtype buckets alone cannot distinguish GPTQ `qweight` from
- * auxiliary `qzeros`/`g_idx`, compressed-tensors `weight_packed` from
- * `weight_shape`, or FP8-family weights from their scale tensors. Those
- * metadata tensors must not inflate model parameters.
+ * auxiliary `qzeros`/`g_idx`, compressed-tensors `weight_packed`/`*_packed`
+ * from `weight_scale`/`*_scale`/`weight_shape`, or FP8-family weights from
+ * their scale tensors. Learnable tensors with `scale` in their name (such as
+ * `hc_scale` or `slot_scale`) remain counted unless paired with a packed
+ * weight tensor.
  */
 export function logicalParameterSummaryFromTensors(tensors, quant) {
   if (!Array.isArray(tensors) || tensors.length === 0) return null;
@@ -104,8 +368,14 @@ export function logicalParameterSummaryFromTensors(tensors, quant) {
   const method = quant.quant_method;
   if (!SUPPORTED_QUANT_METHODS.has(method)) return null;
   const mixedNvfp4 = method === "mxfp8" && quant.moe_quant_algo === "NVFP4";
-  const bits = packedWeightBits(quant);
-  const factor = 32 / bits;
+  const gptqBits = method === "gptq" ? (quant.bits || 4) : 4;
+  const gptqFactor = 32 / gptqBits;
+  const uniquePackedFallback = method === "compressed-tensors"
+    ? compiledQuantInfo(quant).packedFallback
+    : { status: "unmatched", group: null };
+  const tensorNames = method === "compressed-tensors"
+    ? new Set(tensors.map((tensor) => String(tensor?.name || "")))
+    : null;
   let total = 0;
   const logicalParameterCount = {};
   const add = (dtype, value) => {
@@ -116,28 +386,58 @@ export function logicalParameterSummaryFromTensors(tensors, quant) {
   };
   for (const tensor of tensors) {
     const name = String(tensor?.name || "");
-    const suffix = name.split(".").at(-1);
+    const suffix = name.split(".").at(-1) || "";
     const shape = Array.isArray(tensor?.shape) ? tensor.shape : null;
     if (!shape || shape.some((dim) => !Number.isFinite(dim) || dim < 0)) continue;
     const elements = shape.reduce((product, dim) => product * dim, 1);
     if (!(elements > 0)) continue;
+    const dtype = String(tensor.dtype || "").toUpperCase();
     if (method === "gptq") {
-      if (suffix === "qweight") add("GPTQ", elements * factor);
+      if (suffix === "qweight") add("GPTQ", elements * gptqFactor);
       else if (suffix === "qzeros" || suffix === "g_idx" || suffix === "scales") continue;
-      else add(tensor.dtype, elements);
+      else add(dtype, elements);
     } else if (method === "compressed-tensors") {
-      if (suffix === "weight_packed") {
-        // compressed-tensors int4 uses I32 containers (8 values/unit), while
-        // native MXFP4 uses U8 containers (2 values/unit). The config's
-        // num_bits alone cannot distinguish these storage units.
-        const dtype = String(tensor.dtype || "").toUpperCase();
-        const packedFactor = dtype === "U8" ? 2 : factor;
+      if (SCALE_ONLY_DTYPES.has(dtype)) continue;
+      if (suffix === "weight_scale" || suffix === "weight_shape" || suffix === "weight_scale_inv" || suffix === "weight_zero_point") {
+        continue;
+      }
+      if (suffix.endsWith("_scale")) {
+        const stem = name.slice(0, -"_scale".length);
+        if (tensorNames.has(`${stem}_packed`) || tensorNames.has(`${stem}.weight_packed`)) continue;
+      }
+      if (suffix.endsWith("_shape")) {
+        const stem = name.slice(0, -"_shape".length);
+        if (tensorNames.has(`${stem}_packed`)) continue;
+      }
+      if (suffix.endsWith("_zero_point")) {
+        const stem = name.slice(0, -"_zero_point".length);
+        if (tensorNames.has(`${stem}_packed`)) continue;
+      }
+      const isWeightPacked = suffix === "weight_packed";
+      const isCustomPacked = !isWeightPacked && suffix.endsWith("_packed");
+      if (isWeightPacked || isCustomPacked) {
+        const modulePath = isWeightPacked
+          ? name.slice(0, -".weight_packed".length)
+          : name.slice(0, -"_packed".length);
+        const resolved = resolveCompressedTensorGroup(modulePath, quant);
+        if (resolved.status === "conflict") return null;
+        let group = resolved.status === "matched" ? resolved.group : null;
+        if (!group && resolved.status !== "ignored" && uniquePackedFallback.status === "matched") {
+          group = uniquePackedFallback.group;
+        }
+        if (!group || !isPackQuantizedGroup(group)) return null;
+        const containerBits = CONTAINER_BITS[dtype];
+        const numBits = Number(group.weights?.num_bits);
+        if (!containerBits || !Number.isFinite(numBits) || numBits <= 0 || numBits >= containerBits || containerBits % numBits !== 0) {
+          return null;
+        }
+        const packedFactor = containerBits / numBits;
         const logicalDtype = dtype === "U8" ? "MXFP4" : "PACKED";
         add(logicalDtype, elements * packedFactor);
-      } else if (suffix === "weight_scale" || suffix === "weight_shape") continue;
-      else add(tensor.dtype, elements);
+      } else {
+        add(dtype, elements);
+      }
     } else {
-      const dtype = String(tensor.dtype || "").toUpperCase();
       if (mixedNvfp4) {
         if (dtype === "U8" && suffix === "weight_packed") {
           add("PACKED_FP4", elements * 2);
@@ -151,7 +451,7 @@ export function logicalParameterSummaryFromTensors(tensors, quant) {
       if (SCALE_ONLY_DTYPES.has(dtype) || (method === "mxfp8" && dtype === "U8")) continue;
       if (/(?:^|\.)weight_scale_inv$/.test(name)) continue;
       if (dtype === "I8" && suffix === "weight") add("PACKED_FP4", elements * 2);
-      else add(tensor.dtype, elements);
+      else add(dtype, elements);
     }
   }
   return total > 0 ? { total, logicalParameterCount } : null;
@@ -160,15 +460,22 @@ export function logicalParameterSummaryFromTensors(tensors, quant) {
 /**
  * Return logical parameter count for UI/what-if consumers.
  * Prefers explicit sidecar logicalParameterTotal, then tensor-role decoding,
- * then header dtype-bucket unpacking. Unsupported quantization schemes return
- * null so unconfirmed packed storage is never misreported as logical params.
+ * then header dtype-bucket unpacking. Unsupported quantization schemes or
+ * ambiguous/conflicting mixed-precision headers return null so unconfirmed
+ * packed storage is never misreported as logical params.
  */
-export function logicalParameterTotalFromHeader(header, quant) {
+export function logicalParameterTotalFromHeader(header, quant, { roleSummary } = {}) {
   if (Number.isFinite(header?.logicalParameterTotal) && header.logicalParameterTotal > 0) {
     return header.logicalParameterTotal;
   }
-  const fromTensors = logicalParameterSummaryFromTensors(header?.tensors, quant);
-  if (fromTensors) return fromTensors.total;
+  const hasTensors = Array.isArray(header?.tensors) && header.tensors.length > 0;
+  if (hasTensors) {
+    const fromTensors = roleSummary !== undefined
+      ? roleSummary
+      : logicalParameterSummaryFromTensors(header.tensors, quant);
+    if (quant) return fromTensors ? fromTensors.total : null;
+    if (fromTensors) return fromTensors.total;
+  }
   if (quant) {
     if (!SUPPORTED_QUANT_METHODS.has(quant.quant_method)) return null;
     return logicalElementsFromHeader(header, quant);

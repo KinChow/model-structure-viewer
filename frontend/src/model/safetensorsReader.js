@@ -93,6 +93,7 @@ export async function readSafetensorsHeaders({
     const accumulator = createShardHeaderAccumulator({
       expectedTensorsByShard: indexPlan.expectedTensorsByShard,
       expectedOwnerByTensor: indexPlan.expectedOwnerByTensor,
+      expectedBytes: indexPlan.expectedBytes,
     });
     let firstIntegrityFailure = null;
     const outcomes = await mapWithConcurrency(
@@ -289,6 +290,7 @@ export async function readLocalSafetensorsHeaders(files = [], { signal, baseDir 
     const accumulator = createShardHeaderAccumulator({
       expectedTensorsByShard: validatedIndex.expectedTensorsByShard,
       expectedOwnerByTensor: validatedIndex.expectedOwnerByTensor,
+      expectedBytes: validatedIndex.expectedBytes,
     });
     for (const { shardPath, file } of presentShards) {
       signal?.throwIfAborted();
@@ -379,7 +381,9 @@ async function readShardHeader(shardUrl, fetchImpl, signal) {
   const lenBuf = await rangeBytes(fetchImpl, shardUrl, 0, 7, signal);
   const headerLen = readU64LE(lenBuf);
   const jsonBytes = await rangeBytes(fetchImpl, shardUrl, 8, 8 + headerLen - 1, signal);
-  return JSON.parse(new TextDecoder().decode(jsonBytes));
+  const header = JSON.parse(new TextDecoder().decode(jsonBytes));
+  checkPayload(header, lenBuf.fileLength - 8 - headerLen);
+  return header;
 }
 
 async function readLocalShardHeader(file, signal) {
@@ -389,7 +393,16 @@ async function readLocalShardHeader(file, signal) {
   signal?.throwIfAborted();
   const jsonBytes = new Uint8Array(await awaitWithAbort(file.slice(8, 8 + headerLen).arrayBuffer(), signal));
   if (jsonBytes.length < headerLen) throw new Error("safetensors header is truncated");
-  return JSON.parse(new TextDecoder().decode(jsonBytes));
+  const header = JSON.parse(new TextDecoder().decode(jsonBytes));
+  checkPayload(header, file.size - 8 - headerLen);
+  return header;
+}
+
+function checkPayload(header, length) {
+  if (!Number.isFinite(length)) return;
+  for (const tensor of Object.values(header)) {
+    if (tensor?.data_offsets?.[1] > length) throw new Error("safetensors data is truncated");
+  }
 }
 
 async function rangeBytes(fetchImpl, url, start, end, signal) {
@@ -401,10 +414,11 @@ async function rangeBytes(fetchImpl, url, start, end, signal) {
     throw new Error("safetensors server does not support byte ranges");
   }
   const length = end - start + 1;
+  const fileLength = Number(res.headers?.get?.("content-range")?.split("/")[1]);
   if (!res.body) {
     const buf = new Uint8Array(await res.arrayBuffer());
     if (buf.length < length) throw new Error("safetensors range response is truncated");
-    return buf.subarray(0, length);
+    return Object.assign(buf.subarray(0, length), { fileLength });
   }
   const reader = res.body.getReader();
   const bytes = new Uint8Array(length);
@@ -418,7 +432,7 @@ async function rangeBytes(fetchImpl, url, start, end, signal) {
       bytes.set(chunk, offset);
       offset += chunk.length;
     }
-    return bytes;
+    return Object.assign(bytes, { fileLength });
   } finally {
     void reader.cancel().catch(() => {});
   }

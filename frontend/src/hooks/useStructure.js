@@ -82,5 +82,12 @@ export function useStructure() {
     }
   }, []);
 
-  return { ...built, build, loading, loadingPhase, error };
+  const clear = useCallback(() => {
+    requestRef.current?.abort();
+    requestRef.current = null;
+    setBuilt(null);
+    setLoading(false);
+    setError("");
+  }, []);
+  return { ...built, build, clear, loading, loadingPhase, error };
 }

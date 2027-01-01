@@ -22,17 +22,23 @@
 
 import { canonicalModulePath } from "../shared/modulePath.js";
 import {
+  collectCompressedTensorGroups,
+  isExcludedByQuant,
   quantizationConfigOf,
   logicalElementsFromHeader,
   logicalParameterSummaryFromTensors,
   logicalParameterTotalFromHeader,
+  resolveCompressedTensorGroup,
 } from "../shared/quantization.js";
 
 export {
+  collectCompressedTensorGroups,
+  isExcludedByQuant,
   quantizationConfigOf,
   logicalElementsFromHeader,
   logicalParameterSummaryFromTensors,
   logicalParameterTotalFromHeader,
+  resolveCompressedTensorGroup,
 };
 
 const I4 = 0.5;
@@ -45,10 +51,15 @@ function ceilDiv(a, b) {
 }
 
 /** 一个 [out, in] 权重矩阵在给定量化方案下的精确字节（权重 + scale + zeros）。 */
-export function quantLinearWeightBytes({ out, inn, quant }) {
+export function quantLinearWeightBytes({ out, inn, quant, path } = {}) {
   if (!quant || !Number.isFinite(out) || !Number.isFinite(inn) || out <= 0 || inn <= 0) return null;
   const method = quant.quant_method;
   if (method === "fp8" || method === "mxfp8") {
+    if (String(quant.expert_dtype || "").toLowerCase() === "mxfp4"
+      && /(?:^|\.)(?:experts|expert_mlp)(?:\.|$)/.test(String(path || ""))
+      && !/(?:^|\.)shared_experts(?:\.|$)/.test(String(path || ""))) {
+      return out * inn * 0.5 + out * ceilDiv(inn, 32) * 1;
+    }
     const [b0, b1] = quant.weight_block_size || [];
     if (!b0 || !b1) return null;
     const scaleBytes = method === "mxfp8" || quant.scale_fmt === "ue8m0" ? 1 : FP32;
@@ -61,14 +72,17 @@ export function quantLinearWeightBytes({ out, inn, quant }) {
     return out * inn * (bits / 8) + out * groups * (FP16 + (bits / 8));
   }
   if (method === "compressed-tensors") {
-    // vLLM compressed-tensors（Kimi K2-Thinking/K2.5/K2.6/K2.7-Code/K3 实证）：
-    // 单 config_groups 组、targets ["Linear"]。按 weights.type 分两案：
-    // - int + group 策略（w4a16 pack-quantized，symmetric）：0.5B/元素 + fp16
-    //   scale 每组（对称无零点；非对称零点未取证 → null 诚实缺项）；
-    // - float 4-bit（mxfp4，K3）：0.5B/元素 + e8m0 scale 1B/32 组
-    //   （与 mxfp8 的 scale 机制同构，块形状 [1, group_size]）。
-    const weights = Object.values(quant.config_groups || {})[0]?.weights;
-    if (!weights) return null;
+    // vLLM compressed-tensors：按 path 匹配 config_groups（支持多组混合精度与嵌套草稿组）；
+    // 未传 path 且全组一致时走唯一组，冲突或无法判定返回 null（诚实缺项）。
+    const resolved = resolveCompressedTensorGroup(path, quant);
+    if (resolved.status !== "matched" || !resolved.group?.weights) return null;
+    const weights = resolved.group.weights;
+    if (weights.type === "float" && weights.num_bits === 8 && weights.strategy === "block") {
+      const [b0, b1] = weights.block_structure || [];
+      if (!b0 || !b1) return null;
+      const scaleBytes = String(weights.scale_dtype || "").toLowerCase().includes("uint8") ? 1 : FP32;
+      return out * inn * FP8 + ceilDiv(out, b0) * ceilDiv(inn, b1) * scaleBytes;
+    }
     const groupSize = weights.group_size || 128;
     if (weights.type === "int" && weights.strategy === "group") {
       if (!weights.symmetric) return null;
@@ -94,42 +108,49 @@ export function quantLinearWeightBytes({ out, inn, quant }) {
 const LITERAL_PATH = /^[A-Za-z0-9_.\-]+$/;
 
 function pathCandidates(path) {
-  return [path];
+  const value = String(path || "");
+  if (!value) return [];
+  const candidates = [value];
+  if (!value.startsWith("model.")) candidates.push(`model.${value}`);
+  return candidates;
+}
+
+const dynamicRulesCache = new WeakMap();
+
+function compiledDynamicRules(quant) {
+  const dynamic = quant?.dynamic;
+  if (!dynamic || typeof dynamic !== "object") return null;
+  const cached = dynamicRulesCache.get(quant);
+  if (cached) return cached;
+  const rules = [];
+  for (const [pattern, value] of Object.entries(dynamic)) {
+    const isExclude = pattern.startsWith("-:");
+    const source = isExclude ? pattern.slice(2) : pattern;
+    try {
+      // 字面路径走真值绑定的规范化；正则片段原样通过（见上注）
+      const re = new RegExp(LITERAL_PATH.test(source) ? canonicalModulePath(source) : source);
+      rules.push({ re, value: isExclude ? false : value });
+    } catch {
+      continue;
+    }
+  }
+  dynamicRulesCache.set(quant, rules);
+  return rules;
 }
 
 export function isQuantizedPath(path, quant) {
   if (!quant) return false;
-  // modules_to_not_convert（HF/vLLM 数组约定，GPTQ/FP8 常用）；compressed-tensors
-  // 用同义的 "ignore" 数组（vLLM 把 ignore 映射到同一机制），条目支持 "re:" 前缀
-  // 正则（compressed-tensors 约定）。命中即**不量化**，优先于 dynamic 表。
-  const excluded = quant.modules_to_not_convert ?? quant.ignore;
-  if (Array.isArray(excluded) && excluded.length > 0) {
-    for (const entry of excluded) {
-      const source = entry.startsWith("re:") ? entry.slice(3) : entry;
-      let re;
-      try {
-        re = new RegExp(LITERAL_PATH.test(source) ? canonicalModulePath(source) : source);
-      } catch {
-        continue;
-      }
-      if (pathCandidates(path).some((candidate) => re.test(candidate))) return false;
-    }
+  // modules_to_not_convert / ignore 规则复用 shared/quantization.js 单源（含编译缓存）。
+  if (isExcludedByQuant(path, quant)) return false;
+  if (quant.quant_method === "compressed-tensors" && collectCompressedTensorGroups(quant).length > 0) {
+    return resolveCompressedTensorGroup(path, quant).status === "matched";
   }
-  const dynamic = quant.dynamic;
-  if (!dynamic || typeof dynamic !== "object") return true;
+  const rules = compiledDynamicRules(quant);
+  if (!rules) return true;
   const candidates = pathCandidates(path);
   let matched = null;
-  for (const [pattern, value] of Object.entries(dynamic)) {
-    const isExclude = pattern.startsWith("-:");
-    const source = isExclude ? pattern.slice(2) : pattern;
-    let re;
-    try {
-      // 字面路径走真值绑定的规范化；正则片段原样通过（见上注）
-      re = new RegExp(LITERAL_PATH.test(source) ? canonicalModulePath(source) : source);
-    } catch {
-      continue;
-    }
-    if (candidates.some((candidate) => re.test(candidate))) matched = isExclude ? false : value;
+  for (const rule of rules) {
+    if (candidates.some((candidate) => rule.re.test(candidate))) matched = rule.value;
   }
   return matched !== false;
 }

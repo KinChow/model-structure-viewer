@@ -5,7 +5,7 @@ export function isTensorKey(name) {
   return true;
 }
 
-const MTP_NAME = /(^|\.)mtp(\.|$)/;
+const MTP_NAME = /(^|\.)(?:mtp|dfly_layers)(\.|$)/;
 const LAYER_INDEX = /(^|\.)layers\.(\d+)(?:\.|$)/;
 
 /**

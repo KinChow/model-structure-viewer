@@ -90,8 +90,14 @@ def test_service_cache_differentiates_detail_level_refresh_and_local_metadata(tm
     monkeypatch.setattr(service, "_run_introspection_worker", fake_worker)
 
     req_compressed = StructureRequest(source="local", model_id="Org/CacheBert", detail_level="compressed")
-    service.build_structure_response(req_compressed, settings)
-    service.build_structure_response(req_compressed, settings)
+    first = service.build_structure_response(req_compressed, settings)
+    second = service.build_structure_response(req_compressed, settings)
+    assert first == second and first is not second
+    assert first.summary is not second.summary
+    assert second.summary is not service.build_structure_response(req_compressed, settings).summary
+    with monkeypatch.context() as disabled:
+        disabled.setenv("MSV_STRUCTURE_CACHE_SIZE", "0")
+        assert service._get_cached_structure(next(iter(service._STRUCTURE_CACHE))) is None
     assert calls["count"] == 1
 
     # Different detail_level misses cache.

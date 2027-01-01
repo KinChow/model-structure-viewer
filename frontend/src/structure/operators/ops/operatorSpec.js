@@ -79,7 +79,9 @@ export function dimWidth(d) {
  * - **param_dtype**：引用 `formulas/paramDtypes.js` 的 FP32_PARAMS 键（不携带
  *   字节数——dtype 知识仍单源在登记表），供锚 1 的 dtype-aware 判据使用。
  */
-export function weightMatrixDecl(klass, { shape, out, in: inDim, count = 1, matrices = 1, split = null, quantizable = true, param_dtype = undefined, shared = false }) {
+export function weightMatrixDecl(klass, {
+  shape, out, in: inDim, count = 1, matrices = 1, split = null, quantizable = true, param_dtype = undefined, shared = false, physical_target = undefined,
+}) {
   let resolvedOut = out;
   let resolvedIn = inDim;
   if (Array.isArray(shape)) {
@@ -92,6 +94,7 @@ export function weightMatrixDecl(klass, { shape, out, in: inDim, count = 1, matr
   if (!quantizable) group.quantizable = false;
   if (param_dtype) group.param_dtype = param_dtype;
   if (shared) group.shared = true;
+  if (physical_target) group.physical_target = physical_target;
   return group;
 }
 
@@ -152,10 +155,15 @@ function linearWeightMatrices(operatorId, id, numericShapes, attributes) {
  * EH 的取值链与 extractor 的 fused_moe_mlp case 同源（latent_size →
  * routedExpertHiddenSize → hiddenSize；K3 潜空间为 latent）。
  */
-export function routedExpertWeightMatrices(normalized) {
+export function routedExpertWeightMatrices(normalized, prefix = "") {
   const expertHidden = normalized.routedExpertHiddenSize || normalized.hiddenSize;
   const expertIntermediate = normalized.moeIntermediateSize || normalized.intermediateSize;
-  return [weightMatrixDecl("ep", { shape: [expertIntermediate, expertHidden], count: normalized.experts, matrices: 3, split: "output" })];
+  const targetOf = (proj) => (prefix ? `${prefix}.experts.0.${proj}` : undefined);
+  return [
+    weightMatrixDecl("ep", { shape: [expertIntermediate, expertHidden], count: normalized.experts, matrices: 1, split: "output", physical_target: targetOf("gate_proj") }),
+    weightMatrixDecl("ep", { shape: [expertIntermediate, expertHidden], count: normalized.experts, matrices: 1, split: "output", physical_target: targetOf("up_proj") }),
+    weightMatrixDecl("ep", { shape: [expertHidden, expertIntermediate], count: normalized.experts, matrices: 1, split: "input", physical_target: targetOf("down_proj") }),
+  ];
 }
 
 // W4：残差加。此前每层两处 `h = x + sublayer(x)` 完全没有算子位——文档

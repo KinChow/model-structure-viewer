@@ -1,0 +1,27 @@
+{
+  "generated": "Pinned safetensors headers verified against the published shard index",
+  "source": "https://huggingface.co/baidu/ERNIE-5.5-Flash-Preview/resolve/32b76b6af10728554292bfc0f53e5dbb827109b4/model.safetensors.index.json",
+  "revision": "32b76b6af10728554292bfc0f53e5dbb827109b4",
+  "method": "range-verified",
+  "tensor_count": 140457,
+  "shard_count": 128,
+  "mtp_tensor_count": 9358,
+  "parameterTotal": 163664168198,
+  "parameterCount": {
+    "BF16": 2100706952,
+    "F8_E4M3": 7509377024,
+    "F32": 39241342,
+    "I8": 144955146240,
+    "F8_E8M0": 9059696640
+  },
+  "storageBytes": 165882599176,
+  "logicalParameterTotal": 299559241286,
+  "logicalParameterCount": {
+    "BF16": 2100706952,
+    "F8_E4M3": 7509377024,
+    "F32": 38864830,
+    "PACKED_FP4": 289910292480
+  },
+  "logicalParameterSource": "tensor-role",
+  "parameterTotalKind": "logical-elements"
+}

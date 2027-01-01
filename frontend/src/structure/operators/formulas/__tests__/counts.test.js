@@ -8,6 +8,7 @@ import {
   ropeCounts, causalConvCounts, linearAttentionStateCounts, topkCounts,
   moeDispatchCounts, moeCombineCounts, addCounts, hashRouteCounts,
   rearrangeCounts, softmaxCounts, scoredPairs, causalDensity, fusedMoeMlpCounts,
+  visibleKeysAtPosition, loopRegionGateCounts, lseMergeCounts,
   dsv4VisibleKeys, dsv4WindowReduceCounts, embedGatherCounts, multimodalFusionCounts,
 } from "../counts.js";
 
@@ -257,6 +258,80 @@ test("因果对数解析检查：scoredPairs 与逐 token 暴力求和一致（�
   assert.equal(causalDensity({ phase: "decode", queryTokens: 1, keyTokens: 8 }), 1);
 });
 
+test("scoredPairs 独立逐 token 枚举核验：滑窗、块池化尾块、多 batch 与分块 prefill 等价性", () => {
+  // 独立标量枚举 oracle，绝不调用生产 scoredPairs。
+  const brutePairs = ({ phase, seq, batch = 1, window = null, blockSize = 1, prefix = 0 }) => {
+    let total = 0;
+    const startPos = phase === "decode" ? prefix + seq : prefix + 1;
+    const endPos = prefix + seq;
+    for (let b = 0; b < batch; b += 1) {
+      for (let t = startPos; t <= endPos; t += 1) {
+        if (window == null) {
+          total += t;
+        } else if (blockSize <= 1) {
+          total += Math.min(t, window);
+        } else {
+          total += Math.min(Math.floor(t / blockSize), Math.floor(window / blockSize)) * blockSize + (t % blockSize);
+        }
+      }
+    }
+    return total;
+  };
+
+  for (const W of [4, 8, 128]) {
+    for (const T of [W - 1, W, W + 1, 2 * W]) {
+      for (const batch of [1, 2]) {
+        assert.equal(
+          scoredPairs({ phase: "prefill", queryTokens: batch * T, keyTokens: T, batch, window: W }),
+          brutePairs({ phase: "prefill", seq: T, batch, window: W }),
+          `SWA prefill W=${W} T=${T} B=${batch}`,
+        );
+        assert.equal(
+          scoredPairs({ phase: "decode", queryTokens: batch, keyTokens: T, batch, window: W }),
+          brutePairs({ phase: "decode", seq: T, batch, window: W }),
+          `SWA decode W=${W} T=${T} B=${batch}`,
+        );
+      }
+    }
+  }
+
+  for (const T of [15, 16, 17, 19, 20, 21, 32]) {
+    for (const batch of [1, 2]) {
+      assert.equal(
+        scoredPairs({ phase: "prefill", queryTokens: batch * T, keyTokens: T, batch, window: 16, blockSize: 4 }),
+        brutePairs({ phase: "prefill", seq: T, batch, window: 16, blockSize: 4 }),
+        `block-pool prefill T=${T} B=${batch}`,
+      );
+      assert.equal(visibleKeysAtPosition(T, { window: 16, blockSize: 4 }), brutePairs({ phase: "decode", seq: T, window: 16, blockSize: 4 }));
+    }
+  }
+
+  for (const [window, blockSize] of [[null, 1], [8, 1], [12, 4]]) {
+    const full = scoredPairs({ phase: "prefill", queryTokens: 2 * 25, keyTokens: 25, batch: 2, window, blockSize });
+    const c1 = scoredPairs({ phase: "prefill", queryTokens: 2 * 10, keyTokens: 10, batch: 2, window, blockSize, prefixTokens: 0 });
+    const c2 = scoredPairs({ phase: "prefill", queryTokens: 2 * 15, keyTokens: 25, batch: 2, window, blockSize, prefixTokens: 10 });
+    assert.equal(c1 + c2, full, `chunked prefill equivalence window=${window} blockSize=${blockSize}`);
+  }
+});
+
+test("loop_region_gate 与 lse_merge 算子计数验证", () => {
+  const gate = loopRegionGateCounts({ tokens: 4, hidden: 64, bytesPerElement: 2 });
+  assert.equal(gate.matrix, 4 * 64);
+  assert.equal(gate.vector, 4 * (1 + 3 * 64));
+  assert.equal(gate.sfu, 8);
+  assert.equal(gate.bytes.weights, 65 * 2);
+  assert.equal(gate.bytes.actIn, 2 * 4 * 64 * 2);
+  assert.equal(gate.bytes.actOut, 4 * 64 * 2);
+
+  const merge = lseMergeCounts({ tokens: 2, heads: 8, valueDim: 16, bytesPerElement: 2 });
+  assert.equal(merge.matrix, 0);
+  assert.equal(merge.sfu, 2 * 8 * 3);
+  assert.equal(merge.vector, 2 * 8 * 4 + 3 * 2 * 8 * 16);
+  assert.equal(merge.bytes.weights, 0);
+  assert.equal(merge.bytes.actIn, 2 * 2 * 128 * 2 + 2 * 16 * 4);
+  assert.equal(merge.bytes.actOut, 2 * 128 * 2 + 16 * 4);
+});
+
 test("DSV4 可见 key：SWA 夹窗、C4 压缩+窗、C128 只压缩", () => {
   // T=128, window=128 → SWA 全长；T=256, window=128 → 夹到窗
   assert.equal(dsv4VisibleKeys({ sequence: 128, ratio: 0, slidingWindow: 128 }), 128);
@@ -318,7 +393,7 @@ test("注册表完整性：全部条目终止于 counts（无白名单，§3.1�
   // 清单必须与 FORMULAS 键集逐键一致（W4 的 residual_add 曾漏登记，此处补齐）。
   const live = ["linear","matmul","softmax","sdpa_attention","split","causal_conv1d","rope","vision_position","vision_merge","vision_downsample","vision_activation","rmsnorm","gemma_rmsnorm","swiglu","fused_moe_mlp","topk","moe_dispatch","moe_combine","moe_add","residual_add","identity","index_reuse","linear_attention","linear_attention_gate","gated_delta_attention","gated_rmsnorm","mhc_pre","mhc_fused_post_pre","mhc_post","mhc_contract","mla_query_compress","mla_kv_compress","mla_kv_split","mla_output_gate","attention_residual","hyper_connection","ple","shared_expert_gate","qsa_indexer","dsa_indexer","dsa_kpool_indexer","dsv4_indexer","dsv4_window_reduce","dsv4_position_bias","dsv4_compression_rope","qsa_sparse_attention","dsa_sparse_mla","dsv4_sparse_mla","qwen_qkvz_split","attention_qkv_split","attention_output_gate","minimax_sparse_indexer","minimax_sparse_attention","dsv4_hash_route","dsv4_swa_attention","dsv4_compressed_attention","engram_gate"];
   // 复合节点的 ctx 是嵌套结构，数值由各自的复合用例覆盖（如 mla_query_compress）
-  live.push("multimodal_fusion", "situ_glu", "attn_res_snapshot");
+  live.push("multimodal_fusion", "situ_glu", "attn_res_snapshot", "loop_region_gate", "lse_merge");
   const composites = new Set(["mhc_pre","mhc_fused_post_pre","mhc_post","mhc_contract","mla_query_compress","mla_kv_compress","attention_residual","hyper_connection","ple","qsa_indexer","dsa_indexer","dsa_kpool_indexer","dsv4_indexer","minimax_sparse_indexer"]);
   // 防漂移（双向）：本清单与 FORMULAS 键集逐键一致，新增条目必须同步登记。
   assert.deepEqual(Object.keys(FORMULAS).sort(), [...live].sort(), "清单与 FORMULAS 键集不一致：新增/删除条目须同步本清单");

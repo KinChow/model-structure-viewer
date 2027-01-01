@@ -603,7 +603,7 @@ function ReactFlowCanvas({ graph, props }) {
     lastZoom.current = props.zoom;
   }, [props.zoom, getViewport, zoomTo]);
   useEffect(() => {
-    if (!graph.layoutReady || !props.selectedPath) return;
+    if (!graph.layoutReady || !props.selectedPath || !paneWidth || !paneHeight) return;
     if (props.fitNonce !== lastFitNonce.current) return;
     const alreadyFocused = lastFocusedPath.current === props.selectedPath && lastFocusedGraph.current === graph;
     if (alreadyFocused) return;
@@ -615,8 +615,8 @@ function ReactFlowCanvas({ graph, props }) {
     lastFocusedGraph.current = graph;
     const viewport = getViewport();
     const headerBox = { x: box.x, y: box.y, width: box.width, height: Math.min(box.height, HEADER_CENTER_Y * 2) };
-    if (boxInViewport(headerBox, viewport, { width: paneWidth, height: paneHeight })) return;
-    setCenter(box.x + box.width / 2, box.y + HEADER_CENTER_Y, { duration: 200, zoom: viewport.zoom });
+    if (boxInViewport(headerBox, viewport, { width: paneWidth, height: paneHeight }) && !renderInViewport) return;
+    setCenter(box.x + box.width / 2, box.y + HEADER_CENTER_Y, { duration: renderInViewport ? 0 : 200, zoom: viewport.zoom });
   }, [graph, props.selectedPath, props.fitNonce, getNode, getViewport, setCenter, paneWidth, paneHeight]);
   function handleMove(_, viewport) {
     const group = props.scrollSync?.group;

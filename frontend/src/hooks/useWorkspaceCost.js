@@ -120,14 +120,12 @@ function assembleWorkspaceCostAnalysis({
     commLatencySeconds,
   } = normalizeCommAssumptions({ interNode, interNodeBandwidth, commLatencyUs });
   const roofline = cost && machine ? classifyRoofline({
-    // M11-P0-5：访存侧切到 counts.bytes 通道（逐算子一阶流量：actIn/actOut
-    // 为聚合 actions 的扁平字段）。weights 仍以 memory 侧为权威（what-if
-    // 覆盖生效）；counts.bytes.weights 与 natural weights 的统一留 M11.5。
+    // Roofline counts accessed matrices, independently of resident capacity.
     actions: cost.actions && {
       ...cost.actions,
       matrixTf32: cost.actions.matrixTf32 ?? cost.actions.computeDtypes?.tf32 ?? 0,
       bytes: {
-        weights: cost.memory.weightBytes,
+        weights: cost.memory.weightBytes == null ? null : cost.actions.weights,
         actIn: cost.actions.actIn,
         actOut: cost.actions.actOut,
         kvRead: cost.actions.kvRead,
@@ -213,7 +211,7 @@ function assembleWorkspaceCostAnalysis({
   const currentNodes = mode === "pd" ? (nodes?.[phase] ?? 1) : (nodes?.centralized ?? 1);
   return {
     config,
-    nodeCosts,
+    nodeCosts: cost?.nodes ?? nodeCosts,
     plan,
     load,
     cost,

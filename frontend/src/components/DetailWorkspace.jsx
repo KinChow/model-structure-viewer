@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { navigate, focusForSelection } from "../diagram/state/navigation.js";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import frontendPackage from "../../package.json";
 import SummaryChips from "./SummaryChips";
 import StructureSearchBox from "./StructureSearchBox";
@@ -196,7 +197,7 @@ export default function DetailWorkspace({
   onBack,
   onSettings,
   selectedNodePath,
-  onSelectNode,
+  onSelectNode: selectPath,
   onCloseNode,
   searchTerm,
   onSearchChange,
@@ -315,80 +316,10 @@ export default function DetailWorkspace({
     language,
   });
 
-  const nodeLensOptions = useMemo(
-    () => buildNodeLensOptions({
-      load,
-      plan,
-      efficiency,
-      frameworkProfile,
-      assumptions,
-      config,
-      nodeCosts,
-      phase: lensPhase,
-    }),
-    [
-      load.batch,
-      load.sequence,
-      load.chunked,
-      load.chunkSize,
-      plan,
-      efficiency,
-      frameworkProfile,
-      assumptions?.interNode,
-      assumptions?.interNodeBandwidth,
-      assumptions?.commLatencyUs,
-      config,
-      nodeCosts,
-      lensPhase,
-    ],
-  );
-
-  // 主图拆成「芯片无关的单卡投影」与「芯片/链路分类」两级缓存：
-  // 切换芯片、效率、跨节点带宽或通信延迟（且并行计划未变）时复用投影，不重跑 prepareNodeLensRows。
-  const primaryPreparedRows = useMemo(
-    () => (checkpointOnly ? null : prepareNodeLensRows(structure, {
-      phase: lensPhase,
-      batch: load.batch,
-      sequence: load.sequence,
-      chunked: Boolean(load.chunked),
-      chunkSize: load.chunkSize,
-      plan,
-      frameworkProfile,
-      config,
-      nodeCosts,
-    })),
-    [
-      checkpointOnly,
-      structure,
-      lensPhase,
-      load.batch,
-      load.sequence,
-      load.chunked,
-      load.chunkSize,
-      plan,
-      frameworkProfile,
-      config,
-      nodeCosts,
-    ],
-  );
-
-  const nodeLensResult = useMemo(
-    () => (checkpointOnly ? null : classifyNodeLensForChip(primaryPreparedRows, activeChip, {
-      efficiency,
-      interNode: nodeLensOptions.interNode,
-      interNodeBandwidth: nodeLensOptions.interNodeBandwidth,
-      commLatencySeconds: nodeLensOptions.commLatencySeconds,
-    })),
-    [
-      checkpointOnly,
-      primaryPreparedRows,
-      activeChip,
-      efficiency,
-      nodeLensOptions.interNode,
-      nodeLensOptions.interNodeBandwidth,
-      nodeLensOptions.commLatencySeconds,
-    ],
-  );
+  const { nodeLensOptions, nodeLensResult } = usePrimaryLens({
+    structure, checkpointOnly, load, plan, efficiency, frameworkProfile, assumptions,
+    config, nodeCosts, lensPhase, activeChip,
+  });
   const nodeLens = nodeLensResult?.nodes;
 
   const t = language === "en" ? WORKSPACE_LABELS.en : WORKSPACE_LABELS.zh;
@@ -397,6 +328,23 @@ export default function DetailWorkspace({
     : "";
   const graph = structure?.graph;
   const selectedPath = selectedNodePath || null;
+  const [history, setHistory] = useState({ paths: [], index: -1 });
+  useEffect(() => setHistory({ paths: [], index: -1 }), [graph]);
+  const onSelectNode = useCallback((path) => {
+    setFocusPath(previous => focusForSelection(graph, previous, path));
+    setHistory(previous => navigate(previous, { path }));
+    selectPath(path);
+  }, [graph, selectPath, setFocusPath]);
+  const toggleGroup = useCallback((path) => {
+    setHistory(previous => navigate(previous, { path }));
+    onToggleLayerPath(path);
+  }, [onToggleLayerPath]);
+  function moveHistory(step) {
+    const next = navigate(history, { step });
+    if (next === history) return;
+    setHistory(next);
+    onSelectNode(next.paths[next.index]);
+  }
   const selectedData = useMemo(
     () => (selectedPath ? graphViewNode(graph, selectedPath) : null),
     [graph, selectedPath],
@@ -642,9 +590,14 @@ export default function DetailWorkspace({
               expandedGroups,
               searchActive: Boolean(searchTerm.trim()),
               onSelectNode,
-              onToggleGroup: onToggleLayerPath,
+              back: history.index > 0 ? () => moveHistory(-1) : null,
+              forward: history.index + 1 < history.paths.length ? () => moveHistory(1) : null,
+              onToggleGroup: toggleGroup,
               onExpandAllGroups: onExpandAllLayers,
-              onCollapseAllGroups: onCollapseAllLayers,
+              onCollapseAllGroups: () => {
+                setFocusPath(null);
+                onCollapseAllLayers();
+              },
               focusPath,
               onFocusPathChange: setFocusPath,
             }}
@@ -741,4 +694,82 @@ export default function DetailWorkspace({
       )}
     </main>
   );
+}
+
+function usePrimaryLens({ structure, checkpointOnly, load, plan, efficiency, frameworkProfile, assumptions, config, nodeCosts, lensPhase, activeChip }) {
+  const nodeLensOptions = useMemo(
+    () => buildNodeLensOptions({
+      load,
+      plan,
+      efficiency,
+      frameworkProfile,
+      assumptions,
+      config,
+      nodeCosts,
+      phase: lensPhase,
+    }),
+    [
+      load.batch,
+      load.sequence,
+      load.chunked,
+      load.chunkSize,
+      plan,
+      efficiency,
+      frameworkProfile,
+      assumptions?.interNode,
+      assumptions?.interNodeBandwidth,
+      assumptions?.commLatencyUs,
+      config,
+      nodeCosts,
+      lensPhase,
+    ],
+  );
+
+  // 主图拆成「芯片无关的单卡投影」与「芯片/链路分类」两级缓存：
+  // 切换芯片、效率、跨节点带宽或通信延迟（且并行计划未变）时复用投影，不重跑 prepareNodeLensRows。
+  const primaryPreparedRows = useMemo(
+    () => (checkpointOnly ? null : prepareNodeLensRows(structure, {
+      phase: lensPhase,
+      batch: load.batch,
+      sequence: load.sequence,
+      chunked: Boolean(load.chunked),
+      chunkSize: load.chunkSize,
+      plan,
+      frameworkProfile,
+      config,
+      nodeCosts,
+    })),
+    [
+      checkpointOnly,
+      structure,
+      lensPhase,
+      load.batch,
+      load.sequence,
+      load.chunked,
+      load.chunkSize,
+      plan,
+      frameworkProfile,
+      config,
+      nodeCosts,
+    ],
+  );
+
+  const nodeLensResult = useMemo(
+    () => (checkpointOnly ? null : classifyNodeLensForChip(primaryPreparedRows, activeChip, {
+      efficiency,
+      interNode: nodeLensOptions.interNode,
+      interNodeBandwidth: nodeLensOptions.interNodeBandwidth,
+      commLatencySeconds: nodeLensOptions.commLatencySeconds,
+    })),
+    [
+      checkpointOnly,
+      primaryPreparedRows,
+      activeChip,
+      efficiency,
+      nodeLensOptions.interNode,
+      nodeLensOptions.interNodeBandwidth,
+      nodeLensOptions.commLatencySeconds,
+    ],
+  );
+  return { nodeLensOptions, nodeLensResult };
 }

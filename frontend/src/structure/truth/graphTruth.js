@@ -245,7 +245,9 @@ export function bindTruthToGraph(graph, truthGraph, { truthPathAliases = [] } = 
   return {
     graph: { ...graph, nodes },
     diagnostics: {
-      graph_bound_tensors: boundIds.length,
+      graph_bound_modules: boundIds.length,
+      graph_bound_tensors: new Set(nodes.flatMap(node =>
+        node.value_source === "checkpoint" ? node.tensor_names || [] : [])).size,
       graph_truth_gaps: truthNodes.filter((node) => !used.has(node.id)).map((node) => node.canonical_id || node.id),
       graph_ambiguous_truth_matches: ambiguous,
       // appendGraphGaps walks the original skeleton, whose ids are canonical
@@ -277,7 +279,10 @@ function appendGapDefinition(definition, parentId, path, order, nodes, edges) {
     name: node.name,
     type: node.type || "module",
     repeat: node.repeat ?? null,
-    attributes: node.weight_dtypes && Object.keys(node.weight_dtypes).length ? { weight_dtypes: node.weight_dtypes } : {},
+    attributes: {
+      ...(node.weight_dtypes && Object.keys(node.weight_dtypes).length ? { weight_dtypes: node.weight_dtypes } : {}),
+      execution_role: "diagnostic",
+    },
     source_fields: [],
     confidence: "high",
     params: definition.ownGap ? node.params : 0,
@@ -327,7 +332,7 @@ export function appendGraphGaps(graph, skeleton, usedTruthIds) {
     name: "Checkpoint extra modules",
     type: "checkpoint-gaps",
     repeat: null,
-    attributes: { class: "CheckpointExtraModules" },
+    attributes: { class: "CheckpointExtraModules", execution_role: "diagnostic" },
     source_fields: [],
     confidence: "high",
     params: null,
@@ -395,7 +400,8 @@ export function enrichGraphWithTruth(graph, truth, {
       graph: enrichedGraph,
       diagnostics: {
         strategy: "template+truth-file",
-        bound_tensors: bound.diagnostics.graph_bound_tensors,
+        bound_modules: bound.diagnostics.graph_bound_modules,
+      bound_tensors: bound.diagnostics.graph_bound_tensors,
         total_tensors: truth.tensor_count ?? null,
         parameter_total: logicalParameterTotal,
         storage_parameter_total: storageParameterTotal !== logicalParameterTotal ? storageParameterTotal : null,
@@ -442,6 +448,7 @@ export function enrichGraphWithTruth(graph, truth, {
     graph: enrichedGraph,
     diagnostics: {
       strategy: "template+truth",
+      bound_modules: bound.diagnostics.graph_bound_modules,
       bound_tensors: bound.diagnostics.graph_bound_tensors,
       total_tensors: truth.tensors.length,
       parameter_total: logicalParameterTotal,

@@ -30,9 +30,9 @@ function ancestorCollapsiblePaths(graph, path) {
 }
 
 function App() {
-  const { models: builtinModels, refresh: refreshBuiltinModels, error: catalogError } = useBuiltinModels();
+  const { models: builtinModels, refresh: refreshBuiltinModels, loading: catalogPending, error: catalogError } = useBuiltinModels();
   const hf = useHfSearch();
-  const { structure, frameworkProfile: builtProfile, build, loading, loadingPhase, error: structureError } = useStructure();
+  const { structure, frameworkProfile: builtProfile, build, clear, loading, loadingPhase, error: structureError } = useStructure();
   const exporter = useExport();
 
   const [modelId, setModelId] = useState("deepseek-ai/DeepSeek-V3.1");
@@ -129,6 +129,7 @@ function App() {
   }
 
   function handleCollapseAllLayers() {
+    setSelectedNodePath(null);
     setLayersExpandedPaths(new Set(["root"]));
   }
 
@@ -214,6 +215,7 @@ function App() {
     return (
       <main className="app-shell">
         <ModelEntry
+          catalogPending={catalogPending}
           builtinModels={builtinModels}
           modelId={modelId}
           onModelIdChange={setModelId}
@@ -245,7 +247,19 @@ function App() {
             theme={theme}
             onLanguageChange={handleLanguageChange}
             onThemeChange={handleThemeChange}
-            onBack={() => { window.history.replaceState(null, "", window.location.pathname); window.location.reload(); }}
+            onBack={() => {
+              window.history.replaceState(null, "", window.location.pathname);
+              pendingModel.current = null;
+              openedModel.current = null;
+              clear();
+              exporter.reset();
+              setRevision("main");
+              setDrawerOpen(false);
+              setParseError("");
+              setSelectedNodePath(null);
+              setSearchTerm("");
+              setLayersExpandedPaths(new Set(["root"]));
+            }}
             onSettings={handleOpenDrawer}
             selectedNodePath={selectedNodePath}
             onSelectNode={handleSelectNode}

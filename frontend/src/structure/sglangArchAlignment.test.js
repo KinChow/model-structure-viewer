@@ -17,6 +17,10 @@ const KNOWN_MSV_AHEAD = {
   Qwen4MoeForConditionalGeneration: "Qwen4 正式 checkpoint 和 Transformers qwen4_moe 使用此类名，当前 SGLang EntryClass 快照只含预览架构。",
   // DeepSeek-V4.1-Flash 非 transformers-native、需 reference 栈；SGLang 尚无 deepseek_v41 EntryClass。
   DeepseekV41ForCausalLM: "SGLang 未注册 deepseek_v41（V4.1 需 remote reference 栈）；MSV 领先建模。",
+  KimiK31ForConditionalGeneration: "Kimi K3.1 Pro 官方 checkpoint 使用此类名（69 KDA + 24 Gated DSA），当前 SGLang EntryClass 快照尚未收录。",
+  GlmLoopForConditionalGeneration: "GLM-5.4 官方 checkpoint 使用此类名（78 物理层 Loop Transformer，106 次执行），当前 SGLang EntryClass 快照尚未收录。",
+  HYV4FlashForConditionalGeneration: "腾讯 Hy4.1-flash / INT4 官方 checkpoint 使用此类名（12 稀疏 MLA + 30 滑窗 MLA + Engram + DFly），当前 SGLang EntryClass 快照只含 HYV4ForCausalLM。",
+  Ernie5_5_MoeForCausalLM: "百度 ERNIE-5.5-Flash-Preview 官方 checkpoint 使用此类名（37 HCA + 6 MLA-DSA + mHC + SiTU Latent MoE + DSpark），当前 SGLang EntryClass 快照尚未收录。",
 };
 
 test("MSV architecture keys align with SGLang EntryClass registry", () => {

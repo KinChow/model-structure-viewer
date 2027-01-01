@@ -74,13 +74,16 @@ function groupedTopkAttrs(normalized) {
 // noaux 模型显式声明时必须重放 gate 权重，否则会顶掉自动声明、漏计 gate 矩阵。
 // bias 均为非量化 replicated 一维参数，进参数量与 checkpoint 张量对账，不进量化字节 / KV。
 function routerWeightMatrices(normalized) {
-  if (!normalized.routerCorrectionBias) return undefined;
+  if (!normalized.routerCorrectionBias && !normalized.moeSplitFeatureRouting) return undefined;
   const experts = normalized.experts || 0;
   const hidden = normalized.hiddenSize || 0;
+  const routerRows = normalized.moeSplitFeatureRouting ? 2 * experts : experts;
   const groups = [
-    weightMatrixDecl("replicated", { shape: [experts, hidden] }),
-    weightMatrixDecl("replicated", { shape: [experts], quantizable: false, param_dtype: "router_correction_bias" }),
+    weightMatrixDecl("replicated", { shape: [routerRows, hidden] }),
   ];
+  if (normalized.routerCorrectionBias) {
+    groups.push(weightMatrixDecl("replicated", { shape: [experts], quantizable: false, param_dtype: "router_correction_bias" }));
+  }
   if (normalized.routerBiasVl) {
     groups.push(weightMatrixDecl("replicated", { shape: [experts], quantizable: false, param_dtype: "router_bias_vl" }));
   }
@@ -122,7 +125,7 @@ export function moeOperatorSpecs(prefix, normalized) {
       ...situAttributes(normalized, { fused: true }),
       // N2-4 W-A：专家 gate/up/down 三矩阵在叶内声明（ep 组）。此前该叶与纯激活
       // 共用 swiglu id、权重对量化/投影/容量不可见——正是 N2-4 的枚举缺口。
-      weightMatrices: routedExpertWeightMatrices(normalized),
+      weightMatrices: routedExpertWeightMatrices(normalized, prefix),
     }, { input: dims.expertInput, output: dims.expertInput }),
     operatorSpec(`${prefix}.combine`, "expert combine", "moe_combine", {
       ...shapeFlow(`${shapes.expertInput}, ${shapes.topExperts}`, shapes.hidden),
@@ -175,7 +178,7 @@ export function deepseekV4MoeOperatorSpecs(prefix, normalized, isHashMoe = false
       intermediate_shape: shapes.moeIntermediate,
       swiglu_limit: normalized.swigluLimit,
       implementation: ["vLLM.DeepseekV4MegaMoEExperts", "SGLang fused_moe"],
-      weightMatrices: routedExpertWeightMatrices(normalized),
+      weightMatrices: routedExpertWeightMatrices(normalized, prefix),
     }, { input: dims.expertInput, output: dims.expertInput }),
     operatorSpec(`${prefix}.combine`, "expert combine", "moe_combine", {
       ...shapeFlow(`${shapes.expertInput}, ${shapes.topExperts}`, shapes.hidden),
@@ -217,7 +220,7 @@ export function kimiK3MoeOperatorSpecs(prefix, normalized) {
       ...situAttributes(normalized, { fused: true }),
       intermediate_shape: shapes.moeIntermediate,
       latent_size: latent,
-      weightMatrices: routedExpertWeightMatrices(normalized),
+      weightMatrices: routedExpertWeightMatrices(normalized, prefix),
     }, { input: latentDims, output: latentDims }),
     operatorSpec(`${prefix}.combine`, "expert combine", "moe_combine", {
       ...shapeFlow(`${latentShape}, ${shapes.topExperts}`, latentShape),
@@ -225,10 +228,10 @@ export function kimiK3MoeOperatorSpecs(prefix, normalized) {
       expert_weights_shape: shapes.topExperts,
       communication_role: "ep_combine",
     }, { input: latentDims, output: latentDims }),
-    operatorSpec(`${prefix}.routed_expert_norm`, "routed expert latent RMSNorm", "rmsnorm", {
+    ...(normalized.latentMoeUseNorm !== false ? [operatorSpec(`${prefix}.routed_expert_norm`, "routed expert latent RMSNorm", "rmsnorm", {
       ...shapeFlow(latentShape, latentShape),
       semantic_role: "latent_moe_reduce_norm",
-    }, { input: latentDims, output: latentDims }),
+    }, { input: latentDims, output: latentDims })] : []),
     operatorSpec(`${prefix}.routed_expert_up_proj`, "routed expert latent up projection", "linear", {
       ...shapeFlow(latentShape, shapes.hidden),
       latent_size: latent,

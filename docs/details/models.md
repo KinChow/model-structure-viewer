@@ -81,9 +81,9 @@
 <!-- BEGIN GENERATED: details-models -->
 
 > **本节由 `node scripts/gen-model-reference.mjs` 生成，请勿手改。**
-> 当前 `models/catalog.json` 收录 69 个内置模型，按 `architectures[0]` 分组。
+> 当前 `models/catalog.json` 收录 75 个内置模型，按 `architectures[0]` 分组。
 
-## 当前已支持模型（69 个，按 architectures[0]）
+## 当前已支持模型（75 个，按 architectures[0]）
 
 ### `Qwen3_5ForConditionalGeneration`：15 个
 
@@ -150,11 +150,17 @@
 - `deepseek-ai/DeepSeek-V4.1-Flash-1017`
 - `deepseek-ai/DeepSeek-V4.1-Flash-1214`
 
+### `Ernie5_5_MoeForCausalLM`：3 个
+
+- `baidu/ERNIE-5.5-Flash-Preview`
+- `baidu/ERNIE-5.5-Flash-Preview-BF16`
+- `baidu/ERNIE-5.5-Flash-Preview-FP8`
+
 ### `GlmLoopForConditionalGeneration`：3 个
 
-- `zai-org/GLM-5.4`（检查点骨架）
-- `zai-org/GLM-5.4-BF16`（检查点骨架）
-- `zai-org/GLM-5.4-FP8`（检查点骨架）
+- `zai-org/GLM-5.4`
+- `zai-org/GLM-5.4-BF16`
+- `zai-org/GLM-5.4-FP8`
 
 ### `KimiK25ForConditionalGeneration`：3 个
 
@@ -173,6 +179,11 @@
 - `zai-org/GLM-5.3-Flash`
 - `zai-org/GLM-5.3-Flash-BF16`
 
+### `HYV4FlashForConditionalGeneration`：2 个
+
+- `tencent/Hy4.1-flash`
+- `tencent/Hy4.1-flash-INT4`
+
 ### `Qwen3_5MoeForCausalLM`：2 个
 
 - `Qwen/Qwen3.8-2.4T-A95B`
@@ -188,6 +199,10 @@
 - `Qwen/Qwen4-35B-A3B`
 - `Qwen/Qwen4-35B-A3B-FP8`
 
+### `BailingMoeV3VLForConditionalGeneration`：1 个
+
+- `inclusionAI/Ling-3.3-flash`
+
 ### `DeepseekV32ForCausalLM`：1 个
 
 - `deepseek-ai/DeepSeek-V3.2`
@@ -198,7 +213,7 @@
 
 ### `KimiK31ForConditionalGeneration`：1 个
 
-- `moonshotai/Kimi-K3.1-Pro`（检查点骨架）
+- `moonshotai/Kimi-K3.1-Pro`
 
 ### `KimiK3ForConditionalGeneration`：1 个
 

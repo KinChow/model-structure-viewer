@@ -40,8 +40,8 @@ export function isValidDataOffsets(offsets) {
   return Boolean(
     Array.isArray(offsets)
     && offsets.length === 2
-    && Number.isInteger(offsets[0])
-    && Number.isInteger(offsets[1])
+    && Number.isSafeInteger(offsets[0])
+    && Number.isSafeInteger(offsets[1])
     && offsets[0] >= 0
     && offsets[1] >= offsets[0],
   );
@@ -54,7 +54,7 @@ export function isValidTensorInfo(info) {
     && typeof info.dtype === "string"
     && info.dtype.length > 0
     && Array.isArray(info.shape)
-    && info.shape.every((d) => Number.isInteger(d) && d >= 0)
+    && info.shape.every((d) => Number.isSafeInteger(d) && d >= 0)
     && (info.data_offsets === undefined || isValidDataOffsets(info.data_offsets)),
   );
 }
@@ -121,6 +121,7 @@ export function validateWeightMapIndex(index) {
     expectedTensorsByShard,
     expectedOwnerByTensor,
     shardPaths: [...expectedTensorsByShard.keys()],
+    expectedBytes: index.metadata?.total_size,
   };
 }
 
@@ -138,6 +139,10 @@ export function validateShardHeader(header, shardPath) {
   const tensors = [];
   let storageBytes = 0;
   let allHaveOffsets = true;
+  const intervals = [];
+  const corrupt = () => ({ failure: integrityFailure("unavailable",
+    `Invalid tensor byte ranges in shard "${shardPath}"`,
+    { reason: "corrupt-shard-header", shard: shardPath }) });
   for (const [name, info] of Object.entries(header)) {
     if (!isTensorKey(name)) continue;
     if (!isValidTensorInfo(info)) {
@@ -150,12 +155,21 @@ export function validateShardHeader(header, shardPath) {
       };
     }
     if (isValidDataOffsets(info.data_offsets)) {
-      storageBytes += info.data_offsets[1] - info.data_offsets[0];
+      const [start, end] = info.data_offsets;
+      const bits = /^(?:U|I|F|BF)(64|32|16|8|4)(?:_|$)/.exec(info.dtype)?.[1]
+        ?? (info.dtype === "BOOL" ? 8 : null);
+      const elements = info.shape.reduce((a, b) => a * b, 1);
+      if (!Number.isSafeInteger(elements) || (bits && Math.ceil(elements * bits / 8) !== end - start)) return corrupt();
+      if (!bits) allHaveOffsets = false;
+      if (end > start) intervals.push(info.data_offsets);
+      storageBytes += end - start;
     } else {
       allHaveOffsets = false;
     }
     tensors.push({ name, dtype: info.dtype, shape: info.shape });
   }
+  intervals.sort((a, b) => a[0] - b[0]);
+  if (intervals.some(([start], i) => i && start < intervals[i - 1][1])) return corrupt();
   return { tensors, storageBytes: allHaveOffsets ? storageBytes : null };
 }
 
@@ -168,6 +182,7 @@ export function validateShardHeader(header, shardPath) {
 export function createShardHeaderAccumulator({
   expectedTensorsByShard = null,
   expectedOwnerByTensor = null,
+  expectedBytes = null,
 } = {}) {
   const indexed = Boolean(expectedTensorsByShard && expectedOwnerByTensor);
   const tensors = [];
@@ -309,6 +324,10 @@ export function createShardHeaderAccumulator({
         reason: "empty-header",
         shards: shardPaths,
       });
+    }
+    if (allShardsHaveOffsets && Number.isSafeInteger(expectedBytes) && expectedBytes !== totalStorageBytes) {
+      return integrityFailure("unavailable", "Index size does not match tensor data",
+        { reason: "size-mismatch", expectedBytes, totalStorageBytes });
     }
     return {
       status: "available",

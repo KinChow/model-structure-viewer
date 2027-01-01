@@ -4,14 +4,15 @@ import { mlaPaths } from "../../archs/index.js";
 import { moduleSpec } from "../../layers/base.js";
 import { operatorSpec, dimWidth, weightMatrixDecl } from "./operatorSpec.js";
 import { cacheResidentDecl } from "./resident.js";
+import { sdpaAttentionModule } from "./attention.js";
 
-export function qsaAttentionOperatorSpecs(prefix, normalized, layerIndex = 0) {
+export function qsaAttentionOperatorSpecs(prefix, normalized, layerIndex = 0, opts = {}) {
   // 2026-09-08 证据改判：glm5_next（GLM-5.3-Flash）主注意力是 MLA + DSA
   // indexer（modeling_glm5_next.py:739-741 "DeepSeek Sparse Attention (DSA)
   // indexer with k-pool compression"、:1473 mask 名 deepseek_sparse_attention），
   // 此前误入逐头 QSA 模板。差异：index_kpool=4 池化、qk_rope_head_dim=0。
   if ((normalized.kvLoraRank || 0) > 0) {
-    return dsaAttentionOperatorSpecs(prefix, normalized, layerIndex);
+    return dsaAttentionOperatorSpecs(prefix, normalized, layerIndex, opts);
   }
   const { shapes, dims } = shapesAndDims(normalized);
   const indexerHeads = normalized.qsaIndexerHeads ?? 0;
@@ -151,7 +152,153 @@ export function qsaAttentionOperatorSpecs(prefix, normalized, layerIndex = 0) {
 }
 
 // DeepSeek V3.2/GLM DSA 共用一份 MLA + indexer 语义；vLLM/SGLang 的融合方式只记录在 implementation。
-function dsaAttentionOperatorSpecs(prefix, normalized, layerIndex) {
+function buildLoopLocalSwaNode(prefix, shapes, dims, { kvRank, ropeDim, loopSwaWindow, loopCycle }) {
+  const swa = sdpaAttentionModule(prefix, shapes, dims, {
+    scoresName: `local SWA attention scores (window=${loopSwaWindow})`,
+    scores: {
+      attention_kind: "mla",
+      sliding_window: loopSwaWindow,
+      loop_swa_window: loopSwaWindow,
+      loop_cycle: loopCycle,
+      cacheResident: {
+        cache_kv_elements: 0,
+        cache_kv_growth_elements: 0,
+        cache_index_elements: 0,
+        cache_index_growth_elements: 0,
+        cache_window_elements: kvRank + ropeDim,
+        cache_window_size: loopSwaWindow,
+        cache_window_dtype: "BF16",
+        sliding_window: loopSwaWindow,
+        loop_swa_window: loopSwaWindow,
+        cache_pool_id: `kv_local:${prefix}`,
+      },
+    },
+    context: {
+      attention_kind: "mla",
+      sliding_window: loopSwaWindow,
+    },
+  });
+  swa.id = `${prefix}.local_swa_attention`;
+  swa.name = `local SWA MLA (window=${loopSwaWindow})`;
+  swa.attributes = {
+    ...swa.attributes,
+    checkpoint_module: false,
+    sliding_window: loopSwaWindow,
+    loop_swa_window: loopSwaWindow,
+    loop_cycle: loopCycle,
+    semantic_role: "loop_local_swa_bank",
+    implementation: ["vLLM.GlmLoopTwoBankAttention.local_swa"],
+  };
+  swa.children = swa.children.map((child) => ({
+    ...child,
+    id: child.id.replace(`${prefix}.sdpa.`, `${prefix}.local_swa_attention.`),
+  }));
+  return swa;
+}
+
+function buildDsaIndexerSpecs(prefix, normalized, {
+  shapes, dims, qLatentShape, qRank, indexHeads, indexDim, budget,
+  effectivePool, compressRatio, blockBudget, weightedPooling, csaActivationMinSeq,
+  indexerMode, isLoopReplay, indexShare, indexSource, baseLayerPrefix, loopCycle,
+}) {
+  if (isLoopReplay || (indexShare && indexerMode === "reuse")) {
+    return [operatorSpec(`${prefix}.index_reuse`, isLoopReplay ? "cross-cycle top-k index reference" : "shared top-k index reference", "index_reuse", {
+      ...shapeFlow(`[batch, sequence, selected=${budget}]`, `[batch, sequence, selected=${budget}]`),
+      semantic_role: "index_reuse",
+      ...(isLoopReplay ? { checkpoint_module: false } : {}),
+      indexer_mode: "reuse",
+      loop_cycle: isLoopReplay ? loopCycle : undefined,
+      index_source_layer: indexSource,
+      index_source_layer_id: `${baseLayerPrefix.replace(/\.\d+(\.[^.]+)$/, `.${indexSource}$1`)}.indexer`,
+      index_budget: budget,
+      index_storage: "alias",
+      index_storage_lifetime: isLoopReplay ? "reused from cycle 1; no second indexer pass" : "current query; not autoregressive KV",
+      index_storage_dtype: "implementation-dependent",
+      implementation: isLoopReplay
+        ? ["vLLM.GlmLoopAttention.reuse_cycle1_topk_indices"]
+        : ["transformers.GlmMoeDsaAttention.prev_topk_indices"],
+    }, { input: [-1, -1, budget], output: [-1, -1, budget] })];
+  }
+  return [
+    operatorSpec(`${prefix}.indexer.wq_b`, "indexer query projection", "linear", {
+      ...shapeFlow(qLatentShape, `[batch, sequence, index heads=${indexHeads}, index head dimension=${indexDim}]`),
+      activation_min_sequence: csaActivationMinSeq,
+      implementation: ["vLLM.Indexer.wq_b", "SGLang.Indexer.wq_b"],
+    }, { input: [-1, -1, qRank], output: [-1, -1, indexHeads, indexDim] }),
+    operatorSpec(`${prefix}.indexer.wk`, "indexer key projection", "linear", {
+      ...shapeFlow(shapes.hidden, `[batch, sequence, index head dimension=${indexDim}]`),
+      implementation: ["Transformers.GlmMoeDsaIndexer.wk", "SGLang.Indexer.wk"],
+    }, { input: dims.hidden, output: [-1, -1, indexDim] }),
+    ...(weightedPooling ? [
+      operatorSpec(`${prefix}.indexer.wk_gate`, "indexer pooling gate projection", "linear", {
+        ...shapeFlow(shapes.hidden, `[batch, sequence, index head dimension=${indexDim}]`),
+        implementation: ["BailingCSAIndexer.wk_gate"],
+      }, { input: dims.hidden, output: [-1, -1, indexDim] }),
+    ] : []),
+    operatorSpec(`${prefix}.indexer.weights_proj`, "indexer head-weight projection", "linear", {
+      ...shapeFlow(shapes.hidden, `[batch, sequence, index heads=${indexHeads}]`),
+      activation_min_sequence: csaActivationMinSeq,
+      implementation: ["Transformers.GlmMoeDsaIndexer.weights_proj", "SGLang.Indexer.weights_proj"],
+    }, { input: dims.hidden, output: [-1, -1, indexHeads] }),
+    operatorSpec(`${prefix}.indexer.k_norm`, "indexer key LayerNorm", "rmsnorm", {
+      ...shapeFlow(`[batch, sequence, index head dimension=${indexDim}]`, `[batch, sequence, index head dimension=${indexDim}]`),
+      affine_bias: true,
+      activation_min_sequence: csaActivationMinSeq,
+      implementation: ["vLLM.Indexer.k_norm", "SGLang.Indexer.k_norm"],
+    }, { input: [-1, -1, indexDim], output: [-1, -1, indexDim] }),
+    operatorSpec(`${prefix}.indexer`, effectivePool > 1 ? (weightedPooling ? `CSA weighted-pool indexer (${compressRatio}x)` : "DSA indexer (k-pool)") : "DSA indexer", effectivePool > 1 ? "dsa_kpool_indexer" : "dsa_indexer", {
+      ...shapeFlow(shapes.hidden, `[batch, sequence, selected=${budget}]`),
+      indexer_heads: indexHeads,
+      indexer_head_dim: indexDim,
+      budget,
+      index_rope_dim: normalized.dsaIndexRopeDim,
+      index_kpool: effectivePool > 1 ? effectivePool : undefined,
+      block_size: compressRatio > 1 ? compressRatio : undefined,
+      block_budget: compressRatio > 1 ? blockBudget : undefined,
+      weighted_pooling: weightedPooling || undefined,
+      complete_blocks_only: weightedPooling || undefined,
+      activation_min_sequence: csaActivationMinSeq,
+      ...(weightedPooling ? {
+        weightMatrices: [
+          weightMatrixDecl("replicated", { shape: [compressRatio, indexDim], quantizable: false, param_dtype: "indexer_ape" }),
+        ],
+      } : {}),
+      indexer_mode: indexerMode,
+      reuse_previous_indices: indexerMode === "reuse",
+      implementation: weightedPooling
+        ? ["BailingCSAIndexer"]
+        : effectivePool > 1
+          ? ["vLLM.SparseAttnIndexerKpool", "SGLang.dsa_indexer kpool"]
+          : ["vLLM.SparseAttnIndexer", "SGLang.dsa_indexer"],
+    }, { input: dims.hidden, output: [-1, -1, budget] }),
+  ];
+}
+
+function buildMlaOutputGateSpecs(prefix, normalized, {
+  shapes, dims, paths, heads, valueDim, qRank, qLatentShape, headWiseGate, gateUseQLora, sharedWeightAttrs,
+}) {
+  const gateProjName = paths.gateProj || "g_proj";
+  return [
+    operatorSpec(`${prefix}.${gateProjName}`, headWiseGate ? "CSA head-wise gate projection" : "DSA gate projection", "linear", {
+      ...shapeFlow(gateUseQLora ? qLatentShape : shapes.hidden, headWiseGate ? `[batch, sequence, attention heads=${heads}]` : `[batch, sequence, attention heads=${heads}, value head dimension=${valueDim}]`),
+      semantic_role: "attention_output_gate_projection",
+      gate_granularity: normalized.mlaGateGranularity || "element_wise",
+      weightMatrices: [weightMatrixDecl("tp", { shape: [headWiseGate ? heads : heads * valueDim, gateUseQLora ? qRank : dimWidth(dims.hidden)], split: "output" })],
+      ...sharedWeightAttrs(gateProjName),
+    }, { input: gateUseQLora ? [-1, -1, qRank] : dims.hidden, output: headWiseGate ? [-1, -1, heads] : [-1, -1, heads, valueDim] }),
+    operatorSpec(`${prefix}.output_gate`, "MLA output gate", "mla_output_gate", {
+      ...shapeFlow(`[batch, sequence, attention heads=${heads}, value head dimension=${valueDim}], [batch, sequence, attention heads=${heads}${headWiseGate ? "" : `, value head dimension=${valueDim}`}]`, `[batch, sequence, attention heads=${heads}, value head dimension=${valueDim}]`),
+      checkpoint_module: false,
+      gate_granularity: normalized.mlaGateGranularity || "element_wise",
+      ...(headWiseGate ? { gate_width: heads, num_attention_heads: heads } : {}),
+    }, { input: [-1, -1, heads, valueDim], output: [-1, -1, heads, valueDim] }),
+  ];
+}
+
+// DeepSeek V3.2/GLM DSA 共用一份 MLA + indexer 语义；vLLM/SGLang 的融合方式只记录在 implementation。
+function dsaAttentionOperatorSpecs(prefix, normalized, layerIndex, {
+  loopCycle = 0, weightSourcePrefix = null, indexerSchedule = null,
+} = {}) {
   const { shapes, dims } = shapesAndDims(normalized);
   const paths = mlaPaths(normalized);
   const heads = normalized.attentionHeads || 0;
@@ -165,14 +312,41 @@ function dsaAttentionOperatorSpecs(prefix, normalized, layerIndex) {
   const indexDim = normalized.dsaIndexHeadDim ?? 0;
   const budget = normalized.dsaIndexTopk ?? 0;
   const kpool = normalized.dsaIndexKpool ?? 1;
-  const indexerMode = indexerScheduleOf(normalized)?.[layerIndex] || "compute";
+  const compressRatio = Math.max(Number(normalized.dsaIndexCompressRatio || 1), 1);
+  const effectivePool = kpool > 1 ? kpool : compressRatio;
+  const weightedPooling = Boolean(normalized.dsaIndexWeightedPooling);
+  const blockBudget = compressRatio > 1 ? Math.floor(budget / compressRatio) : 0;
+  const csaActivationMinSeq = weightedPooling && compressRatio > 1 && blockBudget > 0
+    ? (blockBudget + 1) * compressRatio
+    : undefined;
+  const headWiseGate = normalized.mlaGateGranularity === "head_wise";
+  const hasOutputGate = Boolean(normalized.mlaUseOutputGate || normalized.mlaGateGranularity || normalized.useGatedAttn);
+  const gateUseQLora = Boolean(normalized.gatedAttnUseQLora && qRank > 0);
+  const oProjName = paths.oProj || "o_proj";
+  const isLoopReplay = loopCycle > 0;
+  const loopSwaWindow = isLoopReplay ? (normalized.loopSwaWindow || 0) : 0;
+  const schedule = indexerSchedule || indexerScheduleOf(normalized);
+  const baseIndexerMode = schedule?.[layerIndex] || "compute";
+  const indexerMode = isLoopReplay ? "reuse" : baseIndexerMode;
   const indexShare = isIndexShareConfig(normalized);
-  const indexSource = indexShare ? indexShareSourceLayerOf(normalized, layerIndex) : null;
+  const indexSource = isLoopReplay
+    ? (baseIndexerMode === "compute" ? layerIndex : indexShareSourceLayerOf(normalized, layerIndex, schedule))
+    : (indexShare ? indexShareSourceLayerOf(normalized, layerIndex, schedule) : null);
+  const baseLayerPrefix = weightSourcePrefix || prefix;
+  const sharedWeightAttrs = (suffix) => (isLoopReplay ? {
+    checkpoint_module: false,
+    weight_resident: false,
+    loop_cycle: loopCycle,
+    weight_source_path: `${baseLayerPrefix}.${suffix}`,
+  } : {});
   const qLatentShape = `[batch, sequence, q latent=${qRank}]`;
   const kvLatentShape = `[batch, sequence, kv latent=${kvRank}, rope=${ropeDim}]`;
   const qShape = `[batch, sequence, attention heads=${heads}, head dimension=${qkDim}]`;
   const kShape = `[batch, sequence, attention heads=${heads}, head dimension=${qkDim}]`;
   const vShape = `[batch, sequence, attention heads=${heads}, value head dimension=${valueDim}]`;
+  const localSwaNode = loopSwaWindow > 0
+    ? buildLoopLocalSwaNode(prefix, shapes, dims, { kvRank, ropeDim, loopSwaWindow, loopCycle })
+    : null;
   return [
     operatorSpec(`${prefix}.q_a_proj`, "query down projection", "mla_query_compress", {
       ...shapeFlow(shapes.hidden, qLatentShape),
@@ -183,106 +357,119 @@ function dsaAttentionOperatorSpecs(prefix, normalized, layerIndex) {
       weightMatrices: [
         weightMatrixDecl("tp", { shape: [qRank, dimWidth(dims.hidden)], split: "output" }),
       ],
+      ...sharedWeightAttrs("q_a_proj"),
     }, { input: dims.hidden, output: [-1, -1, qRank] }),
-    operatorSpec(`${prefix}.${paths.qNorm}`, "query latent RMSNorm", "rmsnorm", shapeFlow(qLatentShape, qLatentShape), { input: [-1, -1, qRank], output: [-1, -1, qRank] }),
+    operatorSpec(`${prefix}.${paths.qNorm}`, "query latent RMSNorm", "rmsnorm", {
+      ...shapeFlow(qLatentShape, qLatentShape),
+      ...sharedWeightAttrs(paths.qNorm),
+    }, { input: [-1, -1, qRank], output: [-1, -1, qRank] }),
     operatorSpec(`${prefix}.q_b_proj`, "query up projection", "linear", {
       ...shapeFlow(qLatentShape, qShape),
       implementation: ["vLLM.q_b_proj", "SGLang.q_b_proj"],
+      ...sharedWeightAttrs("q_b_proj"),
     }, { input: [-1, -1, qRank], output: [-1, -1, heads, qkDim] }),
     operatorSpec(`${prefix}.${paths.kvProjection}`, "KV compression projection", "mla_kv_compress", {
+      ...(normalized.mlaUseNope ? { position_encoding: "none", explanation: "KV latent and shared key channels; no positional rotation is applied." } : {}),
       ...shapeFlow(shapes.hidden, kvLatentShape),
       implementation: ["vLLM.kv_a_proj_with_mqa", "SGLang.kv_a_proj_with_mqa"],
       kv_lora_rank: kvRank,
       qk_rope_head_dim: ropeDim,
       weightMatrices: [weightMatrixDecl("tp", { shape: [kvRank + ropeDim, dimWidth(dims.hidden)], split: "output" })],
+      ...sharedWeightAttrs(paths.kvProjection),
     }, { input: dims.hidden, output: [-1, -1, kvRank + ropeDim] }),
-    operatorSpec(`${prefix}.kv_split`, "KV latent and rope split", "mla_kv_split", {
+    operatorSpec(`${prefix}.kv_split`, normalized.mlaUseNope ? "KV latent and shared key split" : "KV latent and rope split", "mla_kv_split", {
       ...shapeFlow(kvLatentShape, `[batch, sequence, kv latent=${kvRank}], [batch, sequence, rope=${ropeDim}]`),
       split_sizes: [kvRank, ropeDim],
+      ...(normalized.mlaUseNope ? {
+        position_encoding: "none",
+        checkpoint_module: false,
+        formula: "[c_KV, k_shared] = split(z); K = concat(K_content, broadcast(k_shared))",
+        explanation: "The shared key channels bypass latent normalization and expansion. They are broadcast and concatenated to content keys without RoPE; V comes from the latent expansion.",
+      } : {}),
     }, { input: [-1, -1, kvRank + ropeDim], output: [-1, -1, kvRank] }),
-    operatorSpec(`${prefix}.${paths.kvNorm}`, "KV latent RMSNorm", "rmsnorm", shapeFlow(`[batch, sequence, kv latent=${kvRank}]`, `[batch, sequence, kv latent=${kvRank}]`), { input: [-1, -1, kvRank], output: [-1, -1, kvRank] }),
+    operatorSpec(`${prefix}.${paths.kvNorm}`, "KV latent RMSNorm", "rmsnorm", {
+      ...shapeFlow(`[batch, sequence, kv latent=${kvRank}]`, `[batch, sequence, kv latent=${kvRank}]`),
+      ...sharedWeightAttrs(paths.kvNorm),
+    }, { input: [-1, -1, kvRank], output: [-1, -1, kvRank] }),
     operatorSpec(`${prefix}.kv_b_proj`, "KV expansion projection", "linear", {
       ...shapeFlow(`[batch, sequence, kv latent=${kvRank}]`, `${kShape}, ${vShape}`),
       implementation: ["vLLM.kv_b_proj", "SGLang.kv_b_proj"],
       qk_nope_head_dim: qkNope,
       value_head_dim: valueDim,
+      ...sharedWeightAttrs("kv_b_proj"),
     }, { input: [-1, -1, kvRank], output: [-1, -1, heads, qkNope + valueDim] }),
-    operatorSpec(`${prefix}.rope`, "rotary position embedding", "rope", {
+    ...(!normalized.mlaUseNope ? [operatorSpec(`${prefix}.rope`, "rotary position embedding", "rope", {
       ...shapeFlow(`${qShape}, ${kShape}`, `${qShape}, ${kShape}`),
       qk_rope_head_dim: ropeDim,
       implementation: ["vLLM.DeepseekV32 rotary_emb", "SGLang.Deepseek rotary_emb"],
-    }, { input: [-1, -1, heads, qkDim], output: [-1, -1, heads, qkDim] }),
-    ...(indexShare && indexerMode === "reuse"
-      ? [operatorSpec(`${prefix}.index_reuse`, "shared top-k index reference", "index_reuse", {
-          ...shapeFlow(`[batch, sequence, selected=${budget}]`, `[batch, sequence, selected=${budget}]`),
-          semantic_role: "index_reuse",
-          indexer_mode: "reuse",
-          index_source_layer: indexSource,
-          index_source_layer_id: `${prefix.replace(/\.\d+(\.[^.]+)$/, `.${indexSource}$1`)}.indexer`,
-          index_budget: budget,
-          index_storage: "alias",
-          index_storage_lifetime: "current query; not autoregressive KV",
-          index_storage_dtype: "implementation-dependent",
-          implementation: ["transformers.GlmMoeDsaAttention.prev_topk_indices"],
-        }, { input: [-1, -1, budget], output: [-1, -1, budget] })]
-      : [
-          // DSA published modules use physical checkpoint paths wq_b / wk /
-          // weights_proj (Transformers GlmMoeDsaIndexer and DeepseekV32Indexer).
-          // Keep those canonical IDs instead of the generic q_proj alias so
-          // production skeleton truth binds the real tensors exactly once.
-          operatorSpec(`${prefix}.indexer.wq_b`, "indexer query projection", "linear", {
-            ...shapeFlow(qLatentShape, `[batch, sequence, index heads=${indexHeads}, index head dimension=${indexDim}]`),
-            implementation: ["vLLM.Indexer.wq_b", "SGLang.Indexer.wq_b"],
-          }, { input: [-1, -1, qRank], output: [-1, -1, indexHeads, indexDim] }),
-          operatorSpec(`${prefix}.indexer.wk`, "indexer key projection", "linear", {
-            ...shapeFlow(shapes.hidden, `[batch, sequence, index head dimension=${indexDim}]`),
-            implementation: ["Transformers.GlmMoeDsaIndexer.wk", "SGLang.Indexer.wk"],
-          }, { input: dims.hidden, output: [-1, -1, indexDim] }),
-          operatorSpec(`${prefix}.indexer.weights_proj`, "indexer head-weight projection", "linear", {
-            ...shapeFlow(shapes.hidden, `[batch, sequence, index heads=${indexHeads}]`),
-            implementation: ["Transformers.GlmMoeDsaIndexer.weights_proj", "SGLang.Indexer.weights_proj"],
-          }, { input: dims.hidden, output: [-1, -1, indexHeads] }),
-          operatorSpec(`${prefix}.indexer.k_norm`, "indexer key LayerNorm", "rmsnorm", {
-            ...shapeFlow(`[batch, sequence, index head dimension=${indexDim}]`, `[batch, sequence, index head dimension=${indexDim}]`),
-            affine_bias: true,
-            implementation: ["vLLM.Indexer.k_norm", "SGLang.Indexer.k_norm"],
-          }, { input: [-1, -1, indexDim], output: [-1, -1, indexDim] }),
-          operatorSpec(`${prefix}.indexer`, kpool > 1 ? "DSA indexer (k-pool)" : "DSA indexer", kpool > 1 ? "dsa_kpool_indexer" : "dsa_indexer", {
-            ...shapeFlow(shapes.hidden, `[batch, sequence, selected=${budget}]`),
-            indexer_heads: indexHeads,
-            indexer_head_dim: indexDim,
-            budget,
-            index_kpool: kpool > 1 ? kpool : undefined,
-            indexer_mode: indexerMode,
-            reuse_previous_indices: indexerMode === "reuse",
-            implementation: kpool > 1
-              ? ["vLLM.SparseAttnIndexerKpool", "SGLang.dsa_indexer kpool"]
-              : ["vLLM.SparseAttnIndexer", "SGLang.dsa_indexer"],
-          }, { input: dims.hidden, output: [-1, -1, budget] }),
-        ]),
-    operatorSpec(`${prefix}.sparse_attention`, "DSA sparse MLA attention", "dsa_sparse_mla", {
+    }, { input: [-1, -1, heads, qkDim], output: [-1, -1, heads, qkDim] })] : []),
+    ...buildDsaIndexerSpecs(prefix, normalized, {
+      shapes, dims, qLatentShape, qRank, indexHeads, indexDim, budget,
+      effectivePool, compressRatio, blockBudget, weightedPooling, csaActivationMinSeq,
+      indexerMode, isLoopReplay, indexShare, indexSource, baseLayerPrefix, loopCycle,
+    }),
+    operatorSpec(`${prefix}.sparse_attention`, isLoopReplay ? "DSA sparse MLA attention (bank 1 global reuse)" : (compressRatio > 1 ? `CSA sparse MLA attention (${blockBudget} blocks × ${compressRatio} + tail)` : "DSA sparse MLA attention"), "dsa_sparse_mla", {
       ...shapeFlow(`${qShape}, selected ${kShape}, selected ${vShape}`, `[batch, sequence, attention heads=${heads}, value head dimension=${valueDim}]`),
       selected_tokens: budget,
       attention_kind: "dsa_sparse_mla",
+      head_dim: qkDim,
+      value_head_dim: valueDim,
+      num_attention_heads: heads,
+      kv_lora_rank: kvRank,
+      qk_rope_head_dim: ropeDim,
       indexer_mode: indexerMode,
-      index_kpool: kpool > 1 ? kpool : undefined,
-      ...cacheResidentDecl({
-        // 每层保留独立 MLA latent；IndexShare shared 层没有自己的 index key cache。
-        kvElements: kvRank + ropeDim,
-        indexElements: indexSource == null ? indexDim || 0 : 0,
-        // 边际 + 逐 dtype（Bug1 修复，对齐 dsv4_sparse_mla 768-779）：MLA latent bf16 随 token 增长；
-        // DSA index 键 = fp8(1B)+E8M0 尺度(4B/128)（SGLang 硬编码 uint8，非 bf16）。无滑窗，growth==full。
-        growthKvElements: kvRank + ropeDim,
-        growthIndexElements: indexSource == null ? indexDim || 0 : 0,
-        kvDtype: "BF16",
-        indexDtype: "F8_E8M0S128",
-      }),
-      implementation: ["vLLM.DeepseekV32MLAAttention", "SGLang.RadixAttention + DSA backend"],
+      index_kpool: effectivePool > 1 ? effectivePool : undefined,
+      block_size: compressRatio > 1 ? compressRatio : undefined,
+      block_budget: compressRatio > 1 ? blockBudget : undefined,
+      tail_max_tokens: compressRatio > 1 ? compressRatio - 1 : undefined,
+      loop_cycle: isLoopReplay ? loopCycle : undefined,
+      kv_source_path: isLoopReplay ? `${baseLayerPrefix}.sparse_attention` : undefined,
+      ...(isLoopReplay
+        ? {
+            checkpoint_module: false,
+            cache_kv_elements: 0,
+            cache_kv_growth_elements: 0,
+            cache_index_elements: 0,
+            cache_index_growth_elements: 0,
+          }
+        : cacheResidentDecl({
+            // 每层保留独立 MLA latent；IndexShare shared 层没有自己的 index key cache。
+            kvElements: kvRank + ropeDim,
+            indexElements: indexSource == null ? indexDim || 0 : 0,
+            // 边际 + 逐 dtype（Bug1 修复，对齐 dsv4_sparse_mla 768-779）：MLA latent bf16 随 token 增长；
+            // DSA index 键 = fp8(1B)+E8M0 尺度(4B/128)（SGLang 硬编码 uint8，非 bf16）。无滑窗，growth==full。
+            growthKvElements: kvRank + ropeDim,
+            growthIndexElements: indexSource == null ? indexDim || 0 : 0,
+            kvDtype: "BF16",
+            indexDtype: "F8_E8M0S128",
+          })),
+      implementation: isLoopReplay
+        ? ["vLLM.GlmLoopTwoBankAttention.global_sparse"]
+        : ["vLLM.DeepseekV32MLAAttention", "SGLang.RadixAttention + DSA backend"],
     }, { input: [-1, -1, heads, qkDim], output: [-1, -1, heads, valueDim] }),
-    operatorSpec(`${prefix}.o_proj`, "output projection", "linear", {
+    ...(localSwaNode ? [
+      localSwaNode,
+      operatorSpec(`${prefix}.bank_merge`, "two-bank attention LSE merge", "lse_merge", {
+        ...shapeFlow(`[batch, sequence, attention heads=${heads}, value head dimension=${valueDim}]`, `[batch, sequence, attention heads=${heads}, value head dimension=${valueDim}]`),
+        checkpoint_module: false,
+        semantic_role: "loop_two_bank_merge",
+        loop_cycle: loopCycle,
+        num_attention_heads: heads,
+        value_head_dim: valueDim,
+        formula: "O = merge_lse(O_global_sparse, lse_global, O_local_swa, lse_local)",
+        implementation: ["vLLM.GlmLoopTwoBankAttention.merge"],
+      }, { input: [-1, -1, heads, valueDim], output: [-1, -1, heads, valueDim] }),
+    ] : []),
+    ...(hasOutputGate
+      ? buildMlaOutputGateSpecs(prefix, normalized, {
+          shapes, dims, paths, heads, valueDim, qRank, qLatentShape, headWiseGate, gateUseQLora, sharedWeightAttrs,
+        })
+      : []),
+    operatorSpec(`${prefix}.${oProjName}`, "output projection", "linear", {
       ...shapeFlow(`[batch, sequence, attention heads=${heads}, value head dimension=${valueDim}]`, shapes.hidden),
       implementation: ["vLLM.o_proj", "SGLang.o_proj"],
       communication_role: "tp_attention_output",
+      ...sharedWeightAttrs(oProjName),
     }, { input: [-1, -1, heads, valueDim], output: dims.hidden }),
   ];
 }

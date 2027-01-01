@@ -23,6 +23,50 @@
 //（Attention / MLP / MoE），不从 architectures[0] 剥前缀再拼。vLLM/SGLang 每个
 // 模型文件手写 class Foo，没有这套构词器。attn/ffn 变体清单不进本表。
 export const ARCH_RECIPES = {
+  BailingMoeV3VLForConditionalGeneration: {
+    visionFusion: "placeholder_scatter",
+    visionAttr: "visual",
+    visionTowerLayout: "blocks",
+    visionProjectorPath: "linear_proj",
+    visionProjectorKind: "mlp_gelu_sequential",
+    visionBlockClass: "Qwen3VLMoeVisionBlock",
+    patchMergerClass: "Qwen3VLMoeVisionPatchMerger",
+    visionModelClass: "BailingMoeV3VLVisionModel",
+    linearAttentionMode: "bailing_kda",
+    mlaPaths: { qNorm: "q_a_layernorm", kvProjection: "kv_a_proj_with_mqa", kvNorm: "kv_a_layernorm", oProj: "dense" },
+    attention: { linear: "attention", qsa: "attention", mla: "attention" },
+    moeClass: "BailingMoeV3SparseMoeBlock",
+    decoderLayerClass: "BailingMoeV3DecoderLayer",
+    mlpClass: "BailingMoeV3MLP",
+    rmsNormClass: "BailingMoeV3RMSNorm",
+    modelClass: "BailingMoeV3Model",
+    attentionClass: { linear: "BailingMoeV3KimiDeltaAttention", qsa: "BailingMoeV3MultiLatentAttention", mla: "BailingMoeV3MultiLatentAttention" },
+  },
+  HYV4FlashForConditionalGeneration: {
+    visionFusion: "placeholder_scatter",
+    visionAttr: "vit",
+    visionInternalMerger: true,
+    mlaPaths: { qNorm: "q_a_layernorm", kvProjection: "kv_a_proj_with_mqa", kvNorm: "kv_a_layernorm", gateProj: "linear_gate" },
+    latentMoE: true,
+    moeClass: "HYV4FlashMoE",
+    decoderLayerClass: "HYV4FlashDecoderLayer",
+    mlpClass: "HYV4FlashMLP",
+    rmsNormClass: "HYV4FlashRMSNorm",
+    modelClass: "HYV4FlashModel",
+    attentionClass: { qsa: "HYV4FlashDSAAttention", mla: "HYV4FlashSWAMLAAttention" },
+  },
+  Ernie5_5_MoeForCausalLM: {
+    compressorApe: true,
+    latentMoE: true,
+    ffn: { moe: "block_sparse_moe" },
+    mlaPaths: { qNorm: "q_a_layernorm", kvProjection: "kv_a_proj_with_mqa", kvNorm: "kv_a_layernorm", gateProj: "gate_proj" },
+    moeClass: "Ernie5_5SparseMoeBlock",
+    decoderLayerClass: "Ernie5_5DecoderLayer",
+    mlpClass: "Ernie5_5MLP",
+    rmsNormClass: "Ernie5_5RMSNorm",
+    modelClass: "Ernie5_5Model",
+    attentionClass: { dsv4: "Ernie5_5HCAAttention", qsa: "Ernie5_5MLADSAAttention" },
+  },
   DeepseekV4ForCausalLM: {
     visionFusion: "image_span_overwrite",
     visionAttr: "vision",
@@ -78,6 +122,28 @@ export const ARCH_RECIPES = {
     rmsNormClass: "Glm5NextTextRMSNorm",
     attentionClass: { linear: "Glm5NextTextLinearAttention", gqa: "Glm5NextTextAttention", qwen35_full: "Glm5NextTextAttention" },
   },
+  GlmLoopForConditionalGeneration: {
+    mtpLayerAtTail: true,
+    mtpStandardDecoderLayer: true,
+    mtpLocalEmbedding: false,
+    mtpSharedHeadProjection: false,
+    visionFusion: "placeholder_scatter",
+    visionInternalMerger: true,
+    visionMergerMlp: true,
+    visionSpecializedMerger: true,
+    visionBlockClass: "GlmLoopVisionBlock",
+    visionModelClass: "GlmLoopVisionModel",
+    patchMergerClass: "GlmLoopVisionPatchMerger",
+    visionAttr: "visual",
+    visionTowerLayout: "blocks",
+    visionSpecialized: true,
+    moeClass: "GlmLoopTextMoE",
+    decoderLayerClass: "GlmLoopTextDecoderLayer",
+    mlpClass: "GlmLoopTextMLP",
+    rmsNormClass: "GlmLoopTextRMSNorm",
+    modelClass: "GlmLoopTextModel",
+    attentionClass: { qsa: "GlmLoopTextAttention", mla: "GlmLoopTextAttention" },
+  },
   KimiK25ForConditionalGeneration: {
     visionFusion: "placeholder_expand",
     visionProjectorPath: "mm_projector",
@@ -111,6 +177,26 @@ export const ARCH_RECIPES = {
     latentMoE: true,
     mlpClass: "KimiMLP",
     attentionClass: { mla: "KimiMLAAttention", linear: "KimiDeltaAttention" },
+    decoderLayerClass: "KimiDecoderLayer",
+    rmsNormClass: "KimiRMSNorm",
+    modelClass: "KimiLinearModel",
+    visionAttr: "vision_tower",
+  },
+  KimiK31ForConditionalGeneration: {
+    visionFusion: "placeholder_expand",
+    visionProjectorPath: "mm_projector",
+    visionProjectorKind: "patchmergerv2",
+    linearAttentionMode: "kimi_k3",
+    mlaPaths: { qNorm: "q_a_layernorm", kvProjection: "kv_a_proj_with_mqa", kvNorm: "kv_a_layernorm" },
+    visionRope2d: true,
+    visionTowerLayout: "encoder_blocks_fused",
+    visionModelClass: "MoonViT3dPretrainedModel",
+    sharedExpertsAreFused: true,
+    ffn: { moe: "block_sparse_moe" },
+    moeClass: "KimiSparseMoeBlock",
+    latentMoE: true,
+    mlpClass: "KimiMLP",
+    attentionClass: { qsa: "KimiDSAAttention", mla: "KimiMLAAttention", linear: "KimiDeltaAttention" },
     decoderLayerClass: "KimiDecoderLayer",
     rmsNormClass: "KimiRMSNorm",
     modelClass: "KimiLinearModel",
@@ -255,8 +341,10 @@ export function archRecipe(architecture) {
 /** Public terminology used by the architecture gallery; display only. */
 export function galleryAttentionLabel(architecture, kind) {
   const recipe = archRecipe(architecture);
-  if (kind === "linear") return ["kimi_k3", "glm5_next"].includes(recipe.linearAttentionMode) ? "KDA" : "DeltaNet";
+  if (kind === "linear") return ["kimi_k3", "glm5_next", "bailing_kda"].includes(recipe.linearAttentionMode) ? "KDA" : "DeltaNet";
   if (kind === "mla" && recipe.linearAttentionMode === "kimi_k3") return "Gated MLA";
+  if (kind === "dsa_sparse_mla" && recipe.linearAttentionMode === "kimi_k3") return "Gated DSA";
+  if (kind === "dsa_sparse_mla" && recipe.linearAttentionMode === "bailing_kda") return "CSA";
   if (kind === "qwen35_full") return "Gated Attention";
   return {
     gqa: "GQA",
@@ -344,7 +432,7 @@ export function recipeLinearAttentionMode(config) {
 // the gated_delta_attention operator. Keep this architecture knowledge in the
 // existing recipe registry, not in cost/profile consumers.
 export function recipeStateKind(config, modelKind = recipeLinearAttentionMode(config)) {
-  return ["kimi_k3", "glm5_next"].includes(modelKind) ? "kda" : "gdn";
+  return ["kimi_k3", "glm5_next", "bailing_kda"].includes(modelKind) ? "kda" : "gdn";
 }
 
 export function recipeNormMode(config) {

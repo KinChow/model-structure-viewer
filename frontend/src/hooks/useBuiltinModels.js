@@ -3,7 +3,7 @@ import { fetchBuiltinCatalogApi } from "../api/client.js";
 
 export function useBuiltinModels() {
   const [models, setModels] = useState([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const requestIdRef = useRef(0);
   const abortRef = useRef(null);

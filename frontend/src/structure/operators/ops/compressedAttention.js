@@ -166,107 +166,9 @@ export function deepseekV4AttentionOperatorSpecs(prefix, normalized, layerIndex 
     if (hasCompressorApe && emitIndexer) {
       // In published V4, the C4 indexer is a child of the CSA compressor, not a
       // sibling of it. Its own module declares the projection/compression path.
-      const indexerId = `${compressorId}.indexer`;
-      const indexerWidth = 2 * (indexDim || 0);
-      const indexerFormula = formulaForOperator("dsv4_indexer");
-      const scorerId = `${indexerId}.scorer`;
-      const indexerChildren = [
-        operatorSpec(`${indexerId}.kv_proj`, "indexer KV projection", "linear", {
-          ...shapeFlow(shapesForHidden(normalized), `[batch, sequence, indexer width=${indexerWidth}]`),
-          projection_role: "indexer_kv",
-          implementation: ["transformers.DeepseekV4Indexer.kv_proj"],
-        }, { input: dims.hidden, output: [-1, -1, indexerWidth] }),
-        operatorSpec(`${indexerId}.gate_proj`, "indexer gate projection", "linear", {
-          ...shapeFlow(shapesForHidden(normalized), `[batch, sequence, indexer width=${indexerWidth}]`),
-          projection_role: "indexer_gate",
-          implementation: ["transformers.DeepseekV4Indexer.gate_proj"],
-        }, { input: dims.hidden, output: [-1, -1, indexerWidth] }),
-        operatorSpec(`${indexerId}.position_bias`, "indexer position bias", "dsv4_position_bias", {
-          checkpoint_module: true,
-          semantic_role: "indexer_position_bias",
-          compress_ratio: 4,
-          position_bias_shape: [4, indexerWidth],
-          weightMatrices: [weightMatrixDecl("replicated", {
-            shape: [4, indexerWidth], quantizable: false, param_dtype: "compressor_ape",
-          })],
-        }, { input: [4, indexerWidth], output: [4, indexerWidth] }),
-        operatorSpec(`${indexerId}.window_reduce`, "indexer gated window reduction", "identity", {
-          checkpoint_module: false,
-          semantic_role: "compressor_window_reduce",
-          operator_id: "dsv4_window_reduce",
-          reduction: "softmax(gate + position_bias) weighted sum over complete index windows",
-          compress_ratio: 4,
-          reduction_width: indexDim,
-          overlap_width: indexDim,
-        }, { input: [-1, -1, indexerWidth], output: [-1, -1, indexDim] }),
-        operatorSpec(`${indexerId}.kv_norm`, "indexer latent RMSNorm", "rmsnorm", {
-          ...shapeFlow(`[batch, compressed sequence=⌊sequence/4⌋, index head dimension=${indexDim}]`,
-            `[batch, compressed sequence=⌊sequence/4⌋, index head dimension=${indexDim}]`),
-          compression_output_ratio: 4,
-          implementation: ["transformers.DeepseekV4Indexer.kv_norm"],
-        }, { input: [-1, -1, indexDim], output: [-1, -1, indexDim] }),
-        operatorSpec(`${indexerId}.q_b_proj`, "indexer query projection", "linear", {
-          ...shapeFlow(qLatent, `[batch, sequence, index heads=${indexHeads}, index head dimension=${indexDim}]`),
-          projection_role: "indexer_q_b",
-          implementation: ["transformers.DeepseekV4Indexer.q_b_proj"],
-        }, { input: [-1, -1, qRank], output: [-1, -1, indexHeads, indexDim] }),
-        operatorSpec(`${indexerId}.rotary_emb`, "indexer rotary position embedding", "dsv4_compression_rope", {
-          checkpoint_module: true,
-          semantic_role: "indexer_rope",
-          compress_ratio: 4,
-          compression_rope_dim: Math.min(indexDim, normalized.qkRopeHeadDim || indexDim),
-          rope_roles: ["compressed_key", "query"],
-          position_encoding: "compress_rope",
-          implementation: ["transformers.DeepseekV4Indexer.rotary_emb"],
-        }, { input: [-1, -1, indexDim], output: [-1, -1, indexDim] }),
-        withShapeDims(moduleSpec(scorerId, "indexer scorer", "module", {
-          semantic_role: "indexer_scorer",
-          dataflow_edges: [["weights_proj", scorerId], ["score", scorerId]],
-          implementation: ["transformers.DeepseekV4IndexerScorer"],
-        }, [
-          operatorSpec(`${scorerId}.weights_proj`, "indexer weight projection", "linear", {
-            ...shapeFlow(shapesForHidden(normalized), `[batch, sequence, index heads=${indexHeads}]`),
-            projection_role: "indexer_weights",
-            implementation: ["transformers.DeepseekV4IndexerScorer.weights_proj"],
-          }, { input: dims.hidden, output: [-1, -1, indexHeads] }),
-          operatorSpec(`${scorerId}.score`, "compressed index score and Top-k", "dsv4_indexer", {
-            semantic_role: "indexer_score",
-            indexer_heads: indexHeads,
-            indexer_head_dim: indexDim,
-            budget,
-            compress_ratio: 4,
-            index_key_domain: "compressed_window",
-            score_mask_stage: "after_dense_scores",
-            checkpoint_module: false,
-          }, { input: [-1, -1, indexHeads, indexDim], output: [-1, -1, budget] }),
-        ]), dims.hidden, budget != null ? [-1, -1, budget] : null),
-      ];
-      indexerChildren.forEach((child) => {
-        child.attributes = { ...(child.attributes || {}), cost_owner: indexerId };
-      });
-      const indexer = withShapeDims(moduleSpec(indexerId, "DeepSeek V4 C4 sparse indexer", "indexer", {
-        operator_id: "dsv4_indexer",
-        billing_mode: "children",
-        formula: indexerFormula?.formula,
-        explanation: indexerFormula?.explanation,
-        inputs: indexerFormula?.inputs,
-        outputs: indexerFormula?.outputs,
-        ...shapeFlow(shapesForHidden(normalized), `[batch, sequence, selected=${budget}]`),
-        indexer_heads: indexHeads,
-        indexer_head_dim: indexDim,
-        budget,
-        compress_ratio: ratio,
-        index_key_domain: "compressed_window",
-        score_mask_stage: "after_dense_scores",
-        implementation: ["transformers.DeepseekV4Indexer", "vLLM.DeepseekV4Indexer"],
-        dataflow_edges: [
-          ["kv_proj", "window_reduce"], ["gate_proj", "window_reduce"], ["position_bias", "window_reduce"],
-          ["window_reduce", "kv_norm"],
-          ["kv_norm", "rotary_emb"], ["q_b_proj", "rotary_emb"],
-          ["rotary_emb", scorerId], ["scorer", indexerId],
-        ],
-      }, indexerChildren), dims.hidden, budget != null ? [-1, -1, budget] : null);
-      compressorChildren.push(indexer);
+      compressorChildren.push(compressedIndexer({
+        normalized, compressorId, dims, indexDim, indexHeads, budget, qRank, qLatent, ratio,
+      }));
       // CSA returns compressed KV together with an index-controlled block
       // mask. The indexer does not feed the compression RoPE, but its selected
       // indices do feed the enclosing compressor result.
@@ -381,6 +283,25 @@ export function deepseekV4AttentionOperatorSpecs(prefix, normalized, layerIndex 
         split: "output",
       })],
     }, { input: [-1, -1, normalized.attentionHeads, headDim], output: [-1, -1, groups, outputRank] }),
+    ...(normalized.useGatedAttn
+      ? [
+          operatorSpec(`${prefix}.gate_proj`, "attention output gate projection", "linear", {
+            ...shapeFlow(normalized.gatedAttnUseQLora ? qLatent : shapesForHidden(normalized), outputLatent),
+            semantic_role: "attention_output_gate_projection",
+            weightMatrices: [weightMatrixDecl("tp", {
+              shape: [(groups || 0) * (outputRank || 0), normalized.gatedAttnUseQLora ? (qRank || 0) : dimWidth(dims.hidden)],
+              split: "output",
+            })],
+          }, {
+            input: normalized.gatedAttnUseQLora ? [-1, -1, qRank] : dims.hidden,
+            output: [-1, -1, groups, outputRank],
+          }),
+          operatorSpec(`${prefix}.output_gate`, "attention output gate", "mla_output_gate", {
+            ...shapeFlow(`${outputLatent}, ${outputLatent}`, outputLatent),
+            checkpoint_module: false,
+          }, { input: [-1, -1, groups, outputRank], output: [-1, -1, groups, outputRank] }),
+        ]
+      : []),
     operatorSpec(`${prefix}.wo_b`, "output hidden projection", "linear", {
       ...shapeFlow(outputLatent, shapesForHidden(normalized)),
       projection_role: "wo_b",
@@ -393,4 +314,107 @@ export function deepseekV4AttentionOperatorSpecs(prefix, normalized, layerIndex 
 
 function shapesForHidden(normalized) {
   return `[batch, sequence, hidden size=${normalized.hiddenSize ?? "unknown"}]`;
+}
+
+function compressedIndexer({ normalized, compressorId, dims, indexDim, indexHeads, budget, qRank, qLatent, ratio }) {
+  const indexerId = `${compressorId}.indexer`;
+  const indexerWidth = 2 * (indexDim || 0);
+  const indexerFormula = formulaForOperator("dsv4_indexer");
+  const scorerId = `${indexerId}.scorer`;
+  const indexerChildren = [
+    operatorSpec(`${indexerId}.kv_proj`, "indexer KV projection", "linear", {
+      ...shapeFlow(shapesForHidden(normalized), `[batch, sequence, indexer width=${indexerWidth}]`),
+      projection_role: "indexer_kv",
+      implementation: ["transformers.DeepseekV4Indexer.kv_proj"],
+    }, { input: dims.hidden, output: [-1, -1, indexerWidth] }),
+    operatorSpec(`${indexerId}.gate_proj`, "indexer gate projection", "linear", {
+      ...shapeFlow(shapesForHidden(normalized), `[batch, sequence, indexer width=${indexerWidth}]`),
+      projection_role: "indexer_gate",
+      implementation: ["transformers.DeepseekV4Indexer.gate_proj"],
+    }, { input: dims.hidden, output: [-1, -1, indexerWidth] }),
+    operatorSpec(`${indexerId}.position_bias`, "indexer position bias", "dsv4_position_bias", {
+      checkpoint_module: true,
+      semantic_role: "indexer_position_bias",
+      compress_ratio: 4,
+      position_bias_shape: [4, indexerWidth],
+      weightMatrices: [weightMatrixDecl("replicated", {
+        shape: [4, indexerWidth], quantizable: false, param_dtype: "compressor_ape",
+      })],
+    }, { input: [4, indexerWidth], output: [4, indexerWidth] }),
+    operatorSpec(`${indexerId}.window_reduce`, "indexer gated window reduction", "identity", {
+      checkpoint_module: false,
+      semantic_role: "compressor_window_reduce",
+      operator_id: "dsv4_window_reduce",
+      reduction: "softmax(gate + position_bias) weighted sum over complete index windows",
+      compress_ratio: 4,
+      reduction_width: indexDim,
+      overlap_width: indexDim,
+    }, { input: [-1, -1, indexerWidth], output: [-1, -1, indexDim] }),
+    operatorSpec(`${indexerId}.kv_norm`, "indexer latent RMSNorm", "rmsnorm", {
+      ...shapeFlow(`[batch, compressed sequence=⌊sequence/4⌋, index head dimension=${indexDim}]`,
+        `[batch, compressed sequence=⌊sequence/4⌋, index head dimension=${indexDim}]`),
+      compression_output_ratio: 4,
+      implementation: ["transformers.DeepseekV4Indexer.kv_norm"],
+    }, { input: [-1, -1, indexDim], output: [-1, -1, indexDim] }),
+    operatorSpec(`${indexerId}.q_b_proj`, "indexer query projection", "linear", {
+      ...shapeFlow(qLatent, `[batch, sequence, index heads=${indexHeads}, index head dimension=${indexDim}]`),
+      projection_role: "indexer_q_b",
+      implementation: ["transformers.DeepseekV4Indexer.q_b_proj"],
+    }, { input: [-1, -1, qRank], output: [-1, -1, indexHeads, indexDim] }),
+    operatorSpec(`${indexerId}.rotary_emb`, "indexer rotary position embedding", "dsv4_compression_rope", {
+      checkpoint_module: true,
+      semantic_role: "indexer_rope",
+      compress_ratio: 4,
+      compression_rope_dim: Math.min(indexDim, normalized.qkRopeHeadDim || indexDim),
+      rope_roles: ["compressed_key", "query"],
+      position_encoding: "compress_rope",
+      implementation: ["transformers.DeepseekV4Indexer.rotary_emb"],
+    }, { input: [-1, -1, indexDim], output: [-1, -1, indexDim] }),
+    withShapeDims(moduleSpec(scorerId, "indexer scorer", "module", {
+      semantic_role: "indexer_scorer",
+      dataflow_edges: [["weights_proj", scorerId], ["score", scorerId]],
+      implementation: ["transformers.DeepseekV4IndexerScorer"],
+    }, [
+      operatorSpec(`${scorerId}.weights_proj`, "indexer weight projection", "linear", {
+        ...shapeFlow(shapesForHidden(normalized), `[batch, sequence, index heads=${indexHeads}]`),
+        projection_role: "indexer_weights",
+        implementation: ["transformers.DeepseekV4IndexerScorer.weights_proj"],
+      }, { input: dims.hidden, output: [-1, -1, indexHeads] }),
+      operatorSpec(`${scorerId}.score`, "compressed index score and Top-k", "dsv4_indexer", {
+        semantic_role: "indexer_score",
+        indexer_heads: indexHeads,
+        indexer_head_dim: indexDim,
+        budget,
+        compress_ratio: 4,
+        index_key_domain: "compressed_window",
+        score_mask_stage: "after_dense_scores",
+        checkpoint_module: false,
+      }, { input: [-1, -1, indexHeads, indexDim], output: [-1, -1, budget] }),
+    ]), dims.hidden, budget != null ? [-1, -1, budget] : null),
+  ];
+  indexerChildren.forEach((child) => {
+    child.attributes = { ...(child.attributes || {}), cost_owner: indexerId };
+  });
+  return withShapeDims(moduleSpec(indexerId, "DeepSeek V4 C4 sparse indexer", "indexer", {
+    operator_id: "dsv4_indexer",
+    billing_mode: "children",
+    formula: indexerFormula?.formula,
+    explanation: indexerFormula?.explanation,
+    inputs: indexerFormula?.inputs,
+    outputs: indexerFormula?.outputs,
+    ...shapeFlow(shapesForHidden(normalized), `[batch, sequence, selected=${budget}]`),
+    indexer_heads: indexHeads,
+    indexer_head_dim: indexDim,
+    budget,
+    compress_ratio: ratio,
+    index_key_domain: "compressed_window",
+    score_mask_stage: "after_dense_scores",
+    implementation: ["transformers.DeepseekV4Indexer", "vLLM.DeepseekV4Indexer"],
+    dataflow_edges: [
+      ["kv_proj", "window_reduce"], ["gate_proj", "window_reduce"], ["position_bias", "window_reduce"],
+      ["window_reduce", "kv_norm"],
+      ["kv_norm", "rotary_emb"], ["q_b_proj", "rotary_emb"],
+      ["rotary_emb", scorerId], ["scorer", indexerId],
+    ],
+  }, indexerChildren), dims.hidden, budget != null ? [-1, -1, budget] : null);
 }

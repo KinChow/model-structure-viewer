@@ -111,14 +111,8 @@ export function blocksVisionTowerModule(normalized) {
   const mergedWidth = d.mergedWidth;
   const mergedShape = `[batch, merged visual tokens, merged width=${mergedWidth}]`;
   const mergedVisual = `[batch, merged visual tokens, vision output=${normalized.visionOutputSize || d.hidden}]`;
-  const genericMerger = moduleSpec(mergerId, "Vision Merger", "vision-merger", {
-    class: hfNamedClass(normalized, "patchMergerClass", "VisionPatchMerger"),
-    modality: "vision",
-    dataflow_edges: [
-      ["norm", "patch_merge"], ["patch_merge", "linear_fc1"],
-      ["linear_fc1", "act_fn"], ["act_fn", "linear_fc2"],
-    ],
-  }, [
+  const disableMergerProj = Boolean(normalized.visionConfig?.disable_merger_proj);
+  const mergerChildren = [
     operatorSpec(`${mergerId}.norm`, "vision merger LayerNorm", "rmsnorm", {
       ...shapeFlow(visual, visual), modality: "vision", vision_stage: "merger",
       affine_bias: true,
@@ -128,16 +122,28 @@ export function blocksVisionTowerModule(normalized) {
       ...shapeFlow(visual, mergedShape), modality: "vision", vision_stage: "merger",
       checkpoint_module: false, merge_size: d.mergeSize,
     }, { input: d.visual, output: [-1, -1, mergedWidth] }),
-    operatorSpec(`${mergerId}.linear_fc1`, "vision merger projection", "linear", {
-      ...shapeFlow(mergedShape, mergedShape), modality: "vision", vision_stage: "merger", bias: true,
-    }, { input: [-1, -1, mergedWidth], output: [-1, -1, mergedWidth] }),
-    operatorSpec(`${mergerId}.act_fn`, "vision merger GELU", "vision_activation", {
-      ...shapeFlow(mergedShape, mergedShape), modality: "vision", vision_stage: "merger",
-    }, { input: [-1, -1, mergedWidth], output: [-1, -1, mergedWidth] }),
-    operatorSpec(`${mergerId}.linear_fc2`, "vision merger output projection", "linear", {
-      ...shapeFlow(mergedShape, mergedVisual), modality: "vision", vision_stage: "merger", bias: true,
-    }, { input: [-1, -1, mergedWidth], output: [-1, -1, normalized.visionOutputSize || d.hidden] }),
-  ], undefined);
+    ...(!disableMergerProj ? [
+      operatorSpec(`${mergerId}.linear_fc1`, "vision merger projection", "linear", {
+        ...shapeFlow(mergedShape, mergedShape), modality: "vision", vision_stage: "merger", bias: true,
+      }, { input: [-1, -1, mergedWidth], output: [-1, -1, mergedWidth] }),
+      operatorSpec(`${mergerId}.act_fn`, "vision merger GELU", "vision_activation", {
+        ...shapeFlow(mergedShape, mergedShape), modality: "vision", vision_stage: "merger",
+      }, { input: [-1, -1, mergedWidth], output: [-1, -1, mergedWidth] }),
+      operatorSpec(`${mergerId}.linear_fc2`, "vision merger output projection", "linear", {
+        ...shapeFlow(mergedShape, mergedVisual), modality: "vision", vision_stage: "merger", bias: true,
+      }, { input: [-1, -1, mergedWidth], output: [-1, -1, normalized.visionOutputSize || d.hidden] }),
+    ] : []),
+  ];
+  const genericMerger = moduleSpec(mergerId, "Vision Merger", "vision-merger", {
+    class: hfNamedClass(normalized, "patchMergerClass", "VisionPatchMerger"),
+    modality: "vision",
+    dataflow_edges: disableMergerProj
+      ? [["norm", "patch_merge"]]
+      : [
+          ["norm", "patch_merge"], ["patch_merge", "linear_fc1"],
+          ["linear_fc1", "act_fn"], ["act_fn", "linear_fc2"],
+        ],
+  }, mergerChildren, undefined);
   const towerChildren = [patch, position, rotary, block, genericMerger];
   return withShapeDims(moduleSpec(id, "Vision Tower", "vision-encoder", {
     class: hfNamedClass(normalized, "visionModelClass", "VisionModel"),

@@ -8,6 +8,45 @@ import { indexerScheduleOf, isIndexShareConfig } from "./schedule.js";
 // 组件表：attentionKind × 字段/配方匹配 → { name, ops, edges }。
 // ops 与 edges 必须取自同一表项 —— children 改了 edges 没跟着改在结构上不可能。
 // 条目按序首个匹配生效；edges 允许 undefined（未声明组合仍依赖 module-order，D 阶段收口）。
+function hybridMlaNormalized(normalized) {
+  if (!normalized?.hybridMlaKvLoraRank) return normalized;
+  const qkNope = normalized.hybridMlaQkNopeHeadDim ?? normalized.qkNopeHeadDim;
+  const qkRope = normalized.hybridMlaQkRopeHeadDim ?? normalized.qkRopeHeadDim;
+  return {
+    ...normalized,
+    attentionHeads: normalized.hybridMlaHeads ?? normalized.attentionHeads,
+    kvHeads: normalized.hybridMlaKvHeads ?? normalized.kvHeads,
+    qLoraRank: normalized.hybridMlaQLoraRank ?? normalized.qLoraRank,
+    kvLoraRank: normalized.hybridMlaKvLoraRank ?? normalized.kvLoraRank,
+    qkNopeHeadDim: qkNope,
+    qkRopeHeadDim: qkRope,
+    valueHeadDim: normalized.hybridMlaVHeadDim ?? normalized.valueHeadDim,
+    headDim: qkNope && qkRope ? qkNope + qkRope : normalized.headDim,
+    mlaUseOutputGate: normalized.mlaUseOutputGate || Boolean(normalized.useGatedAttn),
+  };
+}
+
+function effectiveAttentionConfig(normalized, attentionKind, layerIndex = 0) {
+  if (attentionKind === "qsa") {
+    const eff = hybridMlaNormalized(normalized);
+    if ((eff.kvLoraRank || 0) > 0) {
+      const qkDim = (eff.qkNopeHeadDim || 0) + (eff.qkRopeHeadDim || 0);
+      if (qkDim > 0 && eff.headDim !== qkDim) return { ...eff, headDim: qkDim };
+    }
+    return eff;
+  }
+  if (attentionKind === "mla") {
+    const layerType = String(normalized.textConfig?.layer_types?.[layerIndex] || normalized.raw?.layer_types?.[layerIndex] || "").toLowerCase();
+    const isSliding = layerType.includes("sliding");
+    let eff = isSliding && normalized.swaAttentionHeads
+      ? { ...normalized, attentionHeads: normalized.swaAttentionHeads, kvHeads: normalized.swaAttentionHeads }
+      : normalized;
+    const qkDim = (eff.qkNopeHeadDim || 0) + (eff.qkRopeHeadDim || 0);
+    if (qkDim > 0 && eff.headDim !== qkDim) eff = { ...eff, headDim: qkDim };
+    return eff;
+  }
+  return normalized;
+}
 const ATTENTION_COMPONENTS = [
   {
     kind: "linear",
@@ -16,6 +55,16 @@ const ATTENTION_COMPONENTS = [
       const mode = recipeLinearAttentionMode(normalized);
       if (mode === "qwen3_5" || mode === "qwen4_exp") {
         return [["qkv_projection", "qkvz_split"], ["qkvz_split", "short_conv"], ["qkvz_split", "output_gate_norm"], ["beta_projection", "state_update"], ["decay_projection", "state_update"], ["short_conv", "state_update"], ["state_update", "output_gate_norm"], ["output_gate_norm", "out_proj"]];
+      }
+      if (mode === "bailing_kda") {
+        return [
+          ["qkv_projection", "short_conv"],
+          ["qkv_projection", "state_update"],
+          ["qkv_projection", "output_gate_norm"],
+          ["short_conv", "state_update"],
+          ["state_update", "output_gate_norm"],
+          ["output_gate_norm", "out_proj"],
+        ];
       }
       if (mode === "kimi_k3" || mode === "glm5_next") {
         const lowRankGate = mode === "glm5_next";
@@ -66,22 +115,50 @@ const ATTENTION_COMPONENTS = [
   },
   {
     kind: "qsa",
-    ops: (id, normalized, layerIndex) => qsaAttentionOperatorSpecs(id, normalized, layerIndex),
-    edges: (normalized, layerIndex = 0, id) => {
+    ops: (id, normalized, layerIndex, _kind, opts) => qsaAttentionOperatorSpecs(id, normalized, layerIndex, opts),
+    edges: (normalized, layerIndex = 0, id, opts = {}) => {
+      const effective = normalized;
       // DSA over MLA：有 kv_lora_rank。逐头 QSA：没有。
-      if ((normalized.kvLoraRank || 0) > 0) {
-        const shared = isIndexShareConfig(normalized) && indexerScheduleOf(normalized)?.[layerIndex] === "reuse";
-        const paths = mlaPaths(normalized);
+      if ((effective.kvLoraRank || 0) > 0) {
+        const isLoopReplay = (opts.loopCycle || 0) > 0;
+        const loopSwaWindow = isLoopReplay ? (effective.loopSwaWindow || 0) : 0;
+        const schedule = opts.indexerSchedule || indexerScheduleOf(effective);
+        const shared = isLoopReplay || (isIndexShareConfig(effective) && schedule?.[layerIndex] === "reuse");
+        const paths = mlaPaths(effective);
         const common = [
           ["q_a_proj", paths.qNorm], [paths.qNorm, "q_b_proj"], [paths.kvProjection, "kv_split"],
-          ["kv_split", paths.kvNorm], [paths.kvNorm, "kv_b_proj"], ["q_b_proj", "rope"],
-          ["kv_b_proj", "rope"],
+          ["kv_split", paths.kvNorm], [paths.kvNorm, "kv_b_proj"],
+          ...(effective.mlaUseNope
+            ? [["q_b_proj", "sparse_attention"], ["kv_b_proj", "sparse_attention"], ["kv_split", "sparse_attention"]]
+            : [["q_b_proj", "rope"], ["kv_b_proj", "rope"]]),
         ];
+        const ropeToSparse = effective.mlaUseNope ? [] : [["rope", "sparse_attention"]];
+        const twoBank = loopSwaWindow > 0
+          ? [
+              [effective.mlaUseNope ? "q_b_proj" : "rope", "local_swa_attention"],
+              ["sparse_attention", "bank_merge"],
+              ["local_swa_attention", "bank_merge"],
+            ]
+          : [];
+        const preOutputSource = loopSwaWindow > 0 ? "bank_merge" : "sparse_attention";
+        const hasOutputGate = Boolean(effective.mlaUseOutputGate || effective.mlaGateGranularity || effective.useGatedAttn);
+        const oProjName = paths.oProj || "o_proj";
+        const gateName = paths.gateProj || "g_proj";
+        const tail = hasOutputGate
+          ? [
+              ...(effective.gatedAttnUseQLora ? [[paths.qNorm, gateName]] : []),
+              [gateName, "output_gate"],
+              [preOutputSource, "output_gate"],
+              ["output_gate", oProjName],
+            ]
+          : [[preOutputSource, oProjName]];
         return shared
-          ? [...common, ["rope", "sparse_attention"], ["index_reuse", "sparse_attention"], ["sparse_attention", "o_proj"]]
+          ? [...common, ...ropeToSparse, ["index_reuse", "sparse_attention"], ...twoBank, ...tail]
           : [...common, [paths.qNorm, "wq_b"], ["wq_b", "indexer"],
-            ["wk", "k_norm"], ["k_norm", "indexer"], ["weights_proj", "indexer"],
-            ["indexer", "sparse_attention"], ["rope", "sparse_attention"], ["sparse_attention", "o_proj"]];
+            ["wk", "k_norm"], ["k_norm", "indexer"],
+            ...(effective.dsaIndexWeightedPooling ? [["wk_gate", "indexer"]] : []),
+            ["weights_proj", "indexer"],
+            ["indexer", "sparse_attention"], ...ropeToSparse, ...twoBank, ...tail];
       }
       if (recipeLinearAttentionMode(normalized) === "qwen4_exp" || normalized.qsaIndexerHeads) {
         return [["q_proj", "q_gate_split"], ["q_gate_split", "q_norm"], ["q_gate_split", "output_gate"],
@@ -107,7 +184,15 @@ const ATTENTION_COMPONENTS = [
       const e = [
         ["fused_wqa_wkv", "qkv_split"], ["qkv_split", "q_norm"], ["qkv_split", "kv_norm"],
         ["q_norm", "q_proj"], ["q_proj", "rope"], ["kv_norm", "rope"],
-        ["rope", "attention"], ["attention", "inverse_rope"], ["inverse_rope", "wo_a"], ["wo_a", "wo_b"],
+        ["rope", "attention"], ["attention", "inverse_rope"], ["inverse_rope", "wo_a"],
+        ...(normalized.useGatedAttn
+          ? [
+              ...(normalized.gatedAttnUseQLora ? [["q_norm", "gate_proj"]] : []),
+              ["wo_a", "output_gate"],
+              ["gate_proj", "output_gate"],
+              ["output_gate", "wo_b"],
+            ]
+          : [["wo_a", "wo_b"]]),
       ];
       // 压缩 KV：compressor 是包含投影、窗口压缩、norm/rope 的复合前向；
       // norm.weight 在 fused kernel 内应用，不是 compressor 输出之后的第二次归一化。
@@ -132,9 +217,25 @@ const ATTENTION_COMPONENTS = [
   },
   {
     kind: "mla",
-    ops: (id, normalized) => mlaAttentionOperatorSpecs(id, normalized),
+    ops: (id, normalized, layerIndex, _kind, opts = {}) => {
+      const layerType = String(normalized.textConfig?.layer_types?.[layerIndex] || normalized.raw?.layer_types?.[layerIndex] || "").toLowerCase();
+      const isSliding = layerType.includes("sliding");
+      const swa = opts.slidingWindow ?? (isSliding ? (normalized.slidingWindow || 0) : 0);
+      const specs = mlaAttentionOperatorSpecs(id, normalized, { slidingWindow: swa });
+      if (isSliding && normalized.swaAttentionHeads) {
+        const sdpa = specs.find((spec) => spec.attributes?.operator_id === "sdpa_attention");
+        if (sdpa) {
+          sdpa.attributes.num_attention_heads = normalized.swaAttentionHeads;
+          for (const child of sdpa.children || []) {
+            child.attributes.num_attention_heads = normalized.swaAttentionHeads;
+          }
+        }
+      }
+      return specs;
+    },
     edges: (normalized) => {
       const paths = mlaPaths(normalized);
+      const gateName = paths.gateProj || "g_proj";
       const compressedQuery = normalized.qLoraRank != null;
       return [
         ...(compressedQuery ? [["q_a_proj", paths.qNorm], [paths.qNorm, "q_b_proj"]] : []),
@@ -143,7 +244,7 @@ const ATTENTION_COMPONENTS = [
           ? [[compressedQuery ? "q_b_proj" : "q_proj", "sdpa"], ["kv_b_proj", "sdpa"], ["kv_split", "sdpa"]]
           : [[compressedQuery ? "q_b_proj" : "q_proj", "rope"], ["kv_b_proj", "rope"], ["rope", "sdpa"]]),
         ...(normalized.mlaUseOutputGate
-          ? [["g_proj", "output_gate"], ["sdpa", "output_gate"], ["output_gate", "o_proj"]]
+          ? [[gateName, "output_gate"], ["sdpa", "output_gate"], ["output_gate", "o_proj"]]
           : [["sdpa", "o_proj"]]),
       ];
     },
@@ -167,29 +268,33 @@ function matchAttentionComponent(kind, normalized) {
     && (!entry.match || entry.match(normalized)));
 }
 
-export function attentionModule(id, normalized, attentionKind, layerIndex = 0) {
-  const shapes = tensorShapes(normalized);
-  const dims = tensorDims(normalized);
-  const component = matchAttentionComponent(attentionKind, normalized);
+export function attentionModule(id, normalized, attentionKind, layerIndex = 0, opts = {}) {
+  const effective = effectiveAttentionConfig(normalized, attentionKind, layerIndex);
+  const shapes = tensorShapes(effective);
+  const dims = tensorDims(effective);
+  const component = matchAttentionComponent(attentionKind, effective);
   // 调度 kind "qsa" 在有 kv_lora 时是 DSA over MLA，模块标注跟叶口径对齐。
-  const moduleKind = attentionKind === "qsa" && (normalized.kvLoraRank || 0) > 0
+  const moduleKind = attentionKind === "qsa" && (effective.kvLoraRank || 0) > 0
     ? "dsa_sparse_mla"
     : attentionKind;
   const displayName = component.name
     ? component.name(attentionKind)
     : `${attentionKind.toUpperCase()} Attention`;
-  const children = component.ops(id, normalized, layerIndex, attentionKind);
-  const declaredEdges = component.edges(normalized, layerIndex, id);
+  const children = component.ops(id, effective, layerIndex, attentionKind, opts);
+  const declaredEdges = component.edges(effective, layerIndex, id, opts);
   const edgeRelations = [];
-  if (attentionKind === "mla" && normalized.mlaUseNope) {
+  if ((attentionKind === "mla" || moduleKind === "dsa_sparse_mla") && effective.mlaUseNope) {
+    const target = moduleKind === "dsa_sparse_mla" ? "sparse_attention" : "sdpa";
     edgeRelations.push(
-      { from: "kv_split", to: "sdpa", label: "shared key channels (NoPE)" },
-      { from: "kv_b_proj", to: "sdpa", label: "content K, V" },
+      { from: "kv_split", to: target, label: "shared key channels (NoPE)" },
+      { from: "kv_b_proj", to: target, label: "content K, V" },
     );
   }
-  if (attentionKind === "mla" && normalized.mlaUseOutputGate) {
-    edgeRelations.push({ from: "g_proj", to: "output_gate", label: "gate logits" },
-      { from: "sdpa", to: "output_gate", label: "attention output" });
+  if ((attentionKind === "mla" || moduleKind === "dsa_sparse_mla") && (effective.mlaUseOutputGate || effective.mlaGateGranularity || effective.useGatedAttn)) {
+    const source = moduleKind === "dsa_sparse_mla" ? "sparse_attention" : "sdpa";
+    const gateName = mlaPaths(effective).gateProj || "g_proj";
+    edgeRelations.push({ from: gateName, to: "output_gate", label: "gate logits" },
+      { from: source, to: "output_gate", label: "attention output" });
   }
   if (Array.isArray(declaredEdges)) {
     if (declaredEdges.some(([from, to]) => from === "qkvz_split" && to === "short_conv")) {
@@ -210,14 +315,18 @@ export function attentionModule(id, normalized, attentionKind, layerIndex = 0) {
     displayName,
     "attention",
     {
-      class: hfNamedClass(normalized, "attentionClass", "Attention", "Attention", { kind: attentionKind }),
+      class: hfNamedClass(effective, "attentionClass", "Attention", "Attention", { kind: attentionKind }),
       attention_kind: moduleKind,
-      model_variant: normalized.modelType,
-      ...(attentionKind === "mla" ? { position_encoding: normalized.mlaUseNope ? "none" : "rope" } : {}),
-      hidden_size: normalized.hiddenSize,
-      num_attention_heads: normalized.attentionHeads,
-      num_key_value_heads: normalized.kvHeads,
-      compress_ratio: attentionKind === "dsv4" ? normalized.compressRatios?.[layerIndex] : undefined,
+      model_variant: effective.modelType,
+      ...(attentionKind === "mla" || (moduleKind === "dsa_sparse_mla" && effective.mlaUseNope)
+        ? { position_encoding: effective.mlaUseNope ? "none" : "rope" }
+        : {}),
+      hidden_size: effective.hiddenSize,
+      num_attention_heads: effective.attentionHeads,
+      num_key_value_heads: effective.kvHeads,
+      head_dim: effective.headDim,
+      value_head_dim: effective.valueHeadDim,
+      compress_ratio: attentionKind === "dsv4" ? effective.compressRatios?.[layerIndex] : undefined,
       attention_variant: attentionKind === "dsv4" ? "deepseek_v4" : undefined,
       ...shapeFlow(shapes.hidden, shapes.hidden, {
         query_shape: shapes.attentionQuery,

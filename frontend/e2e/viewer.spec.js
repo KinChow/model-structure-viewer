@@ -60,15 +60,41 @@ test("内置模型以 React Flow 图打开并保留成本交互", async ({ page 
   expect(overflow.width).toBeLessThanOrEqual(overflow.viewport + 1);
 });
 
-test("GLM-5.4 展示 checkpoint 骨架，运行成本不可用", async ({ page }) => {
+test("GLM-5.4 展示 Loop Transformer 模板数据流和可计算成本", async ({ page }) => {
   await openBuiltin(page, "zai-org/GLM-5.4");
   await expect(page.locator(".react-flow-diagram")).toHaveAttribute("data-graph-version", "2");
-  await expect(page.locator(".rf-node-title").filter({ hasText: "loop_region_gate_1_0" })).toBeVisible();
-  await expect(page.getByText(t("zh", "cost.diag.skeletonBanner"), { exact: true })).toBeVisible();
-  await expect(page.locator(".diagnostics-meta").first()).toContainText("118980 张量");
+  await expect(page.locator(".rf-node-title").filter({ hasText: "Loop Decoder Layers" })).toBeVisible();
+  await expect(page.locator('path[data-evidence="declared"]').first()).toHaveCount(1);
   await expect(page.locator("[data-unsupported]")).toHaveCount(0);
-  await expect(page.locator('path[data-evidence="declared"]')).toHaveCount(0);
-  await expect(page.locator(".detail-answer-bar, .detail-cost-toggle, #detail-cost-panel, .diagram-lens-status, .lens-coverage")).toHaveCount(0);
+  await expect(page.locator(".detail-answer-bar")).toBeVisible();
+  await page.locator(".detail-cost-toggle > button").click();
+  const cost = page.locator(".cost-summary");
+  await expect(cost.getByText("MACs / forward", { exact: false })).toBeVisible();
+  await expect(cost.locator(".cost-metrics [data-bound]")).toHaveAttribute("data-bound", /^(compute|matrix|memory|communication|vector|sfu)$/);
+  // Concrete cost sanity: numeric VRAM / MACs rendered without NaN or undefined.
+  await expect(cost).toContainText(/\d+(\.\d+)?\s*(GB|TB|MB)/);
+  await expect(cost).not.toContainText(/NaN|undefined|\[object Object\]/);
+});
+
+test("新适配家族（Kimi-K3.1 / Ling-3.3 / Hy4.1-INT4 / ERNIE-5.5）展示完整前向图与可计算成本", async ({ page }) => {
+  for (const modelId of [
+    "moonshotai/Kimi-K3.1-Pro",
+    "inclusionAI/Ling-3.3-flash",
+    "tencent/Hy4.1-flash-INT4",
+    "baidu/ERNIE-5.5-Flash-Preview",
+  ]) {
+    await openBuiltin(page, modelId);
+    await expect(page.locator(".react-flow-diagram")).toHaveAttribute("data-graph-version", "2");
+    await expect(page.locator('path[data-evidence="declared"]').first()).toHaveCount(1);
+    await expect(page.locator("[data-unsupported]")).toHaveCount(0);
+    await expect(page.locator(".detail-answer-bar")).toBeVisible();
+    await page.locator(".detail-cost-toggle > button").click();
+    const cost = page.locator(".cost-summary");
+    await expect(cost.getByText("MACs / forward", { exact: false })).toBeVisible();
+    await expect(cost).toContainText(/\d+(\.\d+)?\s*(GB|TB|MB)/);
+    await expect(cost).not.toContainText(/NaN|undefined|\[object Object\]/);
+    await page.getByRole("button", { name: /Model Structure Viewer v/ }).click();
+  }
 });
 
 test("Qwen4-35B-A3B 展示模板数据流和可计算成本", async ({ page }) => {

@@ -3,11 +3,7 @@
 import { evaluateDecomposition } from "./atoms.js";
 import { linearAtomSteps, rmsnormAtomSteps, sparseLeafAttentionCounts } from "./counts.js";
 
-// Sum floor(t/r), t=1..n. Closed form avoids work proportional to a million-token context.
-function completeBlockPrefix(n, r) {
-  const m = Math.floor(n / r);
-  return r * m * (m - 1) / 2 + m * (n % r + 1);
-}
+import { completeBlockPrefix } from "./counts.js";
 
 export function qsaGeometry({ keyTokens = 1, queryTokens = keyTokens, batch = 1, phase = "prefill", pool = 4, budget = 2048 } = {}) {
   const r = Math.max(1, pool);

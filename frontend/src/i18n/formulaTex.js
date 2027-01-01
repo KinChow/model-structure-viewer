@@ -63,6 +63,8 @@ export const FORMULA_TEX = {
   dsv4_swa_attention: "O = \\operatorname{softmax}\\!\\left(\\dfrac{QK_{t-w:t}^{\\top}}{\\sqrt{d}}\\right) V_{t-w:t}",
   dsv4_compressed_attention: "O = \\operatorname{softmax}\\!\\left(\\dfrac{Q C_{KV}^{\\top}}{\\sqrt{d}}\\right) C_{KV}",
   engram_gate: "g = \\sigma(\\operatorname{sign}(d) \\cdot \\sqrt{|d|}),\\quad d = \\Big(\\sum_c h_c \\cdot w_c \\cdot k_c\\Big) \\cdot \\text{rstd} \\cdot \\text{dim}^{-1/2};\\quad h' = h + g \\cdot v",
+  loop_region_gate: "x_{k+1} = x_k + \\sigma(W x_k + b) \\cdot (z_k - x_k)",
+  lse_merge: "O = \\operatorname{merge\\_lse}(O_1, \\text{lse}_1, O_2, \\text{lse}_2)",
 };
 
 /** 返回 operator_id 的 LaTeX；未登记返回 null（调用方回退到 ASCII code 展示）。 */

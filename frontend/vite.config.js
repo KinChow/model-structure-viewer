@@ -65,10 +65,33 @@ function modelsStaticPlugin() {
   };
 }
 
+// Static deployment has no Model Explorer extension service. Keep this
+// version-checked change local to the emitted asset, never mutate node_modules.
+function offlineExplorer() {
+  const fileName = "model-explorer-0.2.0.js";
+  const original = fs.readFileSync(path.join(__dirname,
+    "node_modules/ai-edge-model-explorer-visualizer/dist/main_browser.js"), "utf8");
+  const probe = "yield this.getExtensionsForExternal()";
+  if (original.split(probe).length !== 2) throw new Error("Review Model Explorer offline extension discovery");
+  const source = "// MSV offline build: extension discovery disabled.\n" + original.replace(probe, "[]");
+  return {
+    name: "offline-model-explorer",
+    configureServer(server) {
+      server.middlewares.use("/" + fileName, (_req, res) => {
+        res.setHeader("Content-Type", "text/javascript");
+        res.end(source);
+      });
+    },
+    generateBundle() {
+      this.emitFile({ type: "asset", fileName, source });
+    },
+  };
+}
+
 export default defineConfig({
   // 相对 base：静态部署（GitHub Pages 子路径等）下资源可解析
   base: "./",
-  plugins: [react(), modelsStaticPlugin()],
+  plugins: [react(), modelsStaticPlugin(), offlineExplorer()],
   // The worker is first imported after a model opens. Prebundle its
   // dependency with the app so discovery cannot reload the canvas.
   optimizeDeps: { include: ["elkjs/lib/elk-worker.min.js"] },

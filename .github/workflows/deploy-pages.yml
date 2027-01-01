@@ -40,7 +40,7 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -e '.[test]' coverage
-      - run: coverage run --branch --source=src/model_structure_viewer -m pytest -q
+      - run: python -m coverage run --branch --source=src/model_structure_viewer -m pytest -p scripts.audit_interfaces -q
       - run: coverage report -m --fail-under=90
       - run: python scripts/check_python_coverage.py --min-stmt 95 --min-branch 90
 
@@ -61,6 +61,7 @@ jobs:
       - run: npm run verify:models
       - run: npm run docs:check
       - run: npx playwright install --with-deps chromium
+      - run: node audit/ui.mjs
       - run: npm run test:e2e
       # E2E 失败时留存 Playwright 产物（trace / 截图 / error-context），
       # 否则 CI 只剩一行超时信息、无法定位（本仓库此前多次因此盲查）。

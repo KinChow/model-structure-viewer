@@ -31,7 +31,7 @@
 > `manifest` 表示模型目录含有 `evidence-manifest.json`。
 > `release_time` 取 catalog ISO 串的日期段，完整时刻见 `models/catalog.json`。
 
-## 模型台账（69 个内置模型，按 model_id 码元序）
+## 模型台账（75 个内置模型，按 model_id 码元序）
 
 | 模型 ID | family（model_type） | architectures[0] | 参数量级 | 证据库 | release_time |
 |---|---|---|---|---|---|
@@ -72,6 +72,9 @@
 | `Qwen/Qwen3.8-Flash-Next-FP8` | `qwen4_exp` | `Qwen4ExpForConditionalGeneration` | 179,999,855,984（180.0B） | 有 | 2026-08-24 |
 | `Qwen/Qwen4-35B-A3B` | `qwen4_moe` | `Qwen4MoeForConditionalGeneration` | 56,823,177,840（56.8B） | 有 | 2026-12-03 |
 | `Qwen/Qwen4-35B-A3B-FP8` | `qwen4_moe` | `Qwen4MoeForConditionalGeneration` | 56,823,177,840（56.8B） | 有 | 2026-12-03 |
+| `baidu/ERNIE-5.5-Flash-Preview` | `ernie5_5_moe` | `Ernie5_5_MoeForCausalLM` | 299,558,976,185（299.6B） | 有 | 2026-11-23 |
+| `baidu/ERNIE-5.5-Flash-Preview-BF16` | `ernie5_5_moe` | `Ernie5_5_MoeForCausalLM` | 299,558,976,185（299.6B） | 有 | 2026-11-23 |
+| `baidu/ERNIE-5.5-Flash-Preview-FP8` | `ernie5_5_moe` | `Ernie5_5_MoeForCausalLM` | 299,558,976,185（299.6B） | 有 | 2026-11-23 |
 | `deepseek-ai/DeepSeek-R1` | `deepseek_v3` | `DeepseekV3ForCausalLM` | 684,489,845,504（684.5B） | 有 | 2025-01-20 |
 | `deepseek-ai/DeepSeek-V3.1` | `deepseek_v3` | `DeepseekV3ForCausalLM` | 684,489,845,504（684.5B） | 有 | 2025-08-21 |
 | `deepseek-ai/DeepSeek-V3.2` | `deepseek_v32` | `DeepseekV32ForCausalLM` | 685,355,329,792（685.4B） | 有 | 2025-12-01 |
@@ -83,6 +86,7 @@
 | `deepseek-ai/DeepSeek-V4.1-Flash` | `deepseek_v41` | `DeepseekV41ForCausalLM` | 763,234,117,335（763.2B） | 有 | 2026-09-10 |
 | `deepseek-ai/DeepSeek-V4.1-Flash-1017` | `deepseek_v41` | `DeepseekV41ForCausalLM` | 763,234,117,335（763.2B） | 有 | 2026-10-17 |
 | `deepseek-ai/DeepSeek-V4.1-Flash-1214` | `deepseek_v41` | `DeepseekV41ForCausalLM` | 763,234,117,335（763.2B） | 有 | 2026-12-12 |
+| `inclusionAI/Ling-3.3-flash` | `bailing_moe_v3_vl` | `BailingMoeV3VLForConditionalGeneration` | 564,465,283,888（564.5B） | 有 | 2026-12-24 |
 | `moonshotai/Kimi-K2-Base` | `kimi_k2` | `DeepseekV3ForCausalLM` | 1,026,408,232,448（1.03T） | 有 | 2025-07-10 |
 | `moonshotai/Kimi-K2-Instruct` | `kimi_k2` | `DeepseekV3ForCausalLM` | 1,026,408,232,448（1.03T） | 有 | 2025-07-11 |
 | `moonshotai/Kimi-K2-Instruct-0905` | `kimi_k2` | `DeepseekV3ForCausalLM` | 1,026,408,232,448（1.03T） | 有 | 2025-09-04 |
@@ -91,7 +95,9 @@
 | `moonshotai/Kimi-K2.6` | `kimi_k25` | `KimiK25ForConditionalGeneration` | 1,026,879,040,128（1.03T） | 有 | 2026-04-17 |
 | `moonshotai/Kimi-K2.7-Code` | `kimi_k25` | `KimiK25ForConditionalGeneration` | 1,026,879,040,128（1.03T） | 有 | 2026-06-12 |
 | `moonshotai/Kimi-K3` | `kimi_k3` | `KimiK3ForConditionalGeneration` | 2,779,931,834,976（2.78T） | manifest | 2026-07-27 |
-| `moonshotai/Kimi-K3.1-Pro` | `kimi_k31` | `KimiK31ForConditionalGeneration` | 2,780,110,363,392（2.78T） | 检查点骨架 | 2026-11-02 |
+| `moonshotai/Kimi-K3.1-Pro` | `kimi_k31` | `KimiK31ForConditionalGeneration` | 2,780,110,361,184（2.78T） | 有 | 2026-11-02 |
+| `tencent/Hy4.1-flash` | `hy_v4_flash` | `HYV4FlashForConditionalGeneration` | 220,272,798,285（220.3B） | 有 | 2026-12-22 |
+| `tencent/Hy4.1-flash-INT4` | `hy_v4_flash` | `HYV4FlashForConditionalGeneration` | 220,643,994,189（220.6B） | 有 | 2026-12-22 |
 | `zai-org/GLM-4.7` | `glm4_moe` | `Glm4MoeForCausalLM` | 358,337,791,296（358.3B） | 有 | 2025-12-22 |
 | `zai-org/GLM-5` | `glm_moe_dsa` | `GlmMoeDsaForCausalLM` | 755,767,304,448（755.8B） | 有 | 2026-02-11 |
 | `zai-org/GLM-5.1` | `glm_moe_dsa` | `GlmMoeDsaForCausalLM` | 755,767,304,448（755.8B） | 有 | 2026-04-03 |
@@ -101,9 +107,9 @@
 | `zai-org/GLM-5.3-BF16` | `glm_moe_dsa` | `GlmMoeDsaForCausalLM` | 755,233,105,920（755.2B） | 有 | 2026-08-25 |
 | `zai-org/GLM-5.3-Flash` | `glm5_next` | `Glm5NextForConditionalGeneration` | 321,316,733,790（321.3B） | manifest | 2026-08-25 |
 | `zai-org/GLM-5.3-Flash-BF16` | `glm5_next` | `Glm5NextForConditionalGeneration` | 321,316,733,790（321.3B） | 有 | 2026-08-25 |
-| `zai-org/GLM-5.4` | `glm_loop` | `GlmLoopForConditionalGeneration` | 753,985,860,610（754.0B） | 检查点骨架 | 2026-12-01 |
-| `zai-org/GLM-5.4-BF16` | `glm_loop` | `GlmLoopForConditionalGeneration` | 753,985,860,610（754.0B） | 检查点骨架 | 2026-12-01 |
-| `zai-org/GLM-5.4-FP8` | `glm_loop` | `GlmLoopForConditionalGeneration` | 753,985,860,610（754.0B） | 检查点骨架 | 2026-12-01 |
+| `zai-org/GLM-5.4` | `glm_loop` | `GlmLoopForConditionalGeneration` | 753,985,860,610（754.0B） | 有 | 2026-12-01 |
+| `zai-org/GLM-5.4-BF16` | `glm_loop` | `GlmLoopForConditionalGeneration` | 753,985,860,610（754.0B） | 有 | 2026-12-01 |
+| `zai-org/GLM-5.4-FP8` | `glm_loop` | `GlmLoopForConditionalGeneration` | 753,985,860,610（754.0B） | 有 | 2026-12-01 |
 
 ## 按 architectures[0] 汇总（生成物）
 
@@ -113,19 +119,22 @@
 - `GlmMoeDsaForCausalLM`：6 个
 - `DeepseekV4ForCausalLM`：5 个
 - `DeepseekV41ForCausalLM`：3 个
+- `Ernie5_5_MoeForCausalLM`：3 个
 - `GlmLoopForConditionalGeneration`：3 个
 - `KimiK25ForConditionalGeneration`：3 个
 - `MiniMaxM3SparseForConditionalGeneration`：3 个
 - `Glm5NextForConditionalGeneration`：2 个
+- `HYV4FlashForConditionalGeneration`：2 个
 - `Qwen3_5MoeForCausalLM`：2 个
 - `Qwen4ExpForConditionalGeneration`：2 个
 - `Qwen4MoeForConditionalGeneration`：2 个
+- `BailingMoeV3VLForConditionalGeneration`：1 个
 - `DeepseekV32ForCausalLM`：1 个
 - `Glm4MoeForCausalLM`：1 个
 - `KimiK31ForConditionalGeneration`：1 个
 - `KimiK3ForConditionalGeneration`：1 个
 - `MiniMaxM2ForCausalLM`：1 个
 
-证据库 manifest（evidence-manifest.json）覆盖：**5 / 69**
+证据库 manifest（evidence-manifest.json）覆盖：**5 / 75**
 
 <!-- END GENERATED: models -->

@@ -20,7 +20,7 @@ import { recipeLinearAttentionMode } from "../../archs/index.js";
 // 路径正则全仓统一处（旧 compute.js/parallel.js 三种变体收敛于此）
 export const LAYER_INDEX_RE = /(?:^|\.)(?:layers|language_model|decoder)\.(\d+)(?:\.|$)/;
 export const ROUTED_EXPERT_RE = /(?:^|\.)(?<!shared_)(?:experts|expert_mlp)(?:\.|$)/;
-export const VISION_PATH_RE = /(?:^|\.)(?:visual|vision_tower|vision)(?:\.|$)/;
+export const VISION_PATH_RE = /(?:^|\.)(?:visual|vision_tower|vision|vit)(?:\.|$)/;
 
 export function isVisionPath(path) {
   return VISION_PATH_RE.test(String(path || ""));
@@ -144,7 +144,7 @@ function gatedDeltaStateCtx(config, options, bytesPerElement, modelKind = "", ge
   // qwen GDN：dt_bias 与 A_log 都是 num_v_heads → 2·heads
   // GLM5-Next / K3 KDA：A_log = num_heads、dt_bias = projection_size → heads + heads·valueDim
   // 判据来自节点 attributes.model_kind（模板声明，不是 model_type 子串）。
-  const kdaLayout = modelKind === "glm5_next" || modelKind === "kimi_k3";
+  const kdaLayout = modelKind === "glm5_next" || modelKind === "kimi_k3" || modelKind === "bailing_kda";
   return {
     batch: options.batch ?? 1,
     sequence: options.sequence ?? 1,
@@ -161,18 +161,35 @@ function gatedDeltaStateCtx(config, options, bytesPerElement, modelKind = "", ge
   };
 }
 
-function attentionKvCtx({ node, config, vision, kind, tokens, options, bytesPerElement }) {
-  const heads = vision ? config?.visionAttentionHeads || 0 : config?.attentionHeads || 0;
-  const headDim = vision ? config?.visionHeadDim || 0 : config?.headDim || 0;
-  const valueDim = vision ? headDim : config?.valueHeadDim || headDim;
+function attentionKvCtx({ node, config, vision, kind, tokens, options, bytesPerElement, phase }) {
+  const heads = vision
+    ? config?.visionAttentionHeads || 0
+    : (node?.attributes?.num_attention_heads ?? config?.attentionHeads ?? 0);
+  const headDim = vision
+    ? config?.visionHeadDim || 0
+    : (node?.attributes?.head_dim ?? config?.headDim ?? 0);
+  const valueDim = vision
+    ? headDim
+    : (node?.attributes?.value_head_dim ?? config?.valueHeadDim ?? headDim);
   const queryTokens = tokens;
-  const keyTokens = vision ? visionTokensForNode(node, config) : options.sequence || 1;
-  const latentShared = !vision && kind.includes("mla") && (config?.kvLoraRank || 0) > 0;
-  const kvHeads = vision ? heads : (latentShared ? 1 : (config?.kvHeads || heads));
-  const kReadWidth = latentShared ? (config?.kvLoraRank || 0) + (config?.qkRopeHeadDim || 0) : headDim;
-  const vReadWidth = latentShared ? (config?.kvLoraRank || 0) : valueDim;
-  return { heads, headDim, valueDim, queryTokens, keyTokens, latentShared, kvHeads, kReadWidth, vReadWidth, bytesPerElement,
-    causal: node?.attributes?.attention_mask_kind !== "bidirectional" };
+  const batch = options.batch ?? 1;
+  const prefixTokens = options.prefix ?? options.prefixTokens ?? null;
+  const rawKeyTokens = vision
+    ? visionTokensForNode(node, config)
+    : (prefixTokens != null ? prefixTokens + (phase === "decode" ? 1 : (options.sequence || 1)) : (options.sequence || 1));
+  const windowSize = Number(node?.attributes?.sliding_window);
+  const window = !vision && Number.isFinite(windowSize) && windowSize > 0 ? windowSize : null;
+  const kvLoraRank = node?.attributes?.kv_lora_rank ?? config?.kvLoraRank ?? 0;
+  const qkRopeHeadDim = node?.attributes?.qk_rope_head_dim ?? config?.qkRopeHeadDim ?? 0;
+  const latentShared = !vision && kind.includes("mla") && kvLoraRank > 0;
+  const kvHeads = vision ? heads : (latentShared ? 1 : (node?.attributes?.num_key_value_heads ?? config?.kvHeads ?? heads));
+  const kReadWidth = latentShared ? kvLoraRank + qkRopeHeadDim : headDim;
+  const vReadWidth = latentShared ? kvLoraRank : valueDim;
+  return {
+    heads, headDim, valueDim, queryTokens, keyTokens: rawKeyTokens, batch, window, prefixTokens,
+    latentShared, kvHeads, kReadWidth, vReadWidth, bytesPerElement,
+    causal: node?.attributes?.attention_mask_kind !== "bidirectional",
+  };
 }
 // ---------- 旧链镜像结束 ----------
 const FROM_NODE = {
@@ -203,57 +220,68 @@ const FROM_NODE = {
             : patterns.scores.some((pattern) => shapeMatchesPattern(output, pattern)) ? "scores"
             : null;
           if (!part) return null;
-          return { part, phase, ...attentionKvCtx({ node, config, vision, kind, tokens, options, bytesPerElement }) };
+          return { part, phase, ...attentionKvCtx({ node, config, vision, kind, tokens, options, bytesPerElement, phase }) };
   },
   sdpa_attention: ({ node, config, options, bytesPerElement, kind, vision, tokens, phase }) => ({
-          phase, ...attentionKvCtx({ node, config, vision, kind, tokens, options, bytesPerElement }),
+          phase, ...attentionKvCtx({ node, config, vision, kind, tokens, options, bytesPerElement, phase }),
   }),
-  qsa_sparse_attention: ({ config, options, bytesPerElement, operatorId, kind, vision, tokens, phase }) => {
-          const heads = vision ? config?.visionAttentionHeads || 0 : config?.attentionHeads || 0;
-          const headDim = vision ? config?.visionHeadDim || 0 : config?.headDim || 0;
-          const valueDim = vision ? headDim : config?.valueHeadDim || headDim;
-          const keyTokens = vision ? config?.visionTokens || 1 : options.sequence || 1;
+  qsa_sparse_attention: ({ node, config, options, bytesPerElement, operatorId, kind, vision, tokens, phase }) => {
+          const heads = vision ? config?.visionAttentionHeads || 0 : (node?.attributes?.num_attention_heads ?? config?.attentionHeads ?? 0);
+          const headDim = vision ? config?.visionHeadDim || 0 : (node?.attributes?.head_dim ?? config?.headDim ?? 0);
+          const valueDim = vision ? headDim : (node?.attributes?.value_head_dim ?? config?.valueHeadDim ?? headDim);
+          const batch = options.batch ?? 1;
+          const prefixTokens = options.prefix ?? options.prefixTokens ?? null;
+          const keyTokens = vision
+            ? config?.visionTokens || 1
+            : (prefixTokens != null ? prefixTokens + (phase === "decode" ? 1 : (options.sequence || 1)) : (options.sequence || 1));
           const budget = (operatorId === "qsa_sparse_attention"
             ? config?.qsaIndexerBudget
-            : config?.dsaIndexTopk) ?? keyTokens;
+            : (node?.attributes?.selected_tokens ?? config?.dsaIndexTopk)) ?? keyTokens;
           const blockSize = operatorId === "qsa_sparse_attention"
             ? Math.max(Number(config?.qsaIndexerCompressRatio || 1), 1)
-            : 1;
+            : Math.max(Number(node?.attributes?.block_size || config?.dsaIndexCompressRatio || 1), 1);
           const effectiveBudget = budget || keyTokens;
           const blockBudget = Math.floor(effectiveBudget / blockSize);
           const completeBlocks = Math.floor(keyTokens / blockSize);
           const selectedBlocks = Math.min(blockBudget, completeBlocks);
           const tailTokens = keyTokens - completeBlocks * blockSize;
-          const selected = operatorId === "qsa_sparse_attention"
+          const selected = blockSize > 1
             ? Math.min(keyTokens, selectedBlocks * blockSize + tailTokens)
             : Math.min(keyTokens, effectiveBudget);
-          const latentRead = kind !== "qsa" && (config?.kvLoraRank || 0) > 0;
-          const kvHeads = latentRead ? 1 : config?.kvHeads || heads;
-          const kWidth = latentRead ? (config?.kvLoraRank || 0) + (config?.qkRopeHeadDim || 0) : headDim;
-          const vWidth = latentRead ? (config?.kvLoraRank || 0) : valueDim;
+          const kvLoraRank = node?.attributes?.kv_lora_rank ?? config?.kvLoraRank ?? 0;
+          const qkRopeHeadDim = node?.attributes?.qk_rope_head_dim ?? config?.qkRopeHeadDim ?? 0;
+          const latentRead = kind !== "qsa" && kvLoraRank > 0;
+          const kvHeads = latentRead ? 1 : (node?.attributes?.num_key_value_heads ?? config?.kvHeads ?? heads);
+          const kWidth = latentRead ? kvLoraRank + qkRopeHeadDim : headDim;
+          const vWidth = latentRead ? kvLoraRank : valueDim;
           const kvWrite = latentRead || kind === "dsv4_sparse_mla"
             ? 0
             : kvHeads * tokens * (headDim + valueDim);
           const dsv4Window = kind === "dsv4_sparse_mla"
-            ? kvHeads * Math.min(options.sequence || 1, config?.slidingWindow || 128) * headDim
+            ? batch * kvHeads * Math.min(keyTokens, config?.slidingWindow || 128) * headDim
             : 0;
           return {
             heads, tokens, selected, selectedBlocks, tailTokens, blockSize, headDim, valueDim, bytesPerElement,
             kvHeads, kWidth, vWidth, latentRead, kvWrite, dsv4Window, phase,
-            queryTokens: tokens, keyTokens, budget: effectiveBudget, pool: blockSize, batch: options.batch ?? 1,
+            queryTokens: tokens, keyTokens, budget: effectiveBudget, pool: blockSize, batch, prefixTokens,
           };
   },
   minimax_sparse_attention: ({ config, options, bytesPerElement, vision, tokens, phase }) => {
           const heads = vision ? config?.visionAttentionHeads || 0 : config?.attentionHeads || 0;
           const headDim = vision ? config?.visionHeadDim || 0 : config?.headDim || 0;
           const valueDim = vision ? headDim : config?.valueHeadDim || headDim;
-          const keyTokens = vision ? config?.visionTokens || 1 : options.sequence || 1;
+          const batch = options.batch ?? 1;
+          const prefixTokens = options.prefix ?? options.prefixTokens ?? null;
+          const keyTokens = vision
+            ? config?.visionTokens || 1
+            : (prefixTokens != null ? prefixTokens + (phase === "decode" ? 1 : (options.sequence || 1)) : (options.sequence || 1));
           const selectedTokens = config?.sparseTopkBlocks || 0;
           const size = config?.sparseBlockSize || 1;
-          const selected = Math.min(keyTokens, selectedTokens * size);
+          const budget = selectedTokens * size;
+          const selected = Math.min(keyTokens, budget);
           return {
             heads, tokens, selected, headDim, valueDim, bytesPerElement,
-            kvHeads: config?.kvHeads || heads, phase,
+            kvHeads: config?.kvHeads || heads, phase, batch, keyTokens, budget, prefixTokens,
           };
   },
   dsv4_swa_attention: ({ node, config, options, path, bytesPerElement, phase }) => {
@@ -262,6 +290,7 @@ const FROM_NODE = {
           return {
             batch: options.batch ?? 1,
             sequence: options.sequence ?? 1,
+            prefixTokens: options.prefix ?? options.prefixTokens ?? null,
             phase,
             ratio: config?.compressRatios?.[layerIndex] ?? 0,
             slidingWindow: config?.slidingWindow,
@@ -293,10 +322,21 @@ const FROM_NODE = {
           };
   },
   softmax: ({ node, config, options, bytesPerElement, vision, tokens, phase }) => {
-          const heads = vision ? config?.visionAttentionHeads || 0 : config?.attentionHeads || 0;
-          const keyTokens = vision ? visionTokensForNode(node, config) : options.sequence ?? 1;
-          return { elements: heads * scoredPairs({ phase, queryTokens: tokens, keyTokens,
-            causal: node?.attributes?.attention_mask_kind !== "bidirectional" }), bytesPerElement };
+          const heads = vision ? config?.visionAttentionHeads || 0 : (node?.attributes?.num_attention_heads ?? config?.attentionHeads ?? 0);
+          const batch = options.batch ?? 1;
+          const prefixTokens = options.prefix ?? options.prefixTokens ?? null;
+          const keyTokens = vision
+            ? visionTokensForNode(node, config)
+            : (prefixTokens != null ? prefixTokens + (phase === "decode" ? 1 : (options.sequence ?? 1)) : (options.sequence ?? 1));
+          const windowSize = Number(node?.attributes?.sliding_window);
+          const window = !vision && Number.isFinite(windowSize) && windowSize > 0 ? windowSize : null;
+          return {
+            elements: heads * scoredPairs({
+              phase, queryTokens: tokens, keyTokens, batch, window, prefixTokens,
+              causal: node?.attributes?.attention_mask_kind !== "bidirectional",
+            }),
+            bytesPerElement,
+          };
   },
   rope: ({ node, config, bytesPerElement, vision, tokens }) => {
           const factor = node?.attributes?.partial_rotary_factor ?? config?.partialRotaryFactor ?? 1;
@@ -324,9 +364,13 @@ const FROM_NODE = {
             tokens, hidden: staticWidth(node?.input_shape) || 0, bytesPerElement, gated: true,
             weightWidth: normWeightWidth(node?.input_shape) || undefined,
           }),
-  attention_output_gate: ({ node, bytesPerElement, tokens }) => ({
-    tokens, width: staticWidth(node?.output_shape) || 0, bytesPerElement,
-  }),
+  attention_output_gate: ({ node, bytesPerElement, tokens }) => {
+    const width = staticWidth(node?.output_shape) || 0;
+    const gateWidth = node?.attributes?.gate_granularity === "head_wise"
+      ? (node?.attributes?.gate_width ?? node?.attributes?.num_attention_heads ?? width)
+      : width;
+    return { tokens, width, gateWidth, bytesPerElement };
+  },
   vision_activation: ({ node, bytesPerElement, tokens }) => ({
     tokens, intermediate: staticWidth(node?.output_shape) || 0, bytesPerElement,
   }),
@@ -516,7 +560,7 @@ const FROM_NODE = {
           ropeDim: Math.min(config?.rotaryDim ?? 0, config?.qsaIndexerHeadDim ?? 0),
           batch: options.batch ?? 1,
           queryTokens: tokens,
-          keyTokens: options.sequence ?? 1,
+          keyTokens: indexSequence(options, phase),
           budget: config?.qsaIndexerBudget ?? 0,
           pool: config?.qsaIndexerCompressRatio ?? 1,
           poolStage: (config?.qsaIndexerCompressRatio ?? 1) > 1 ? "key" : "none",
@@ -525,10 +569,11 @@ const FROM_NODE = {
           b: bytesPerElement,
         }),
   dsa_indexer: ({ config, options, bytesPerElement, tokens, phase }) => ({
+          batch: options.batch ?? 1,
           heads: config?.dsaIndexHeads ?? 0,
           dim: config?.dsaIndexHeadDim ?? 0,
           queryTokens: tokens,
-          keyTokens: options.sequence ?? 1,
+          keyTokens: (options.prefix ?? options.prefixTokens ?? 0) + (options.prefix != null || options.prefixTokens != null ? (phase === "decode" ? 1 : (options.sequence ?? 1)) : (options.sequence ?? 1)),
           budget: config?.dsaIndexTopk ?? 0,
           pool: 1,
           poolStage: "none",
@@ -536,18 +581,28 @@ const FROM_NODE = {
           phase,
           b: bytesPerElement,
         }),
-  dsa_kpool_indexer: ({ config, options, bytesPerElement, tokens, phase }) => ({
-          heads: config?.dsaIndexHeads ?? 0,
-          dim: config?.dsaIndexHeadDim ?? 0,
-          queryTokens: tokens,
-          keyTokens: options.sequence ?? 1,
-          budget: config?.dsaIndexTopk ?? 0,
-          pool: config?.dsaIndexKpool ?? 1,
-          poolStage: "key",
-          perHeadWeights: true,
-          phase,
-          b: bytesPerElement,
-        }),
+  dsa_kpool_indexer: ({ node, config, options, bytesPerElement, tokens, phase }) => {
+          const prefixTokens = options.prefix ?? options.prefixTokens ?? null;
+          const keyTokens = prefixTokens != null
+            ? prefixTokens + (phase === "decode" ? 1 : (options.sequence ?? 1))
+            : (options.sequence ?? 1);
+          return {
+            batch: options.batch ?? 1,
+            heads: config?.dsaIndexHeads ?? 0,
+            dim: config?.dsaIndexHeadDim ?? 0,
+            queryTokens: tokens,
+            keyTokens,
+            budget: Number(node?.attributes?.budget ?? config?.dsaIndexTopk ?? 0),
+            pool: Number(node?.attributes?.index_kpool ?? config?.dsaIndexKpool ?? config?.dsaIndexCompressRatio ?? 1),
+            poolStage: "key",
+            perHeadWeights: true,
+            completeBlocksOnly: node?.attributes?.complete_blocks_only === true,
+            weightedPooling: node?.attributes?.weighted_pooling === true,
+            activationMinSequence: Number(node?.attributes?.activation_min_sequence ?? 0),
+            phase,
+            b: bytesPerElement,
+          };
+  },
   dsv4_indexer: ({ node, config, options, bytesPerElement, tokens, phase }) => ({
           batch: options.batch ?? 1,
           // Only the published nested V4 C4 indexer declares compressed
@@ -575,7 +630,8 @@ const FROM_NODE = {
           heads: config?.sparseIndexHeads || 0,
           dim: config?.sparseIndexDim || 0,
           queryTokens: tokens,
-          keyTokens: options.sequence ?? 1,
+          batch: options.batch ?? 1,
+          keyTokens: indexSequence(options, phase),
           // MSA boosts local blocks before TopK; local is included in the
           // configured TopK slots, not an additional selected block.
           budget: (config?.sparseTopkBlocks || 0) * (config?.sparseBlockSize || 1),
@@ -653,6 +709,17 @@ const FROM_NODE = {
     hidden: config?.hiddenSize || 0,
     bytesPerElement,
   }),
+  loop_region_gate: ({ node, config, bytesPerElement, tokens }) => ({
+    tokens,
+    hidden: staticWidth(node?.output_shape) || config?.hiddenSize || 0,
+    bytesPerElement,
+  }),
+  lse_merge: ({ node, config, bytesPerElement, tokens }) => {
+    const out = Array.isArray(node?.output_shape) ? node.output_shape : [];
+    const heads = node?.attributes?.num_attention_heads ?? (out.length >= 2 && out.at(-2) > 0 ? out.at(-2) : config?.attentionHeads || 1);
+    const valueDim = node?.attributes?.value_head_dim ?? (out.length >= 1 && out.at(-1) > 0 ? out.at(-1) : config?.valueHeadDim || config?.headDim || 1);
+    return { tokens, heads, valueDim, bytesPerElement };
+  },
 };
 
 FROM_NODE.dsa_sparse_mla = FROM_NODE.qsa_sparse_attention;
@@ -674,6 +741,9 @@ export function countsForNode(node, env = {}) {
   const { config, options = {}, path = "", bytesPerElement = 2 } = env;
   const operatorId = String(node?.attributes?.operator_id || "").toLowerCase();
   const type = String(node?.type || "").toLowerCase();
+  if (type === "checkpoint-gaps" || node?.attributes?.execution_role === "diagnostic") {
+    return { matrix: 0, vector: 0, sfu: 0, bytes: { weights: 0, actIn: 0, actOut: 0 } };
+  }
   const kind = String(node?.attributes?.attention_kind || "").toLowerCase();
   const vision = node?.attributes?.modality === "vision";
   const phase = options.phase ?? "prefill";
@@ -685,6 +755,16 @@ export function countsForNode(node, env = {}) {
   // per-step image schedule before it can be estimated.
   if (vision && phase === "decode") {
     return { matrix: 0, vector: 0, sfu: 0, bytes: { weights: 0, actIn: 0, actOut: 0 } };
+  }
+  const activationMinSeq = Number(node?.attributes?.activation_min_sequence);
+  if (!vision && Number.isFinite(activationMinSeq) && activationMinSeq > 0) {
+    const prefixTokens = options.prefix ?? options.prefixTokens ?? null;
+    const effectiveSeq = prefixTokens != null
+      ? prefixTokens + (phase === "decode" ? 1 : (options.sequence ?? 1))
+      : (options.sequence ?? 1);
+    if (effectiveSeq < activationMinSeq) {
+      return { matrix: 0, vector: 0, sfu: 0, bytes: { weights: 0, actIn: 0, actOut: 0 } };
+    }
   }
   const tokens = tokensFor({
     batch: options.batch ?? 1,
@@ -728,4 +808,10 @@ export function countsForNode(node, env = {}) {
 
 for (const [id, fn] of Object.entries(FROM_NODE)) {
   if (FORMULAS[id]) FORMULAS[id].fromNode = fn;
+}
+
+function indexSequence(options, phase) {
+  const prefix = options.prefix ?? options.prefixTokens;
+  return prefix == null ? options.sequence ?? 1
+    : prefix + (phase === "decode" ? 1 : options.sequence ?? 1);
 }

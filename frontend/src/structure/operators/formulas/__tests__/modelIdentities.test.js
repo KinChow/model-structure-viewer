@@ -218,9 +218,11 @@ test("N2-4 锚 1：weightMatrices 声明与叶 counts.bytes.weights 单源（容
       // V4 wo_a：权重是 grouped BMM [G·Ro, H/G]，counts.matrix 跟声明；
       // 激活流量仍按 grouped 输出，bytes.weights 对声明。
       if (/(^|\.)(hc_head|confidence_head)$/.test(String(node?.id || ""))) return;
+      const minSeq = Number(node?.attributes?.activation_min_sequence);
+      const evalSeq = Number.isFinite(minSeq) && minSeq > 2048 ? minSeq : 2048;
       const actions = countsForNode(node, {
         config: normalized,
-        options: { batch: 1, sequence: 2048, phase: "prefill" },
+        options: { batch: 1, sequence: evalSeq, phase: "prefill" },
         path: node?.id || "",
         bytesPerElement: B,
       });
@@ -232,7 +234,7 @@ test("N2-4 锚 1：weightMatrices 声明与叶 counts.bytes.weights 单源（容
       // 算子 compute counts 里单独建模（与 hc_head/confidence_head 同类：声明=驻留、counts=
       // 相位读量）。锚 1 只对账"会被算子读一遍"的权重矩阵，故从声明侧扣除这些驻留辅助组再比。
       // V4 compressor_ape now has its own execution owner: position_bias.
-      const RESIDENCY_AUX = new Set(["attn_sink", "router_correction_bias", "router_bias_vl"]);
+      const RESIDENCY_AUX = new Set(["attn_sink", "router_correction_bias", "router_bias_vl", "indexer_ape"]);
       const declaredBytes = declaration.reduce(
         (sum, group) => (group.param_dtype && RESIDENCY_AUX.has(group.param_dtype))
           ? sum
@@ -282,9 +284,11 @@ test("P2 护栏：带权重叶的 weightMatrices 声明覆盖（棘轮，只许�
     const raw = JSON.parse(fs.readFileSync(path.join(repoRoot, "models", entry.config_path), "utf8"));
     const { normalized, structure } = buildStructure(raw, entry.model_id);
     walkLeaves(treeView(structure), (node) => {
+      const minSeq = Number(node?.attributes?.activation_min_sequence);
+      const evalSeq = Number.isFinite(minSeq) && minSeq > 2048 ? minSeq : 2048;
       const actions = countsForNode(node, {
         config: normalized,
-        options: { batch: 1, sequence: 2048, phase: "prefill" },
+        options: { batch: 1, sequence: evalSeq, phase: "prefill" },
         path: node?.id || "",
         bytesPerElement: B,
       });
@@ -535,10 +539,14 @@ const SHAPE_EDGE_REGISTERED = new Map(Object.entries({
   "qkv_index_split -> index_k_norm": "slice",
   "kv_b_proj -> rope": "slice",
   // NoPE MLA: expanded content K/V and the unrotated shared-key slice
-  // independently enter SDPA. Explicit dimensions are checked in kimiMla.test.
+  // independently enter SDPA / sparse_attention. Explicit dimensions are checked in kimiMla/kimiK31 tests.
   "kv_b_proj -> sdpa": "slice",
   "kv_split -> sdpa": "concat",
+  "kv_b_proj -> sparse_attention": "slice",
+  "kv_split -> sparse_attention": "concat",
   "qkv_projection -> short_conv": "slice",
+  // Bailing KDA fused projection feeds beta/f gate slices directly into state_update.
+  "qkv_projection -> state_update": "slice",
   "compressor -> attention": "slice",
   // Kimi PatchMerger normalizes per patch, then groups spatial patches into
   // the wider merger input before its first projection.
@@ -559,6 +567,19 @@ const SHAPE_EDGE_REGISTERED = new Map(Object.entries({
   "k_norm -> indexer": "fused-in",
   // dsv4 C4 indexer 的逐头权重投影（weights_proj）汇入 indexer 融合父节点。
   "weights_proj -> indexer": "fused-in",
+  // Ling-3.3 CSA weighted-pool indexer gate projection feeds the fused indexer.
+  "wk_gate -> indexer": "fused-in",
+  // Ling-3.3 head-wise output gate ([B,T,heads]) broadcasts across [B,T,heads,v_dim].
+  "g_proj -> output_gate": "regroup",
+  // Hy4.1 vit.perceive 2x2 spatial patch regroup before proj.0 (1152 -> 4608).
+  "norm -> 0": "regroup",
+  // Hy4.1 DFly confidence head concatenates hidden (H) + draft features (rank).
+  "final_norm -> proj": "concat",
+  // Hy4.1 DFly logit correction concatenates embed_norm (H) + hidden_norm (H) -> 2H.
+  "embed_norm -> gate_proj": "concat",
+  "hidden_norm -> gate_proj": "concat",
+  "embed_norm -> up_proj": "concat",
+  "hidden_norm -> up_proj": "concat",
   // concat：多源拼成更宽的入
   "enorm -> eh_proj": "concat",
   "hnorm -> eh_proj": "concat",

@@ -132,6 +132,8 @@ function buildMiniMaxM27() {
 /** 路由专家声明字节的闭式独立推导（不读树）：moe 层数 × E × 3 × EH × EI × 2B。
  *  层调度与 expectedWeightBytes（modelIdentities）同口径：layerSchedule 缺省时
  *  均匀 MoE 模型按全 moe 回退。 */
+import { quantLinearWeightBytes, quantizationConfigOf } from "../quantBytes.js";
+
 function routedDeclaredBytes(normalized) {
   const experts = normalized.experts || 0;
   const schedule = layerScheduleOf(normalized)
@@ -139,6 +141,14 @@ function routedDeclaredBytes(normalized) {
   const moeLayers = schedule.filter((kind) => kind === "moe").length + (normalized.mtpModules || 0);
   const eh = normalized.routedExpertHiddenSize || normalized.hiddenSize;
   const ei = normalized.moeIntermediateSize || normalized.intermediateSize;
+  const quant = quantizationConfigOf(normalized);
+  if (quant) {
+    const gateUp = quantLinearWeightBytes({ out: ei, inn: eh, quant, path: "layers.0.mlp.experts.0.gate_proj" });
+    const down = quantLinearWeightBytes({ out: eh, inn: ei, quant, path: "layers.0.mlp.experts.0.down_proj" });
+    if (gateUp != null && down != null) {
+      return moeLayers * experts * (2 * gateUp + down);
+    }
+  }
   return moeLayers * experts * 3 * eh * ei * 2;
 }
 

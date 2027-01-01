@@ -4,7 +4,7 @@ import { operatorSpec, weightMatrixDecl } from "./operatorSpec.js";
 import { linearStateResidentDecl } from "./resident.js";
 
 // KDA 各模型变体的 linearAttentionMode 值即 canonicalKdaOperatorSpecs 的 modelKind
-const KDA_LINEAR_MODES = new Set(["kimi_k3", "kimi", "glm5_next", "qwen4_exp", "qwen3_5"]);
+const KDA_LINEAR_MODES = new Set(["kimi_k3", "kimi", "glm5_next", "qwen4_exp", "qwen3_5", "bailing_kda"]);
 
 export function linearAttentionOperatorSpecs(prefix, normalized) {
   const { shapes, dims } = shapesAndDims(normalized);
@@ -43,18 +43,23 @@ function canonicalKdaOperatorSpecs(prefix, normalized, modelKind) {
   const qkvShape = qwen
     ? `[batch, sequence, Q/K=${keyHeads}x${keyDim}, V=${valueHeads}x${valueDim}]`
     : `[batch, sequence, linear heads=${keyHeads}, head dimension=${keyDim}]`;
-  const fusedFlat = modelKind === "kimi_k3"
-    ? 4 * keyProjection + keyDim + keyHeads
-    : modelKind === "glm5_next"
-      ? 3 * keyProjection + keyHeads + 2 * keyDim
-      : qkvFlat;
-  const fusedShape = modelKind === "kimi_k3"
-    ? `[batch, sequence, fused qkvgfab=${fusedFlat}]`
-    : modelKind === "glm5_next"
-      ? `[batch, sequence, fused qkvbfg_a=${fusedFlat}]`
-      : qwen
-        ? `[batch, sequence, fused qkvz=${qkvFlat}]`
-        : qkvShape;
+  const bailingFullRank = modelKind === "bailing_kda";
+  const fusedFlat = bailingFullRank
+    ? 5 * keyProjection + keyHeads
+    : modelKind === "kimi_k3"
+      ? 4 * keyProjection + keyDim + keyHeads
+      : modelKind === "glm5_next"
+        ? 3 * keyProjection + keyHeads + 2 * keyDim
+        : qkvFlat;
+  const fusedShape = bailingFullRank
+    ? `[batch, sequence, fused qkvfgb=${fusedFlat}]`
+    : modelKind === "kimi_k3"
+      ? `[batch, sequence, fused qkvgfab=${fusedFlat}]`
+      : modelKind === "glm5_next"
+        ? `[batch, sequence, fused qkvbfg_a=${fusedFlat}]`
+        : qwen
+          ? `[batch, sequence, fused qkvz=${qkvFlat}]`
+          : qkvShape;
   const convShape = qwen
     ? qkvShape
     : `[batch, sequence, qkv channels=${qkvConvFlat}]`;
@@ -79,8 +84,16 @@ function canonicalKdaOperatorSpecs(prefix, normalized, modelKind) {
   //（K3 每层 12,288 而真值 128，2026-09-09 权重字节逐层归因抓出）。
   const gateNormDims = [-1, -1, valueHeads, valueDim];
   const betaDims = [-1, -1, valueHeads];
-  const fullRank = modelKind === "kimi_k3";
-  const implementation = fullRank
+  const fullRank = modelKind === "kimi_k3" || bailingFullRank;
+  const implementation = bailingFullRank
+    ? {
+      input_projection: ["q_proj", "k_proj", "v_proj", "f_proj", "g_proj", "b_proj"],
+      beta_projection: "b_proj",
+      decay_projection: "f_proj",
+      short_convolution: ["q_conv1d", "k_conv1d", "v_conv1d"],
+      output_gate: "g_proj",
+    }
+    : fullRank
     ? {
       input_projection: "in_proj_qkvgfab",
       beta_projection: "b_proj",
@@ -103,7 +116,9 @@ function canonicalKdaOperatorSpecs(prefix, normalized, modelKind) {
       short_convolution: ["q_conv1d", "k_conv1d", "v_conv1d"],
       output_gate: ["in_proj_qkvbfg_a.g_a", "g_b_proj"],
     };
-  const projectionLayout = fullRank ? ["q", "k", "v", "g", "f_a", "beta"] : qwen ? ["q", "k", "v", "z"] : ["q", "k", "v", "beta", "f_a", "g_a"];
+  const projectionLayout = bailingFullRank
+    ? ["q", "k", "v", "f", "g", "beta"]
+    : fullRank ? ["q", "k", "v", "g", "f_a", "beta"] : qwen ? ["q", "k", "v", "z"] : ["q", "k", "v", "beta", "f_a", "g_a"];
   const specs = [
     operatorSpec(`${prefix}.qkv_projection`, "QKV projection", "linear", {
       ...shapeFlow(shapes.hidden, fusedShape),
@@ -145,7 +160,7 @@ function canonicalKdaOperatorSpecs(prefix, normalized, modelKind) {
       gate_lower_bound: normalized.linearLowerBound,
       projection_size: valueHeads,
     }, { input: dims.hidden, output: qwen ? betaDims : [-1, -1, keyHeads, keyDim] })] : []),
-    ...(!qwen ? [operatorSpec(`${prefix}.f_b_proj`, "decay low-rank projection", "linear", {
+    ...(!qwen && !bailingFullRank ? [operatorSpec(`${prefix}.f_b_proj`, "decay low-rank projection", "linear", {
       ...shapeFlow(`[batch, sequence, head dimension=${keyDim}]`, qkvShape),
       semantic_role: "forget_gate_low_rank_restore",
       implementation: "f_b_proj",
@@ -183,7 +198,7 @@ function canonicalKdaOperatorSpecs(prefix, normalized, modelKind) {
       //   qwen GDN：dt_bias 与 A_log 都是 valueHeads → 一组 [heads] matrices=2
       //   KDA（glm5_next/kimi_k3）：dt_bias = projection_size（heads·valueDim）、
       //     A_log = heads
-      weightMatrices: (modelKind === "glm5_next" || modelKind === "kimi_k3")
+      weightMatrices: (modelKind === "glm5_next" || modelKind === "kimi_k3" || bailingFullRank)
         ? [
           weightMatrixDecl("tp", { shape: [valueHeads * valueDim], param_dtype: "gdn_decay", quantizable: false, split: "output" }),
           weightMatrixDecl("tp", { shape: [valueHeads], param_dtype: "gdn_decay", quantizable: false, split: "output" }),

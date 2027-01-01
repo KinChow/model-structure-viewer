@@ -252,3 +252,79 @@ test("quantizationConfigOf：顶层 / raw 嵌套 / text_config 嵌套（normaliz
   assert.equal(quantizationConfigOf({ raw: { text_config: { quantization_config: q } } }), q);
   assert.equal(quantizationConfigOf({}), null);
 });
+
+test("mixed-precision compressed-tensors: order-independent multi-group, nested draft groups, fused experts, and learnable scales", () => {
+  const linearFp8 = {
+    format: "float-quantized",
+    targets: ["re:.*model\\.layers\\.\\d+\\.self_attn\\.(?:linear_gate|o_proj|q_b_proj)$"],
+    weights: { num_bits: 8, type: "float", strategy: "block", block_structure: [128, 128], symmetric: true },
+  };
+  const moeInt4 = {
+    format: "pack-quantized",
+    targets: ["re:.*model\\.layers\\.\\d+\\.mlp\\.experts\\.\\d+\\.(?:down_proj|gate_proj|up_proj)$"],
+    weights: { num_bits: 4, type: "int", strategy: "group", group_size: 128, symmetric: true },
+  };
+  const draftFp8 = {
+    format: "float-quantized",
+    targets: ["re:.*model\\.dfly_layers\\.\\d+\\.mlp\\.down_proj$"],
+    weights: { num_bits: 8, type: "float", strategy: "block", block_structure: [128, 128], symmetric: true },
+    dfly_lc_proj: {
+      format: "pack-quantized",
+      targets: ["re:.*model\\.dfly_layers\\.logit_correction\\.gate_proj$"],
+      weights: { num_bits: 4, type: "int", strategy: "group", group_size: 128, symmetric: true },
+    },
+  };
+  const quantA = {
+    quant_method: "compressed-tensors",
+    format: "mixed-precision",
+    config_groups: { linear_fp8: linearFp8, moe_int4: moeInt4, draft_fp8_block_dfly: draftFp8 },
+    ignore: ["re:.*model\\.layers\\.0\\.self_attn\\.o_proj$"],
+  };
+  const quantB = {
+    quant_method: "compressed-tensors",
+    format: "mixed-precision",
+    config_groups: { moe_int4: moeInt4, draft_fp8_block_dfly: draftFp8, linear_fp8: linearFp8 },
+    ignore: ["re:.*model\\.layers\\.0\\.self_attn\\.o_proj$"],
+  };
+  const tensors = [
+    { name: "model.layers.1.self_attn.o_proj.weight", dtype: "F8_E4M3", shape: [256, 256] },
+    { name: "model.layers.1.self_attn.o_proj.weight_scale", dtype: "F32", shape: [2, 2] },
+    { name: "model.layers.1.mlp.experts.gate_up_proj_packed", dtype: "I32", shape: [4, 256, 32] },
+    { name: "model.layers.1.mlp.experts.gate_up_proj_scale", dtype: "BF16", shape: [4, 256, 2] },
+    { name: "model.layers.1.mlp.experts.down_proj_packed", dtype: "I32", shape: [4, 128, 32] },
+    { name: "model.layers.1.mlp.experts.down_proj_scale", dtype: "BF16", shape: [4, 128, 2] },
+    { name: "model.dfly_layers.logit_correction.gate_proj.weight_packed", dtype: "I32", shape: [128, 16] },
+    { name: "model.dfly_layers.logit_correction.gate_proj.weight_scale", dtype: "BF16", shape: [128, 1] },
+    { name: "model.dfly_layers.logit_correction.gate_proj.weight_shape", dtype: "I32", shape: [2] },
+    { name: "model.layers.1.hc_attn_layer.hc_pre.hc_scale", dtype: "BF16", shape: [3] },
+    { name: "model.dfly_layers.logit_correction.slot_scale", dtype: "BF16", shape: [1] },
+  ];
+  const expected = 256 * 256 + (4 * 256 * 32 + 4 * 128 * 32 + 128 * 16) * 8 + 3 + 1;
+  assert.equal(logicalParameterSummaryFromTensors(tensors, quantA)?.total, expected);
+  assert.equal(logicalParameterSummaryFromTensors(tensors, quantB)?.total, expected);
+  // Path-aware byte calculation distinguishes FP8 block vs INT4 group vs ignored vs unmatched.
+  assert.equal(isQuantizedPath("layers.0.self_attn.o_proj", quantA), false);
+  assert.equal(isQuantizedPath("layers.1.self_attn.o_proj", quantA), true);
+  assert.equal(isQuantizedPath("layers.1.mlp.experts.gate_up_proj", quantA), true);
+  assert.equal(isQuantizedPath("embed_tokens", quantA), false);
+  assert.equal(
+    quantLinearWeightBytes({ out: 256, inn: 256, quant: quantA, path: "layers.1.self_attn.o_proj" }),
+    256 * 256 * 1 + 2 * 2 * 4,
+  );
+  assert.equal(
+    quantLinearWeightBytes({ out: 256, inn: 256, quant: quantA, path: "layers.1.mlp.experts.gate_up_proj" }),
+    256 * 256 * 0.5 + 256 * 2 * 2,
+  );
+  // Mixed-precision without per-tensor names refuses dtype-bucket guessing.
+  assert.equal(logicalElementsFromHeader({ parameterCount: { I32: 100, F8_E4M3: 100 } }, quantA), null);
+  // Conflicting regex groups fail closed (null).
+  const conflicting = {
+    quant_method: "compressed-tensors",
+    config_groups: {
+      g1: { format: "pack-quantized", targets: ["re:.*foo$"], weights: { num_bits: 4, type: "int", strategy: "group", group_size: 128, symmetric: true } },
+      g2: { format: "pack-quantized", targets: ["re:.*foo$"], weights: { num_bits: 2, type: "int", strategy: "group", group_size: 128, symmetric: true } },
+    },
+  };
+  assert.equal(logicalParameterSummaryFromTensors([{ name: "model.foo.weight_packed", dtype: "I32", shape: [8, 8] }], conflicting), null);
+  assert.equal(quantLinearWeightBytes({ out: 128, inn: 128, quant: conflicting, path: "model.foo" }), null);
+});

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { communicationBytesByFormulaGroup, expertAllToAllBytes, nodeCommunicationBytes, pdKvTransferBytes, pipelineP2PBytes, planCommunicationBytes, ringAllReduceBytes } from "../comm.js";
+import { communicationBytesByFormulaGroup, expertAllToAllBytes, nodeCommunicationBytes, pdKvTransferBytes, pipelineP2PBytes, pipelineStageHops, planCommunicationBytes, ringAllReduceBytes } from "../comm.js";
 import { computeNodeCosts } from "../compute.js";
 import { materializeStructureGraph } from "../../structure/graph/materializeStructureGraph.js";
 
@@ -351,4 +351,41 @@ test("chunked prefill edge cases: chunkSize >= tokens, decode phase, TP1, and PP
   assert.equal(tp1Pp3.perChunkPpOps, 2);
   assert.equal(tp1Pp3.ppOps, 4);
   assert.equal(tp1Pp3.totalOps, 4);
+});
+
+test("EP dispatch/combine 使用节点声明载荷宽度，跳过诊断节点，且 Loop PP 统计执行序跨 stage 跳数", () => {
+  const dispatchNode = {
+    id: "layers.1.mlp.dispatch",
+    input_shape: [-1, 1536],
+    output_shape: [-1, 1536],
+    attributes: { communication_role: "ep_dispatch" },
+  };
+  assert.equal(
+    nodeCommunicationBytes(dispatchNode, { hiddenSize: 3072, expertsPerToken: 16 }, { tp: 8, ep: 8 }, { tokens: 1, batch: 1 }),
+    1536 * 16 * 2,
+  );
+  const diagNode = {
+    id: "checkpoint_gaps.o_proj",
+    attributes: { communication_role: "tp_attention_output", execution_role: "diagnostic" },
+  };
+  assert.equal(nodeCommunicationBytes(diagNode, { hiddenSize: 3072 }, { tp: 8 }, { tokens: 1, batch: 1 }), 0);
+
+  const loopGraph = {
+    version: 2,
+    schema_version: 2,
+    root_id: "root",
+    nodes: [
+      { id: "root", parent_id: null, order: 0, type: "model" },
+      { id: "root.0", parent_id: "root", order: 0, type: "layer-group", repeat: 2, attributes: { physical_range: "0..1" } },
+      { id: "root.1", parent_id: "root", order: 1, type: "layer-group", repeat: 2, attributes: { physical_range: "2..3" } },
+      { id: "root.2", parent_id: "root", order: 2, type: "layer-group", repeat: 2, attributes: { physical_range: "0..1" } },
+      { id: "root.3", parent_id: "root", order: 3, type: "layer-group", repeat: 2, attributes: { physical_range: "2..3" } },
+    ],
+    edges: [],
+  };
+  assert.equal(pipelineStageHops({ graph: loopGraph, config: { layers: 4 }, pp: 1 }), 0);
+  assert.equal(pipelineStageHops({ graph: loopGraph, config: { layers: 4 }, pp: 2 }), 3);
+  const comm = planCommunicationBytes({ graph: loopGraph, config: { layers: 4, hiddenSize: 128 }, plan: { tp: 1, ep: 1, dp: 1, pp: 2 }, batch: 1, tokens: 1 });
+  assert.equal(comm.ppOps, 3);
+  assert.equal(comm.ppBytes, 3 * 128 * 2);
 });

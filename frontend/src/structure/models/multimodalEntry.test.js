@@ -18,9 +18,10 @@ const catalog = read(new URL("catalog.json", root));
 const semantics = {
   qwen3_5: "placeholder_scatter", qwen3_5_moe: "placeholder_scatter",
   qwen4_exp: "placeholder_scatter", qwen4_moe: "placeholder_scatter", glm5_next: "placeholder_scatter",
-  minimax_m3_vl: "placeholder_scatter", kimi_k25: "placeholder_expand",
-  kimi_k3: "placeholder_expand", deepseek_v41: "image_span_overwrite",
-  deepseek_v4: "image_span_overwrite",
+  glm_loop: "placeholder_scatter", bailing_moe_v3_vl: "placeholder_scatter",
+  hy_v4_flash: "placeholder_scatter", minimax_m3_vl: "placeholder_scatter",
+  kimi_k25: "placeholder_expand", kimi_k3: "placeholder_expand", kimi_k31: "placeholder_expand",
+  deepseek_v41: "image_span_overwrite", deepseek_v4: "image_span_overwrite",
 };
 
 test("multimodal fusion uses the language-side projector output width", () => {
@@ -368,9 +369,19 @@ test("Kimi-K3 offline skeleton truth closes packed weight bytes and preserves lo
     sequence: 2048,
   });
   // The packed resident weight bytes must agree with the index metadata total,
-  // while MACs come from checkpoint logical shapes rather than packed storage.
+  // while MACs come from template forward operators only (diagnostic checkpoint_gaps excluded).
+  const templateOnly = buildStructureFromArtifacts({
+    modelId: "moonshotai/Kimi-K3",
+    config,
+  });
+  const templateCost = aggregateCost({
+    graph: templateOnly.graph,
+    config: normalized,
+    sequence: 2048,
+  });
   assert.equal(cost.memory.weightBytes, 1560860324864);
-  assert.equal(cost.totalMacs, 332126150983680);
+  assert.equal(cost.totalMacs, templateCost.totalMacs);
+  assert.equal(cost.totalMacs, 218662602539008);
   assert.equal(cost.computeComplete, true);
 });
 

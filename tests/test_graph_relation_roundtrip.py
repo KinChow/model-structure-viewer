@@ -85,14 +85,64 @@ for (const entry of catalog) {
         text=True,
         check=True,
     )
+    catalog_ids = {
+        entry["model_id"]
+        for entry in json.loads((repo_root / "models/catalog.json").read_text(encoding="utf-8"))["models"]
+    }
     lines = [line for line in completed.stdout.splitlines() if line.strip()]
-    assert len(lines) >= 69
+    assert len(lines) == len(catalog_ids) >= 75
+    seen_ids = set()
     total_refs = 0
     for line in lines:
         model_id, graph_data = json.loads(line)
+        seen_ids.add(model_id)
         validated = StructureGraph.model_validate(graph_data).model_dump()
-        orig_refs = [n.get("source_ref") for n in graph_data["nodes"] if n.get("source_ref")]
-        roundtrip_refs = [n.get("source_ref") for n in validated["nodes"] if n.get("source_ref")]
-        assert len(roundtrip_refs) == len(orig_refs), f"{model_id} lost source_ref during Pydantic round-trip"
-        total_refs += len(orig_refs)
+        orig_nodes = {n["id"]: n for n in graph_data["nodes"]}
+        rt_nodes = {n["id"]: n for n in validated["nodes"]}
+        assert set(rt_nodes.keys()) == set(orig_nodes.keys()), f"{model_id}: node id mismatch"
+        canonical_ids = {n.get("canonical_id") for n in validated["nodes"] if n.get("canonical_id")}
+
+        # Per-node source_ref content and Loop execution metadata / weight_source_path integrity.
+        for node_id, orig in orig_nodes.items():
+            rt = rt_nodes[node_id]
+            assert rt.get("source_ref") == orig.get("source_ref"), f"{model_id}:{node_id} source_ref mismatch"
+            if orig.get("source_ref"):
+                total_refs += 1
+            attrs = rt.get("attributes") or {}
+            if attrs.get("weight_source_path"):
+                assert attrs["weight_source_path"] in canonical_ids, (
+                    f"{model_id}:{node_id} dangling weight_source_path={attrs['weight_source_path']}"
+                )
+            for range_key in ("physical_range", "execution_range"):
+                if attrs.get(range_key):
+                    parts = str(attrs[range_key]).split("..")
+                    assert len(parts) == 2 and int(parts[0]) <= int(parts[1]), (
+                        f"{model_id}:{node_id} invalid {range_key}={attrs[range_key]}"
+                    )
+
+        # Every edge (including index-reuse / kv-reuse relations) connects valid graph nodes.
+        for edge in validated["edges"]:
+            assert edge["source"] in rt_nodes, f"{model_id}: dangling edge source {edge['source']}"
+            assert edge["target"] in rt_nodes, f"{model_id}: dangling edge target {edge['target']}"
+    assert seen_ids == catalog_ids
     assert total_refs > 0
+
+
+def test_runtime_ids_and_canonical_paths_are_distinct_after_roundtrip():
+    graph = StructureGraph.model_validate({
+        "root_id": "r",
+        "nodes": [
+            {"id": "r", "canonical_id": "model"},
+            {"id": "step.a", "parent_id": "r", "canonical_id": "layers.0"},
+            {"id": "step.b", "parent_id": "r", "canonical_id": "layers.1",
+             "attributes": {"weight_source_path": "layers.0"}},
+        ],
+        "edges": [{"id": "reuse", "source": "step.a", "target": "step.b",
+                   "source_canonical_id": "layers.0", "target_canonical_id": "layers.1",
+                   "relation": "weight-reuse"}],
+    })
+    result = StructureGraph.model_validate_json(graph.model_dump_json())
+    edge = result.edges[0]
+    assert (edge.source, edge.target) == ("step.a", "step.b")
+    assert (edge.source_canonical_id, edge.target_canonical_id) == ("layers.0", "layers.1")
+    assert result.nodes[2].attributes["weight_source_path"] == result.nodes[1].canonical_id

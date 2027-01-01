@@ -4,6 +4,7 @@
  * line, branch, function, and file-presence gates across production src/*.js.
  * Works identically on Node 20 and Node 22 without relying on Node 22-only CLI flags.
  */
+import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -42,6 +43,8 @@ function parseLcov(text) {
         : rawPath.replace(/\\/g, "/");
       current = {
         file: rel,
+        functions: [],
+        nextFunction: 0,
         lf: 0,
         lh: 0,
         brf: 0,
@@ -50,6 +53,12 @@ function parseLcov(text) {
         fnh: 0,
       };
     } else if (current) {
+      if (line.startsWith("FN:")) current.functions.push({ key: line.slice(3) });
+      if (line.startsWith("FNDA:")) {
+        const fn = current.functions[current.nextFunction++];
+        const [count, name] = line.slice(5).split(",");
+        if (fn?.key.endsWith("," + name)) fn.calls = Number(count);
+      }
       if (line.startsWith("LF:")) current.lf = Number(line.slice(3)) || 0;
       else if (line.startsWith("LH:")) current.lh = Number(line.slice(3)) || 0;
       else if (line.startsWith("BRF:")) current.brf = Number(line.slice(4)) || 0;
@@ -122,7 +131,25 @@ console.log(`Frontend Lines:     ${totalLH}/${totalLF} (${linePct.toFixed(2)}%, 
 console.log(`Frontend Branches:  ${totalBRH}/${totalBRF} (${branchPct.toFixed(2)}%, gate >= ${MIN_BRANCH}%)`);
 console.log(`Frontend Functions: ${totalFNH}/${totalFNF} (${funcPct.toFixed(2)}%, gate >= ${MIN_FUNC}%)`);
 
-let failed = false;
+// Audit declarations by both name and location, not just file execution.
+// A missing V8 record must fail the same way as an uncalled function.
+const { parse } = createRequire(path.join(frontendDir, "package.json"))("@babel/parser");
+let exported = 0;
+const missed = [];
+for (const file of productionFiles) {
+  const source = fs.readFileSync(path.join(frontendDir, file), "utf8");
+  const body = parse(source, { sourceType: "module" }).program.body;
+  const hits = records.get(file)?.functions ?? [];
+  for (const { type, declaration } of body) {
+    if (type !== "ExportNamedDeclaration" || declaration?.type !== "FunctionDeclaration") continue;
+    exported++;
+    const key = declaration.loc.start.line + "," + declaration.id.name;
+    if (!hits.some(fn => fn.key === key && fn.calls > 0)) missed.push(file + ":" + key);
+  }
+}
+console.log(`JS exported function declarations: ${exported - missed.length}/${exported}`);
+if (missed.length) console.error("Uncovered exports", missed);
+let failed = exported === 0 || missed.length > 0;
 if (uncoveredFiles.length > 0) {
   console.error(`FAIL: uncovered production JS files (${uncoveredFiles.length}):\n  ${uncoveredFiles.join("\n  ")}`);
   failed = true;

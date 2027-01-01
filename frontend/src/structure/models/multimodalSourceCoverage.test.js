@@ -12,8 +12,18 @@ const templateReleasesWithoutSourceRefs = new Set([
   "MiniMaxAI/MiniMax-M3.1-Flash",
   "Qwen/Qwen4-35B-A3B",
   "Qwen/Qwen4-35B-A3B-FP8",
+  "baidu/ERNIE-5.5-Flash-Preview",
+  "baidu/ERNIE-5.5-Flash-Preview-BF16",
+  "baidu/ERNIE-5.5-Flash-Preview-FP8",
   "deepseek-ai/DeepSeek-V4.1-Flash-1017",
   "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+  "inclusionAI/Ling-3.3-flash",
+  "moonshotai/Kimi-K3.1-Pro",
+  "tencent/Hy4.1-flash",
+  "tencent/Hy4.1-flash-INT4",
+  "zai-org/GLM-5.4",
+  "zai-org/GLM-5.4-BF16",
+  "zai-org/GLM-5.4-FP8",
 ]);
 
 function readModelFile(modelId, file, { optional = false } = {}) {

@@ -12,7 +12,7 @@ import { formulaForOperator } from "./operators/formulas/index.js";
 import { kvBytesPerToken, linearStateBytesPerSequence } from "../cost/memory.js";
 import { aggregateCost } from "../cost/aggregate.js";
 import { attentionScheduleOf } from "./layers/schedule.js";
-import { recipeSharedExpertsAreFused } from "./archs/index.js";
+import { recipeFlag, recipeSharedExpertsAreFused } from "./archs/index.js";
 import { fetchBuiltinCatalogApi } from "../api/client.js";
 import { buildStructureForPayload } from "../hooks/useStructure.js";
 
@@ -51,7 +51,8 @@ test("all built-in templates have modules, formulas, and finite cost inputs", ()
       assert.ok(childrenOf(structure.graph, visionLayer0?.id).length >= 8, `${entry.model_id}: vision layer has no operator detail`);
       assert.ok(structure.graph.edges.some((edge) =>
         ["visual.patch_embed", "vision_tower.patch_embed", "vision_tower.embeddings.proj",
-          "vision_tower.patch_embed.proj", "vision.patch_embed.proj", "visual.patch_embed.proj"].includes(edge.source_canonical_id)),
+          "vision_tower.patch_embed.proj", "vision.patch_embed.proj", "visual.patch_embed.proj",
+          "vit.embeddings.patch_embedding"].includes(edge.source_canonical_id)),
       `${entry.model_id}: vision patch edge missing`);
     }
     for (const node of structure.graph.nodes) {
@@ -149,9 +150,9 @@ test("all quantized built-ins expose an explicit logical/storage parameter ledge
       ?? config.raw?.text_config?.quantization_config;
     if (!quant) continue;
     quantized += 1;
-    const usesSkeleton = entry.structure_mode === "checkpoint-skeleton" || entry.model_id === "moonshotai/Kimi-K3";
-    const truthName = usesSkeleton ? "skeleton-truth.json" : "header-truth.json";
-    const truthPath = path.join(repoRoot, "models", path.dirname(entry.config_path), truthName);
+    const modelDir = path.join(repoRoot, "models", path.dirname(entry.config_path));
+    const skeletonPath = path.join(modelDir, "skeleton-truth.json");
+    const truthPath = fs.existsSync(skeletonPath) ? skeletonPath : path.join(modelDir, "header-truth.json");
     const truth = JSON.parse(fs.readFileSync(truthPath, "utf8"));
     assert.ok(Number.isFinite(truth.parameterTotal) && truth.parameterTotal > 0, `${entry.model_id}: missing packed storage total`);
     assert.ok(Number.isFinite(truth.logicalParameterTotal) && truth.logicalParameterTotal > 0, `${entry.model_id}: missing logical parameter total`);
@@ -246,9 +247,9 @@ test("checkpoint 叶对账：attn_sink / e_score_correction_bias / bias_vl 命�
       `${entry.model_id}: e_score_correction_bias 存在性应与 noaux_tc(${Boolean(normalized.routerCorrectionBias)}) 一致`);
     assert.equal(hasParam(nodes, "router_bias_vl"), Boolean(normalized.routerBiasVl),
       `${entry.model_id}: bias_vl 存在性应与 routerBiasVl(${Boolean(normalized.routerBiasVl)}) 一致`);
-    // compressor ape（checkpoint position_bias）：仅 DeepSeek-V4 嵌套 compressor 架构有，V4.1 flat 无。
+    // compressor ape（checkpoint position_bias）：仅嵌套 compressor 架构（recipe compressorApe）有，V4.1 flat 无。
     const hasCompressor = nodes.some((n) => n.attributes.operator_id === "mla_kv_compress");
-    const expectApe = resolved.architecture === "DeepseekV4ForCausalLM" && hasCompressor;
+    const expectApe = recipeFlag(normalized, "compressorApe") && hasCompressor;
     assert.equal(hasParam(nodes, "compressor_ape"), expectApe,
       `${entry.model_id}: compressor_ape 存在性应与「DeepseekV4 嵌套 compressor」(${expectApe}) 一致`);
     // PLE inject（qwen4_exp）：key_proj 输出宽 = hidden·hc_count（含 hc 因子），且 3 个 grouped RMSNorm——

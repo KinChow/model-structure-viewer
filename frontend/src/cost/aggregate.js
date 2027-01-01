@@ -1,56 +1,12 @@
 import { isCheckpointSkeletonGraph } from "../structure/graph/selectors.js";
-import { bytesPerDtype, graphWeightLedger, graphWeightCapacity, memoryBreakdown } from "./memory.js";
+import { bytesPerDtype, graphWeightLedger, memoryBreakdown } from "./memory.js";
 import { computeNodeCosts } from "./compute.js";
-import { walkStructure } from "./traverse.js";
-import { quantizationConfigOf, isQuantizedPath, quantLinearWeightBytes } from "./quantBytes.js";
+import { logicalParameterTotalFromHeader, quantizationConfigOf } from "./quantBytes.js";
 
-/**
- * 无 checkpoint 时的**逐矩阵**量化容量：枚举树上全部线性族叶子的 [out, in]
- *（derivedLinearShape 同口径：output/input shape 的正维乘积），命中 quant 方案
- * 的按 quantLinearWeightBytes 精确计（权重 + scale + zeros），返回
- * 「被量化矩阵的元素数」与「它们的精确字节」。其余参数（norm/embed/mtp/vision
- * 与未命中量化的矩阵）仍按声明字节宽计。
- *
- * N2-4 W-B：带 weightMatrices 声明的叶子优先按声明组枚举（feature flag =
- * 声明存在，无声明叶逐位走原路径）。这补上了此前最大的枚举缺口——MoE 专家
- * 融合叶（fused_moe_mlp）的 gate/up/down 3×E 个矩阵不在 linear 族内，整块
- * 留在 bf16 桶（25 个量化 MoE 模型实测容量 ≈2× 偏高）。
- */
-// P7（步骤 7）：root 入参退役——量化枚举直接遍历 Graph IR。
-const quantizedWeightsByLedger = new WeakMap();
-
-function quantizedMatrixBytes(graph, quant) {
-  let elements = 0;
-  let bytes = 0;
-  walkStructure(graph, ({ node, resident }) => {
-    const path = String(node?.canonical_id ?? node?.id ?? "");
-    const declaration = node?.attributes?.weightMatrices;
-    if (Array.isArray(declaration) && declaration.length > 0) {
-      // 排除矩阵（modules_to_not_convert / dynamic 命中）留 bf16 基桶，与
-      // linear 族同一判定（isQuantizedPath），分桶与枚举同源。
-      if (!isQuantizedPath(path, quant)) return;
-      for (const group of declaration) {
-        // 量化方案只作用于 **Linear 权重矩阵**（vLLM/SGLang 的 quant config
-        // targets: ["Linear"]，量化 norm scale 与 bias 都不在其中）。声明用显式
-        // quantizable=false 标记这类参数，不用维度大小猜——K3 的
-        // attn_residual res_proj 就是 out=1 的真 GEMM（[1, 7168] 打分投影），
-        // 按"维度>1"过滤会误伤它。
-        if (group.quantizable === false || group.shared) continue;
-        const matrixBytes = quantLinearWeightBytes({ out: group.out, inn: group.in, quant });
-        // 无法计算的 quant 方案留在基桶（诚实缺项，不伪造 1B 标量宽）
-        if (matrixBytes == null) continue;
-        const instances = (group.count ?? 1) * (group.matrices ?? 1) * resident;
-        elements += group.out * group.in * instances;
-        bytes += matrixBytes * instances;
-      }
-      return;
-    }
-    // P5：QUANTIZABLE_OPS 回退已删 —— 量化枚举只消费声明组（weightMatrices
-    // 是权重归属唯一入口）。无声明叶不入枚举，留在 bf16 基桶（保守高估）；
-    // 覆盖率护栏（P2 棘轮=0）保证内置模型不会走到这里。
-  });
-  return { elements, bytes };
-}
+const PACKED_OR_SCALE_DTYPES = new Set([
+  "I32", "INT32", "U32", "UINT32", "I16", "INT16", "U16", "UINT16",
+  "I8", "INT8", "U8", "UINT8", "F8_E8M0",
+]);
 
 /** 仅供部署默认策略使用的内存入口；与 Cost 复用同一份驻留账本。 */
 export function aggregateModelMemory({ graph, config, parameterCount, logicalParameterTotal, storageBytes, checkpointTruthStatus, batch = 1, sequence = 1,
@@ -60,36 +16,56 @@ export function aggregateModelMemory({ graph, config, parameterCount, logicalPar
     ? Object.entries(parameterCount || {}).filter(([, count]) => Number.isFinite(count) && count > 0)
     : [];
   const effectiveLogicalTotal = truthAuthoritative ? logicalParameterTotal : null;
+  const explicitUnknownLogical = truthAuthoritative && logicalParameterTotal === null;
   const effectiveStorageBytes = truthAuthoritative && Number.isFinite(storageBytes) && storageBytes > 0
     ? storageBytes
     : null;
   const hasCheckpoint = counts.length > 0 || effectiveStorageBytes != null;
   const hasWeightOverride = typeof weightBytesPerParameter === "number" && weightBytesPerParameter > 0;
+  const quant = quantizationConfigOf(config);
   let weightBytes = 0;
   let weightSource;
   if (hasWeightOverride && Number.isFinite(effectiveLogicalTotal) && effectiveLogicalTotal > 0) {
     weightBytes = effectiveLogicalTotal * weightBytesPerParameter;
     weightSource = "what-if";
+  } else if (hasWeightOverride && hasCheckpoint) {
+    const hasPackedOrScale = counts.some(([dtype]) => PACKED_OR_SCALE_DTYPES.has(String(dtype).toUpperCase()));
+    if (explicitUnknownLogical || counts.length === 0) {
+      weightBytes = null;
+      weightSource = "unknown";
+    } else if (quant || hasPackedOrScale) {
+      const derivedLogical = logicalParameterTotalFromHeader({ parameterCount }, quant);
+      if (Number.isFinite(derivedLogical) && derivedLogical > 0) {
+        weightBytes = derivedLogical * weightBytesPerParameter;
+        weightSource = "what-if";
+      } else {
+        weightBytes = null;
+        weightSource = "unknown";
+      }
+    } else {
+      for (const [, count] of counts) weightBytes += count;
+      weightBytes *= weightBytesPerParameter;
+      weightSource = "what-if";
+    }
   } else if (!hasWeightOverride && effectiveStorageBytes != null) {
     weightBytes = effectiveStorageBytes;
     weightSource = "checkpoint";
   } else if (hasCheckpoint && counts.length > 0) {
     for (const [dtype, count] of counts) {
-      weightBytes += count * (hasWeightOverride ? 1 : bytesPerDtype(dtype));
+      weightBytes += count * bytesPerDtype(dtype);
     }
-    if (hasWeightOverride) weightBytes *= weightBytesPerParameter;
-    weightSource = hasWeightOverride ? "what-if" : "checkpoint";
+    weightSource = "checkpoint";
   } else {
     const ledger = graphWeightLedger(graph);
-    const quant = quantizationConfigOf(config);
     weightBytes = hasWeightOverride ? ledger.withMtp.elements * weightBytesPerParameter
-      : ledger.shapedBytes > 0 ? ledger.shapedBytes : quantCapacityBytes(graph, ledger, quant, config);
+      : quantCapacityBytes(graph, quant, config);
     weightSource = hasWeightOverride ? "what-if"
       : (ledger.shapedBytes > 0 || ledger.withMtp.bytes > 0) ? (quant ? "derived-quantized" : "node") : "empty";
   }
   const memory = memoryBreakdown({
     weightBytes, graph, batch, tokens: sequence, kvBytes, frameworkProfile, config, speculative,
   });
+  if (hasWeightOverride) memory.accounting.targetPrecision = weightBytesPerParameter;
   return { memory, weightSource };
 }
 
@@ -105,7 +81,8 @@ export function aggregateCost({ graph, config, parameterCount, logicalParameterT
   const { memory, weightSource } = aggregateModelMemory({
     graph, config, parameterCount, logicalParameterTotal, storageBytes, checkpointTruthStatus, batch, sequence, kvBytes, weightBytesPerParameter, frameworkProfile, speculative,
   });
-  const nodes = nodeCosts ?? computeNodeCosts(graph, config, { batch, sequence, phase, visionTokens: visionTokens ?? undefined, frameworkProfile });
+  const rawNodes = nodeCosts ?? computeNodeCosts(graph, config, { batch, sequence, phase, visionTokens: visionTokens ?? undefined, frameworkProfile });
+  const nodes = projectWeightRows(graph, config, rawNodes, memory.weightBytes, weightBytesPerParameter);
   const unknownComputePaths = nodes
     .filter((row) => row.compute_macs == null)
     .map((row) => row.path);
@@ -138,7 +115,7 @@ function summarizeActions(nodes, computeComplete) {
     }
     acc.vector += row.actions.vector ?? 0;
     acc.sfu += row.actions.sfu ?? 0;
-    acc.weights += row.actions.bytes.weights ?? 0;
+    acc.weights = acc.weights == null || row.actions.bytes.weights == null ? null : acc.weights + row.actions.bytes.weights;
     acc.actIn = acc.actIn == null || row.actions.bytes.actIn == null ? null : acc.actIn + row.actions.bytes.actIn;
     acc.actOut = acc.actOut == null || row.actions.bytes.actOut == null ? null : acc.actOut + row.actions.bytes.actOut;
     acc.kvRead += row.actions.bytes.kvRead ?? 0;
@@ -164,16 +141,36 @@ function summarizeMacsSources(nodes) {
  *（M2.7 实测 lm_head/gate 排除后出现 -150,048 的反常下降，2026-09-09 修正）。
  * 无图 → 0，不编造闭式（原则 §3.8）。
  */
-function quantCapacityBytes(graph, ledger, quant, config) {
+function quantCapacityBytes(graph, quant, config) {
   const scalarBytes = config?.quantizationBytesPerParameter || 2;
-  const base = !quant && scalarBytes !== 2
-    ? graphWeightCapacity(graph, { fallbackBytes: scalarBytes }).bytes
-    : ledger.withMtp.bytes;
-  if (!quant) return base;
-  const cached = quantizedWeightsByLedger.get(ledger);
-  if (cached?.quant === quant) return cached.bytes;
-  const { elements, bytes } = quantizedMatrixBytes(graph, quant);
-  const weightBytes = elements > 0 ? base - elements * 2 + bytes : base;
-  quantizedWeightsByLedger.set(ledger, { quant, bytes: weightBytes });
-  return weightBytes;
+  const fallbackBytes = !quant && scalarBytes !== 2 ? scalarBytes : 2;
+  return graphWeightLedger(graph, { fallbackBytes, quant }).withMtp.bytes;
+}
+
+// Keep the checkpoint total authoritative. Matrix declarations determine
+// relative storage, while action counts already account for active experts.
+function projectWeightRows(graph, config, rows, total, precision) {
+  if (!graph) return rows;
+  // Packed storage alone cannot establish a target-precision matrix size.
+  // Preserve known zeroes, but never expose the template's BF16 fallback.
+  if (total == null) return rows.map(row => {
+    const reads = row.actions?.bytes?.weights;
+    if (!row.weightBytes && !reads) return row;
+    const actions = reads ? { ...row.actions, bytes: { ...row.actions.bytes, weights: null } } : row.actions;
+    return { ...row, weightBytes: row.weightBytes ? null : row.weightBytes, actions };
+  });
+  const base = graphWeightLedger(graph);
+  const actual = graphWeightLedger(graph, { quant: precision ? null : quantizationConfigOf(config) });
+  if (!actual.graphBytes) return rows;
+  const scale = total / actual.graphBytes;
+  return rows.map(row => {
+    const natural = base.byPath.get(row.path);
+    if (!natural) return row;
+    const ratio = (actual.byPath.get(row.path) ?? natural) / natural;
+    const weightBytes = row.weightBytes * ratio * scale;
+    const read = row.actions?.bytes?.weights;
+    if (read == null || !read) return { ...row, weightBytes };
+    const bytes = { ...row.actions.bytes, weights: read * (precision ? precision / 2 : ratio) };
+    return { ...row, weightBytes, actions: { ...row.actions, bytes } };
+  });
 }

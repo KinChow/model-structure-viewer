@@ -219,7 +219,8 @@
       "node": "graph declaration sum",
       "empty": "no graph",
       "derived-quantized": "graph declaration (quantized)",
-      "what-if": "what-if assumption"
+      "what-if": "what-if assumption",
+      "unknown": "unknown"
     },
     "missingField": {
       "matrix": "matrix MACs count",
@@ -238,6 +239,7 @@
       "formula": "formula",
       "aggregate": "child sum",
       "not-compute": "non-compute",
+      "diagnostic": "diagnostic",
       "unknown": "no formula"
     },
     "valueSource": {

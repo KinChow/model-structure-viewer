@@ -73,7 +73,8 @@ flowchart TB
 | 入口 | `components/ModelEntry.jsx` | 模型来源入口：Hub ID / 内置模型 / 浏览器本地文件夹 |
 | 编排 | `hooks/useStructure.js` | 唯一异步编排：加载制品 → 组网；用 `requestRef` 做请求去抖，并发只保留最后一次 |
 | 编排 | `components/DetailWorkspace.jsx` | **真正的一致性 hub**：INSPECTOR / 图 / 成本面板的状态地址都在这里 |
-| 制品 | `model/loadModelArtifacts.js` | 五种来源归一化成 `ModelArtifacts` |
+| 制品 | `model/modelArtifacts.js` | 纯数据构造和权重证据状态判定，离线建图与网页共用 |
+| 来源适配 | `model/loadModelArtifacts.js` | 选择来源、加载数据、处理超时与回退 |
 | 事实 | `structure/**` | 组网管线，见 §3 |
 | 消费 | `graph/selectors.js` | 按 `parent_id/order` 重建树形视图（临时投影，不是独立载荷） |
 | 消费 | `cost/**` | 理论成本引擎，见 §4 |
@@ -206,13 +207,18 @@ safetensors 真值走 trie 折叠后绑回图（`truth/skeleton.js`）：
 
 ### 3.4 入口：`ModelArtifacts`
 
-构造点 `model/loadModelArtifacts.js:47`，字段：`config`、`modelId`、`revision`、`source`、
+`model/modelArtifacts.js` 的 `createModelArtifacts` 接收已经读入的数据。
+它与 `structure/buildStructure.js` 可以在只安装 Node 的环境中运行。联网客户端、浏览器文件读取和
+翻译组件留在调用方。原有加载模块保留构造函数和状态常量的导出，兼容现有调用方。
+
+主要字段包括 `config`、`modelId`、`revision`、`source`、
 `checkpointTruth`、`checkpointTruthStatus`、`checkpointTruthError`、`configEndpoint`、
 `checkpointTruthEndpoint`、`sourceRef`。
 
-`checkpointTruthStatus` 四态：`available / empty / unavailable / not-requested`。其中
-`not-requested` 触发 `deferredTruth` 机制——先把结构渲染出来，后台再补真值重算一次
-（`hooks/useStructure.js`）。这就是"页面秒出，参数量稍后到位"的实现。
+`checkpointTruthStatus` 支持 `available`、`partial`、`empty`、`unavailable`、`unverified`
+和 `not-requested`。构造函数仅在 `available` 时保留可用于建图的权重证据。未请求与请求失败
+分别记为 `not-requested` 和 `unavailable`。当加载器显式设置 `deferredTruth` 时，
+`hooks/useStructure.js` 先展示当前结构，再异步补充证据。
 
 来源填充差异：
 
@@ -222,8 +228,8 @@ safetensors 真值走 trie 折叠后绑回图（`truth/skeleton.js`）：
 | `hf` | 浏览器直连 huggingface → modelscope | 同上，10s 超时逐个 endpoint | 无 |
 | `config`（含本地目录） | 浏览器 File API 选文件夹 | `readLocalSafetensorsHeaders` 读本地 header | 无 |
 
-注意：`local` 作为**网页来源**已被废弃。`loadModelArtifacts.js:182` 对 `source === "local"`
-直接抛错引导重新选择目录；本地目录实际走 `source: "config"`。
+`local` 作为**网页来源**已被废弃。`loadModelArtifacts.js` 对 `source === "local"`
+直接抛错引导重新选择目录。本地目录实际走 `source: "config"`。
 
 ---
 

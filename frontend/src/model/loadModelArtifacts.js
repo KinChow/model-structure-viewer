@@ -6,16 +6,10 @@ import {
 import { fetchHfConfigDirect, resolveEndpoint, revisionForEndpoint } from "../api/hf.js";
 import { fetchCheckpointTruth } from "./checkpointTruth.js";
 import { readLocalSafetensorsHeaders, resolveLocalConfigContext } from "./safetensorsReader.js";
-import { issueError } from "../i18n/format.js";
+import { issueError } from "../shared/issueError.js";
+import { CHECKPOINT_TRUTH_STATUS, createModelArtifacts, statusForTruth } from "./modelArtifacts.js";
 
-export const CHECKPOINT_TRUTH_STATUS = {
-  AVAILABLE: "available",
-  PARTIAL: "partial",
-  EMPTY: "empty",
-  UNAVAILABLE: "unavailable",
-  UNVERIFIED: "unverified",
-  NOT_REQUESTED: "not-requested",
-};
+export { CHECKPOINT_TRUTH_STATUS, createModelArtifacts };
 
 const REMOTE_REQUEST_TIMEOUT_MS = 10000;
 
@@ -26,25 +20,6 @@ function remoteEndpoints(endpoint) {
 
 function commitId(value) {
   return /^[\da-f]{40}$/i.test(value || "") ? value.toLowerCase() : null;
-}
-
-function statusForTruth(truth) {
-  if (truth?.status && truth.status !== CHECKPOINT_TRUTH_STATUS.AVAILABLE) {
-    return truth.status;
-  }
-  // truth.skeleton = 离线证据文件形态（fetch-evidence --headers 产物，
-  // 已折叠的 SkeletonNode），与 tensors 形态等价（N2-2）
-  if (truth?.tensors?.length > 0) return CHECKPOINT_TRUTH_STATUS.AVAILABLE;
-  if (truth?.skeleton) return CHECKPOINT_TRUTH_STATUS.AVAILABLE;
-  // header-truth.json：只存 parameterTotal，不落逐张量表（轻量 sidecar）。
-  if (Number.isFinite(truth?.parameterTotal) && truth.parameterTotal > 0) return CHECKPOINT_TRUTH_STATUS.AVAILABLE;
-  if (truth) return CHECKPOINT_TRUTH_STATUS.EMPTY;
-  return CHECKPOINT_TRUTH_STATUS.UNAVAILABLE;
-}
-
-function statusForProvidedTruth(truth) {
-  if (truth == null) return CHECKPOINT_TRUTH_STATUS.NOT_REQUESTED;
-  return statusForTruth(truth);
 }
 
 async function withTimeout(request, signal, label) {
@@ -65,46 +40,6 @@ async function withTimeout(request, signal, label) {
     clearTimeout(timer);
     signal?.removeEventListener("abort", cancel);
   }
-}
-
-export function createModelArtifacts({
-  config,
-  modelId = null,
-  revision = null,
-  source = "config",
-  checkpointTruth = null,
-  checkpointTruthStatus = statusForProvidedTruth(checkpointTruth),
-  checkpointTruthError = checkpointTruth?.error ?? null,
-  checkpointTruthDiagnostic = checkpointTruth?.diagnostic ?? null,
-  configEndpoint = null,
-  configRevision = revision,
-  configCommit = null,
-  checkpointTruthEndpoint = null,
-  checkpointTruthRevision = null,
-  checkpointTruthCommit = null,
-  sourceRef = null,
-}) {
-  if (!config || typeof config !== "object" || Array.isArray(config)) throw issueError("model.invalidConfig");
-  const effectiveTruth = checkpointTruthStatus === CHECKPOINT_TRUTH_STATUS.AVAILABLE
-    ? checkpointTruth
-    : null;
-  return {
-    config,
-    modelId,
-    revision,
-    source: typeof source === "string" ? { kind: source } : source,
-    checkpointTruth: effectiveTruth,
-    checkpointTruthStatus,
-    checkpointTruthError,
-    checkpointTruthDiagnostic,
-    configEndpoint,
-    configRevision,
-    configCommit,
-    checkpointTruthEndpoint,
-    checkpointTruthRevision,
-    checkpointTruthCommit,
-    sourceRef,
-  };
 }
 
 /** Resolve a deferred checkpoint lookup without rebuilding the config path. */
@@ -389,7 +324,7 @@ async function loadLocalDirectory(files, { signal, onProgress }) {
     return {
       ...artifacts,
       checkpointTruth: result,
-      checkpointTruthStatus: statusForProvidedTruth(result),
+      checkpointTruthStatus: statusForTruth(result),
       checkpointTruthError: result.error || null,
       checkpointTruthDiagnostic: result.diagnostic || null,
     };

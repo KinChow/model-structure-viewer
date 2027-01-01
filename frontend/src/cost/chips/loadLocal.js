@@ -1,4 +1,4 @@
-import { issueError } from "../../i18n/format.js";
+import { issueError } from "../../shared/issueError.js";
 import { PUBLIC_CHIPS } from "./public.js";
 import { validateChipEntry } from "./coverage.js";
 import { staticAssetPath } from "../../structure/catalog/manifest.js";

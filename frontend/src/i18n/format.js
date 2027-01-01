@@ -2,6 +2,8 @@ import { IntlMessageFormat } from "intl-messageformat";
 import en from "./en.json" with { type: "json" };
 import zh from "./zh.json" with { type: "json" };
 
+export { issueError } from "../shared/issueError.js";
+
 function flatten(object, prefix = "", out = {}) {
   for (const [key, value] of Object.entries(object)) {
     const path = prefix ? `${prefix}.${key}` : key;
@@ -34,12 +36,6 @@ export function t(language, key, params) {
     FORMATTERS.set(cacheKey, formatter);
   }
   return formatter.format(params);
-}
-
-export function issueError(code, params) {
-  const error = new Error(code);
-  error.issue = params ? { code, params } : { code };
-  return error;
 }
 
 export function formatIssue(language, issue) {

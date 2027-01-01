@@ -1,5 +1,5 @@
 import { catalogPath, modelConfigPath, normalizeCatalog, staticAssetPath } from "../structure/catalog/manifest.js";
-import { issueError } from "../i18n/format.js";
+import { issueError } from "../shared/issueError.js";
 
 export async function requestJson(path, options) {
   const response = await fetch(path, options);

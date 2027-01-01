@@ -1,4 +1,4 @@
-import { issueError } from "../i18n/format.js";
+import { issueError } from "../shared/issueError.js";
 
 // 前端直连模型源公开 API（静态部署形态下不依赖后端）。
 // 所有函数都接受可注入的 fetchImpl，便于测试与后续支持带 token 的 fetch 包装。

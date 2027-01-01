@@ -18,6 +18,11 @@
 
 [工作区、计量和渲染器审计](details/workspace_audit.md)记录了浏览器覆盖范围和性能复测方法。
 
+Graph v2 跨语言测试需要 Node。后端 CI 在没有 `frontend/node_modules` 的独立检出目录运行，
+不依赖前端构建作业。可在全新检出、安装 Python 测试依赖后、执行 `npm ci` 前运行
+`python -m pytest -q tests/test_graph_relation_roundtrip.py` 复查此边界。
+离线图生成入口为 `tests/fixtures/builtin_graphs.mjs`，只导入制品构造和建图模块。
+
 > 历史基线归档（2026-09-08，W0-W6 收官）：59 内置模型可构建、184 passed Python pytest、9 passed + 1 skipped Playwright E2E。
 
 e2e 注：2026-09-10 出现两轮全量单用例失败（不同用例/project，隔离单跑均过、

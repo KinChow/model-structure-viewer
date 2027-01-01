@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
-DEFAULT_MODEL_ROOT = Path("/Users/zhouzijian01/Desktop/workspace/models")
+DEFAULT_MODEL_ROOT = Path.home() / ".cache" / "model-structure-viewer" / "models"
 DEFAULT_HF_ENDPOINT = "https://huggingface.co"
 DEFAULT_CACHE_POLICY = "prefer-local"
 DEFAULT_AUTO_FETCH_REMOTE_CODE = True
@@ -43,8 +43,9 @@ class AppSettings:
 
     @classmethod
     def from_env(cls) -> "AppSettings":
+        raw_root = os.environ.get("MODEL_ROOT") or os.environ.get("MSV_MODEL_ROOT") or str(DEFAULT_MODEL_ROOT)
         return cls(
-            model_root=Path(os.environ.get("MODEL_ROOT", str(DEFAULT_MODEL_ROOT))).expanduser(),
+            model_root=Path(raw_root).expanduser(),
             hf_endpoint=os.environ.get("HF_ENDPOINT", DEFAULT_HF_ENDPOINT).rstrip("/"),
             cache_policy=os.environ.get("CACHE_POLICY", DEFAULT_CACHE_POLICY),
             offline=parse_bool(os.environ.get("MSV_OFFLINE", "0")),
@@ -76,3 +77,16 @@ class AppSettings:
                 continue
             changes[field] = transform(value)
         return replace(self, **changes)
+
+
+def resolve_effective_cache_policy(
+    settings: AppSettings,
+    explicit_policy: str | None = None,
+) -> str:
+    """Resolve the effective cache policy across global offline flag, explicit
+    caller override, and settings default in one canonical place."""
+    if settings.offline:
+        return "offline"
+    if explicit_policy:
+        return explicit_policy
+    return settings.cache_policy or DEFAULT_CACHE_POLICY

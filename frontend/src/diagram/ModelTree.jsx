@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { graphChildren, graphNodeAt } from "../structure/graph/selectors.js";
+import { graphChildren, graphIncidentEdges, graphNodeAt } from "../structure/graph/selectors.js";
 
 function Branch({ graph, node, selected, onSelect }) {
   const [open, setOpen] = useState(false);
@@ -12,14 +12,29 @@ function Branch({ graph, node, selected, onSelect }) {
 }
 
 export default function ModelTree({ graph, selected, onSelect, english }) {
-  const links = selected ? graph.edges.filter(e => e.kind === "dataflow" && (e.target === selected || e.source === selected)) : [];
+  const links = selected ? graphIncidentEdges(graph, selected, { kind: "dataflow" }) : [];
   return <nav className="model-tree" aria-label={english ? "Model tree" : "模型树"}>
-    {links.map(edge => {
+    {links.map((edge) => {
       const input = edge.target === selected;
       const id = input ? edge.source : edge.target;
-      return <button key={edge.id} onClick={() => onSelect(id)}>
-        {input ? (english ? "Input" : "输入") : (english ? "Output" : "输出")} · {graphNodeAt(graph, id)?.name || id}
-      </button>;
+      const evidence = edge.evidence || "declared";
+      const inferred = evidence !== "declared";
+      return (
+        <button
+          key={edge.id}
+          type="button"
+          data-evidence={evidence}
+          className={inferred ? "is-inferred-edge" : "is-declared-edge"}
+          onClick={() => onSelect(id)}
+        >
+          {input ? (english ? "Input" : "输入") : (english ? "Output" : "输出")} · {graphNodeAt(graph, id)?.name || id}
+          {inferred && (
+            <small className="edge-evidence-tag">
+              {" "}({english ? `inferred: ${evidence}` : `推断: ${evidence}`})
+            </small>
+          )}
+        </button>
+      );
     })}
     <ul>{graphChildren(graph, graph.root_id).map(node =>
       <Branch key={node.id} graph={graph} node={node} selected={selected} onSelect={onSelect}/>)}</ul>

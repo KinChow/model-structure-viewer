@@ -19,6 +19,10 @@
       "label": "Frontend template",
       "detail": "Config-driven frontend structure"
     },
+    "unsupported-architecture": {
+      "label": "Unsupported architecture",
+      "detail": "Architecture is not registered; forward structure and cost analysis are unavailable"
+    },
     "skeleton-truth": {
       "label": "Checkpoint skeleton truth",
       "detail": "Checkpoint-derived module tree"
@@ -66,6 +70,7 @@
     "expertDomainOpen": "expert domain is not closed: moe_ep({moeEp}) × moe_tp({moeTp}) must equal ep({ep}) × tp({tp}) (TRT-LLM Hybrid ETP)",
     "moeTpEqualsTp": "without EP, moe_tp({moeTp}) must equal tp({tp}): DP shards experts via combined semantics (protocol Q4)",
     "epEqualsTpDp": "when EP is enabled, ep must equal TP×DP={expected} (vLLM: EP_SIZE = TP_SIZE × DP_SIZE)",
+    "epRanksUnavailable": "EP={ep} requires {requiredRanks} expert-parallel ranks, but TP×DP only provides {availableRanks} (not executable on current ranks)",
     "pdWrap": "{phase}_plan: {message}"
   },
   "chip": {
@@ -184,8 +189,16 @@
     "communication": "Communication",
     "costNotCovered": "Cost not covered",
     "planInvalidProjection": "Plan invalid — per-stage projection unavailable: {errors}",
+    "planInfeasibleNotice": "Parallel plan cannot execute on current ranks: {errors}. Hardware max context is unavailable; stage breakdown below is hypothetical only.",
+    "topologyInfeasibleNotice": "Current hardware has {available} GPU(s), insufficient for the {required}-GPU parallel plan. Hardware max context is unavailable; stage breakdown below is hypothetical only.",
+    "hypotheticalStages": "Hypothetical sharding (not executable on current hardware)",
+    "forwardUnsupported": "Structure lacks a verified forward graph; cost and deployment fit analysis are unavailable.",
     "pdPlanInvalid": "PD plan invalid: {errors}",
     "pdTransfer": "KV + KDA State Transfer",
+    "pdPeakRank": "peak / Decode rank",
+    "pdRanks": "{count} Decode ranks",
+    "pdBottleneckStage": "stage {stage}",
+    "pdRepackRequired": "repack required",
     "stageLine": "Stage {stage} {weights} weights · {kv} KV · {state} KDA state{scratch} · HBM ≈{hbm}",
     "lowerBound": "lower bound",
     "rooflineTimes": "Roofline {bound} {times}.",

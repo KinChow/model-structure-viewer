@@ -182,4 +182,12 @@ else
   FAIL=1
 fi
 
+# ---------- 架构依赖边界护栏（0 文件环、0 目录环、0 禁止跨层、离线建图 0 npm 依赖） ----------
+if node scripts/check-architecture-boundaries.mjs; then
+  echo "架构依赖边界: 通过"
+else
+  echo "✗ 架构依赖边界违反"
+  FAIL=1
+fi
+
 exit $FAIL

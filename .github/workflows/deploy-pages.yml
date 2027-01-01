@@ -6,15 +6,15 @@ name: Deploy to GitHub Pages
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
+  group: pages-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -39,12 +39,15 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
       - run: pip install -e '.[test]' coverage
       - run: python -m coverage run --branch --source=src/model_structure_viewer -m pytest -p scripts.audit_interfaces -q
       - run: coverage report -m --fail-under=90
       - run: python scripts/check_python_coverage.py --min-stmt 95 --min-branch 90
 
-  build:
+  frontend-unit-and-build:
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -60,37 +63,75 @@ jobs:
       - run: npm run test:coverage
       - run: npm run verify:models
       - run: npm run docs:check
+      - run: npm run build
+      - if: ${{ github.event_name != 'pull_request' }}
+        uses: actions/configure-pages@v5
+      - if: ${{ github.event_name != 'pull_request' }}
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: frontend/dist
+
+  e2e-desktop:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --registry=https://registry.npmjs.org
       - run: npx playwright install --with-deps chromium
       - run: node audit/ui.mjs
-      - run: npm run test:e2e
-      # E2E 失败时留存 Playwright 产物（trace / 截图 / error-context），
-      # 否则 CI 只剩一行超时信息、无法定位（本仓库此前多次因此盲查）。
-      # upload-artifact 的 path 相对仓库根目录，不受 defaults working-directory 影响。
-      - name: Upload Playwright artifacts on failure
+      - run: npx playwright test --project=desktop-chrome
+      - name: Upload Playwright desktop artifacts on failure
         if: ${{ failure() }}
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-results
+          name: playwright-results-desktop
           path: |
             frontend/test-results
             frontend/playwright-report
           if-no-files-found: ignore
           retention-days: 7
-      - run: npm run build
-      # 一次性前置条件（仓库管理员在 GitHub 网页端操作，工作流代码无法代劳）：
-      #   Settings → Pages → Build and deployment → Source 选 "GitHub Actions"。
-      # 原因：configure-pages 的 enablement 选项按官方 action.yml 明确要求“必须使用非
-      #   GITHUB_TOKEN 的令牌”（PAT 需 repo/pages 写权限，或 GitHub App 需
-      #   administration:write + pages:write）；本工作流用默认 github.token，无法自动开启
-      #   Pages，故不加 enablement，改由 Settings 一次性启用（GitHub 官方 starter 工作流即此形态）。
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+
+  e2e-mobile:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          path: frontend/dist
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --registry=https://registry.npmjs.org
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test --project=mobile-chrome
+      - name: Upload Playwright mobile artifacts on failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-results-mobile
+          path: |
+            frontend/test-results
+            frontend/playwright-report
+          if-no-files-found: ignore
+          retention-days: 7
 
   deploy:
-    needs: [pre-commit, backend-test, build]
+    if: ${{ github.event_name != 'pull_request' }}
+    needs: [pre-commit, backend-test, frontend-unit-and-build, e2e-desktop, e2e-mobile]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

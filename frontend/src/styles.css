@@ -1936,8 +1936,56 @@ label {
 .model-tree > ul { padding: 0; }
 .model-tree button { color: inherit; background: transparent; border: 0; padding: 6px; cursor: pointer; text-align: left; }
 .model-tree button:hover { background: #7297b626; }
+.detail-status-strip { display: contents; }
 @media (min-width: 961px) {
-  .detail-page .detail-main:not(.cost-open) .diagram-frame { min-height: max(420px, 70vh); }
+  .detail-page .detail-main:not(.cost-open) .diagram-frame { min-height: max(420px, calc(100vh - 190px)); height: max(420px, calc(100vh - 190px)); }
   .detail-page .detail-main:not(.cost-open) .diagram-panel { flex-shrink: 0; }
-  .detail-page .detail-main:not(.cost-open) .diagram-compare-pane .diagram-frame { min-height: 420px; }
+  .detail-page .detail-main:not(.cost-open) .diagram-compare-pane .diagram-frame { min-height: 420px; height: 480px; }
+  .detail-controls-bar { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; margin-bottom: 4px; }
+  .detail-controls-bar .detail-search-row { flex: 1 1 180px; margin-bottom: 0; min-width: 0; gap: 5px; }
+  .detail-controls-bar .detail-view-presets { flex: 0 0 auto; margin-bottom: 0; flex-wrap: nowrap; }
+  .detail-status-strip { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; flex-wrap: nowrap; }
+  .detail-status-strip .detail-answer-bar { flex: 1 1 auto; min-width: 0; margin-bottom: 0; padding: 3px 8px; gap: 4px 8px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .detail-status-strip .detail-answer-bar::-webkit-scrollbar { display: none; }
+  .detail-status-strip .detail-answer-bar .ab-item { flex-direction: row; align-items: baseline; gap: 4px; white-space: nowrap; flex-shrink: 0; }
+  .detail-status-strip .detail-answer-bar .ab-item > i { font-size: 9.5px; }
+  .detail-status-strip .detail-answer-bar .ab-item > b { font-size: 11px; }
+  .detail-status-strip .detail-cost-toggle { flex: 0 1 auto; margin-bottom: 0; max-width: 34%; min-width: 0; }
+  .detail-status-strip .detail-cost-toggle > button { padding: 4px 8px; font-size: 11px; gap: 6px; white-space: nowrap; }
+  .detail-status-strip .detail-cost-toggle .detail-cost-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .detail-layout .panel-toolbar { padding: 3px 8px; gap: 4px; min-height: 28px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .detail-layout .panel-toolbar::-webkit-scrollbar { display: none; }
+  .detail-layout .panel-toolbar .toolbar-actions { flex-wrap: nowrap; gap: 4px; }
+  .detail-layout .panel-toolbar button { padding: 3px 6px; font-size: 11px; white-space: nowrap; }
+  .detail-layout .panel-toolbar h2 { font-size: 12px; margin: 0; white-space: nowrap; }
 }
+
+/* Stage 5: Compact vertical chrome so the diagram canvas occupies >=70% of desktop initial viewport. */
+.detail-header { min-height: 38px; padding: 5px 16px; }
+.detail-summary { padding: 2px 16px 0; }
+.summary-disclosure > summary { padding: 3px 2px 4px; font-size: 11px; }
+.diagnostics-panel { margin: 4px auto 0; padding: 0 16px; }
+.diagnostics-banner { padding: 5px 10px; margin-bottom: 4px; font-size: 12px; }
+.diagnostics-meta { padding: 2px 8px 4px; }
+.detail-layout { padding: 6px 16px 20px; gap: 12px; }
+.detail-search-row { margin-bottom: 5px; }
+.detail-search-row .search-box input { padding: 5px 10px; font-size: 12px; }
+.detail-aux-actions button { padding: 4px 8px; font-size: 11px; }
+.detail-view-presets { margin-bottom: 5px; gap: 4px; }
+.detail-view-presets button { padding: 3px 8px; font-size: 11px; }
+.detail-answer-bar { margin-bottom: 5px; padding: 5px 10px; gap: 4px 14px; }
+.detail-answer-bar .ab-item > b { font-size: 13px; }
+.detail-cost-toggle { margin-bottom: 5px; }
+.detail-cost-toggle > button { padding: 5px 10px; }
+.panel-toolbar { padding: 4px 8px; gap: 5px; min-height: 32px; }
+.diagram-footer-meta { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
+.diagram-lens-status { padding: 4px 10px; font-size: 11px; }
+.diagram-legend { padding: 4px 10px; gap: 6px 12px; }
+.formula-strip { margin: 0; }
+.formula-strip-toggle { padding: 4px 10px; }
+
+.cost-stages.is-hypothetical { border: 1px dashed #a7753a; border-radius: 6px; padding: 6px; background: rgba(244, 171, 82, .06); }
+.cost-stages-hypothetical-badge { font-weight: 700; color: #f4ab52 !important; background: transparent !important; border: 0 !important; }
+.detail-page.theme-light .cost-stages-hypothetical-badge { color: #a9621d !important; }
+.model-tree .is-inferred-edge { opacity: .85; border-left: 2px dashed #7a8fa6; padding-left: 8px; }
+.model-tree .edge-evidence-tag { color: #8c99aa; font-size: 10px; }

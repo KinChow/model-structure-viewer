@@ -12,7 +12,7 @@ from typing import Any
 from .resolve import ModelSourceResolver
 from .resolve.endpoints import endpoint_revision, endpoint_url
 from .schemas import ModelStructure, StructureRequest, VerifyRequest, VerifyResponse
-from .settings import AppSettings, parse_bool
+from .settings import AppSettings, parse_bool, resolve_effective_cache_policy
 from .structure import build_model_structure
 from .verification.transformers_verify import verify_transformers_structure
 from .verification.summary import minimal_summary
@@ -25,9 +25,11 @@ from .worker_runner import (
 )
 
 _DEFAULT_STRUCTURE_CACHE_SIZE = 8
+_DEFAULT_STRUCTURE_CACHE_MAX_BYTES = 64 * 1024 * 1024
 _CACHEABLE_METADATA_NAMES = {"config.json", "README.md"}
 _CACHEABLE_METADATA_PREFIXES = ("configuration_", "modeling_", "tokenization_")
-_STRUCTURE_CACHE: OrderedDict[str, ModelStructure] = OrderedDict()
+_STRUCTURE_CACHE: OrderedDict[str, tuple[ModelStructure, bytes]] = OrderedDict()
+_STRUCTURE_CACHE_BYTES = 0
 _STRUCTURE_CACHE_LOCK = threading.Lock()
 
 
@@ -54,6 +56,32 @@ def build_structure_response(
         local_dir=resolved.local_dir,
     )
     return _put_cached_structure(cache_key, structure)
+
+
+def build_structure_json_response(
+    payload: StructureRequest,
+    base_settings: AppSettings,
+) -> bytes:
+    """Read-only JSON bytes path for HTTP ``POST /api/structure``.
+
+    Cache hits return immutable pre-serialized UTF-8 JSON bytes without deep-copying
+    or re-serializing large ModelStructure trees, while Python callers of
+    ``build_structure_response`` continue to receive isolated deep copies.
+    """
+    request_settings, resolved = _resolve_request(payload, base_settings)
+    cache_key = _structure_cache_key(payload, request_settings, resolved)
+    cached_json = _get_cached_structure_json(cache_key)
+    if cached_json is not None:
+        return cached_json
+
+    structure = _build_layered_structure(
+        resolved.config,
+        source=resolved.source,
+        detail_level=payload.detail_level,
+        local_dir=resolved.local_dir,
+    )
+    _, json_bytes = _put_cached_structure_entry(cache_key, structure)
+    return json_bytes
 
 
 def verify_structure_response(
@@ -91,6 +119,7 @@ def _revision_for_payload(payload: StructureRequest) -> str:
 def _resolve_request(payload: StructureRequest, base_settings: AppSettings):
     """Apply request overrides and resolve the source once for each service path."""
     request_settings = _settings_for_payload(payload, base_settings)
+    effective_policy = resolve_effective_cache_policy(request_settings, payload.cache_policy)
     resolver = ModelSourceResolver(request_settings)
     resolved = resolver.resolve(
         source=payload.source,
@@ -98,7 +127,7 @@ def _resolve_request(payload: StructureRequest, base_settings: AppSettings):
         config_path=payload.config_path,
         config_json=payload.config_json,
         revision=_revision_for_payload(payload),
-        cache_policy=payload.cache_policy or request_settings.cache_policy,
+        cache_policy=effective_policy,
         detail_level=payload.detail_level,
     )
     return request_settings, resolved
@@ -106,31 +135,65 @@ def _resolve_request(payload: StructureRequest, base_settings: AppSettings):
 
 def clear_structure_cache() -> None:
     """Clear the in-process structure cache. Intended for tests and service resets."""
+    global _STRUCTURE_CACHE_BYTES
     with _STRUCTURE_CACHE_LOCK:
         _STRUCTURE_CACHE.clear()
+        _STRUCTURE_CACHE_BYTES = 0
 
 
 def _get_cached_structure(cache_key: str) -> ModelStructure | None:
     with _STRUCTURE_CACHE_LOCK:
-        if not _structure_cache_size():
+        if not _structure_cache_size() or not _structure_cache_max_bytes():
             return None
-        cached = _STRUCTURE_CACHE.get(cache_key)
-        if cached is None:
+        entry = _STRUCTURE_CACHE.get(cache_key)
+        if entry is None:
             return None
         _STRUCTURE_CACHE.move_to_end(cache_key)
-        return cached.model_copy(deep=True)
+        cached = entry[0]
+    # Deep-copy outside the lock so large graphs never stall concurrent cache lookups or clears.
+    return cached.model_copy(deep=True)
+
+
+def _get_cached_structure_json(cache_key: str) -> bytes | None:
+    with _STRUCTURE_CACHE_LOCK:
+        if not _structure_cache_size() or not _structure_cache_max_bytes():
+            return None
+        entry = _STRUCTURE_CACHE.get(cache_key)
+        if entry is None:
+            return None
+        _STRUCTURE_CACHE.move_to_end(cache_key)
+        return entry[1]
+
+
+def _put_cached_structure_entry(cache_key: str, structure: ModelStructure) -> tuple[ModelStructure, bytes]:
+    limit = _structure_cache_size()
+    max_bytes = _structure_cache_max_bytes()
+    json_bytes = structure.model_dump_json().encode("utf-8")
+    if limit <= 0 or max_bytes <= 0 or len(json_bytes) > max_bytes:
+        return structure, json_bytes
+    # Build the immutable private snapshot outside the lock before acquiring for O(1) LRU insertion.
+    snapshot = structure.model_copy(deep=True)
+    global _STRUCTURE_CACHE_BYTES
+    with _STRUCTURE_CACHE_LOCK:
+        current_limit = _structure_cache_size()
+        current_max_bytes = _structure_cache_max_bytes()
+        if current_limit <= 0 or current_max_bytes <= 0 or len(json_bytes) > current_max_bytes:
+            return structure, json_bytes
+        previous = _STRUCTURE_CACHE.pop(cache_key, None)
+        if previous is not None:
+            _STRUCTURE_CACHE_BYTES -= len(previous[1])
+        _STRUCTURE_CACHE[cache_key] = (snapshot, json_bytes)
+        _STRUCTURE_CACHE_BYTES += len(json_bytes)
+        _STRUCTURE_CACHE.move_to_end(cache_key)
+        while len(_STRUCTURE_CACHE) > current_limit or _STRUCTURE_CACHE_BYTES > current_max_bytes:
+            _, evicted = _STRUCTURE_CACHE.popitem(last=False)
+            _STRUCTURE_CACHE_BYTES -= len(evicted[1])
+    return structure, json_bytes
 
 
 def _put_cached_structure(cache_key: str, structure: ModelStructure) -> ModelStructure:
-    limit = _structure_cache_size()
-    if limit <= 0:
-        return structure
-    with _STRUCTURE_CACHE_LOCK:
-        _STRUCTURE_CACHE[cache_key] = structure.model_copy(deep=True)
-        _STRUCTURE_CACHE.move_to_end(cache_key)
-        while len(_STRUCTURE_CACHE) > limit:
-            _STRUCTURE_CACHE.popitem(last=False)
-    return structure
+    stored, _ = _put_cached_structure_entry(cache_key, structure)
+    return stored
 
 
 def _structure_cache_size() -> int:
@@ -141,6 +204,16 @@ def _structure_cache_size() -> int:
         return max(0, int(raw))
     except ValueError:
         return _DEFAULT_STRUCTURE_CACHE_SIZE
+
+
+def _structure_cache_max_bytes() -> int:
+    raw = os.environ.get("MSV_STRUCTURE_CACHE_MAX_BYTES")
+    if raw is None:
+        return _DEFAULT_STRUCTURE_CACHE_MAX_BYTES
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return _DEFAULT_STRUCTURE_CACHE_MAX_BYTES
 
 
 def _structure_cache_key(
@@ -155,6 +228,7 @@ def _structure_cache_key(
         "settings": {
             "model_root": str(settings.model_root),
             "hf_endpoint": settings.hf_endpoint,
+            "cache_policy": resolve_effective_cache_policy(settings, payload.cache_policy),
             "offline": settings.offline,
             "auto_fetch_remote_code": settings.auto_fetch_remote_code,
         },

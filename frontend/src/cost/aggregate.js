@@ -1,6 +1,11 @@
-import { isCheckpointSkeletonGraph } from "../structure/graph/selectors.js";
+import {
+  graphSupportsForwardAnalysis,
+  isCheckpointSkeletonGraph,
+  isUnsupportedArchitectureGraph,
+} from "../structure/graph/selectors.js";
 import { bytesPerDtype, graphWeightLedger, memoryBreakdown } from "./memory.js";
 import { computeNodeCosts } from "./compute.js";
+import { addNullable, extractComputeDtypes, mergeComputeDtypes } from "./nullable.js";
 import { logicalParameterTotalFromHeader, quantizationConfigOf } from "./quantBytes.js";
 
 const PACKED_OR_SCALE_DTYPES = new Set([
@@ -51,10 +56,21 @@ export function aggregateModelMemory({ graph, config, parameterCount, logicalPar
     weightBytes = effectiveStorageBytes;
     weightSource = "checkpoint";
   } else if (hasCheckpoint && counts.length > 0) {
+    let allDtypesKnown = true;
     for (const [dtype, count] of counts) {
-      weightBytes += count * bytesPerDtype(dtype);
+      const unitBytes = bytesPerDtype(dtype, null);
+      if (unitBytes == null) {
+        allDtypesKnown = false;
+        break;
+      }
+      weightBytes += count * unitBytes;
     }
-    weightSource = "checkpoint";
+    if (allDtypesKnown) {
+      weightSource = "checkpoint";
+    } else {
+      weightBytes = null;
+      weightSource = "unknown";
+    }
   } else {
     const ledger = graphWeightLedger(graph);
     weightBytes = hasWeightOverride ? ledger.withMtp.elements * weightBytesPerParameter
@@ -71,10 +87,35 @@ export function aggregateModelMemory({ graph, config, parameterCount, logicalPar
 
 export function aggregateCost({ graph, config, parameterCount, logicalParameterTotal, storageBytes, checkpointTruthStatus, batch = 1, sequence = 1, phase = "prefill", visionTokens,
   kvBytes = 2, weightBytesPerParameter, frameworkProfile = "neutral", speculative = {}, nodeCosts } = {}) {
-  if (isCheckpointSkeletonGraph(graph)) {
+  const skeleton = isCheckpointSkeletonGraph(graph);
+  const unsupported = isUnsupportedArchitectureGraph(graph);
+  if (skeleton || unsupported || (!graphSupportsForwardAnalysis(graph) && !nodeCosts?.length)) {
+    const capabilityReason = skeleton
+      ? "checkpoint-skeleton"
+      : unsupported
+        ? "unsupported-architecture"
+        : "empty-graph";
+    const truthAuthoritative = checkpointTruthStatus == null || checkpointTruthStatus === "available";
+    const physicalStorageBytes = truthAuthoritative && Number.isFinite(storageBytes) && storageBytes > 0
+      ? storageBytes
+      : null;
+    const weightSource = physicalStorageBytes != null ? "checkpoint" : "empty";
+    const memory = physicalStorageBytes != null && !skeleton
+      ? {
+        weightBytes: physicalStorageBytes,
+        bufferBytes: null,
+        kvBytes: null,
+        stateBytes: null,
+        speculativeStateBytes: null,
+        totalBytes: null,
+        accounting: null,
+      }
+      : null;
     return {
-      phase, batch, sequence, memory: null, nodes: [], actions: null, computeComplete: false,
-      unknownComputePaths: [graph.root_id], totalMacs: null, totalFlops: null, knownMacs: null,
+      phase, batch, sequence, memory, weightSource, physicalStorageBytes,
+      forwardSupported: false, capabilityReason,
+      nodes: [], actions: null, computeComplete: false,
+      unknownComputePaths: [graph?.root_id || "root"], totalMacs: null, totalFlops: null, knownMacs: null,
       macsPerToken: null, flopsPerToken: null,
     };
   }
@@ -91,7 +132,8 @@ export function aggregateCost({ graph, config, parameterCount, logicalParameterT
   const totalMacs = computeComplete ? knownMacs : null;
   const forwardTokens = batch * (phase === "decode" ? 1 : sequence);
   const actions = summarizeActions(nodes, computeComplete);
-  return { phase, batch, sequence, memory, weightSource, nodes, totalMacs, totalFlops: totalMacs == null ? null : totalMacs * 2,
+  return { phase, batch, sequence, memory, weightSource, forwardSupported: true, capabilityReason: null,
+    nodes, totalMacs, totalFlops: totalMacs == null ? null : totalMacs * 2,
     actions,
     knownMacs, computeComplete, unknownComputePaths,
     macsPerToken: totalMacs != null && forwardTokens > 0 ? totalMacs / forwardTokens : null,
@@ -102,24 +144,22 @@ export function aggregateCost({ graph, config, parameterCount, logicalParameterT
 }
 
 // 模型级动作向量汇总（§3.4：ERT 与 counts 分离）；任一叶子未实现则整体 unknown。
+// 严格逐字段传播 null（与 actionsByFormulaGroup / addActions 同口径）。
 function summarizeActions(nodes, computeComplete) {
   if (!computeComplete) return null;
+  const optByte = (bytes, key) => (bytes && Object.hasOwn(bytes, key) ? bytes[key] : 0);
   return nodes.reduce((acc, row) => {
-    if (!row.actions) return acc;
-    acc.matrix += row.actions.matrix ?? 0;
-    // computeDtype 桶（N2-1）：声明了非默认精度的 matrix 单列——actions.matrix
-    // 仍是**总量**（含该桶），roofline 据此把矩阵时间拆成两段费率。
-    if (row.actions.computeDtype) {
-      acc.computeDtypes = acc.computeDtypes || {};
-      acc.computeDtypes[row.actions.computeDtype] = (acc.computeDtypes[row.actions.computeDtype] || 0) + (row.actions.matrix ?? 0);
-    }
-    acc.vector += row.actions.vector ?? 0;
-    acc.sfu += row.actions.sfu ?? 0;
-    acc.weights = acc.weights == null || row.actions.bytes.weights == null ? null : acc.weights + row.actions.bytes.weights;
-    acc.actIn = acc.actIn == null || row.actions.bytes.actIn == null ? null : acc.actIn + row.actions.bytes.actIn;
-    acc.actOut = acc.actOut == null || row.actions.bytes.actOut == null ? null : acc.actOut + row.actions.bytes.actOut;
-    acc.kvRead += row.actions.bytes.kvRead ?? 0;
-    acc.indexRead += row.actions.bytes.indexRead ?? 0;
+    const a = row.actions;
+    if (!a) return acc;
+    acc.matrix = addNullable(acc.matrix, a.matrix);
+    acc.computeDtypes = mergeComputeDtypes(acc.computeDtypes, extractComputeDtypes(a));
+    acc.vector = addNullable(acc.vector, a.vector);
+    acc.sfu = addNullable(acc.sfu, a.sfu);
+    acc.weights = addNullable(acc.weights, a.bytes?.weights);
+    acc.actIn = addNullable(acc.actIn, a.bytes?.actIn);
+    acc.actOut = addNullable(acc.actOut, a.bytes?.actOut);
+    acc.kvRead = addNullable(acc.kvRead, optByte(a.bytes, "kvRead"));
+    acc.indexRead = addNullable(acc.indexRead, optByte(a.bytes, "indexRead"));
     return acc;
   }, { matrix: 0, vector: 0, sfu: 0, weights: 0, actIn: 0, actOut: 0, kvRead: 0, indexRead: 0, computeDtypes: {} });
 }

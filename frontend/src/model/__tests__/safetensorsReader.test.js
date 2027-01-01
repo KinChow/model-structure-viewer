@@ -3,9 +3,28 @@ import test from "node:test";
 
 import { readLocalSafetensorsHeaders, readSafetensorsHeaders } from "../safetensorsReader.js";
 
-/** 构造一个假 safetensors 文件字节：8 字节小端 u64 长度 + JSON。 */
+/** 构造一个假 safetensors 文件字节：8 字节小端 u64 长度 + JSON（未显式给 data_offsets 时按 dtype 自动补全）。 */
 function fakeSafetensorsBytes(headerObj) {
-  const json = JSON.stringify(headerObj);
+  const normalized = {};
+  let cursor = 0;
+  let explicitPayload = 0;
+  for (const [key, val] of Object.entries(headerObj)) {
+    if (key === "__metadata__" || !val || typeof val !== "object") {
+      normalized[key] = val;
+      continue;
+    }
+    if (Array.isArray(val.data_offsets)) {
+      normalized[key] = val;
+      explicitPayload = Math.max(explicitPayload, val.data_offsets[1] || 0);
+    } else {
+      const bits = /^(?:U|I|F|BF)(64|32|16|8|4)(?:_|$)/.exec(String(val.dtype || ""))?.[1] ?? 16;
+      const elems = Array.isArray(val.shape) ? val.shape.reduce((a, b) => a * b, 1) : 0;
+      const span = Math.ceil((elems * Number(bits)) / 8);
+      normalized[key] = { ...val, data_offsets: [cursor, cursor + span] };
+      cursor += span;
+    }
+  }
+  const json = JSON.stringify(normalized);
   const bytes = new TextEncoder().encode(json);
   const len = new Uint8Array(8);
   let n = BigInt(bytes.length);
@@ -13,7 +32,11 @@ function fakeSafetensorsBytes(headerObj) {
     len[i] = Number(n & 0xffn);
     n >>= 8n;
   }
-  const out = new Uint8Array(8 + bytes.length);
+  const payloadLen = explicitPayload > 0 ? 0 : cursor;
+  // Cap huge synthetic tensors (e.g. 32000x1024) in mock range tests that don't expose Content-Range;
+  // small local Files get full payload bytes so file.size matches data_offsets.
+  const allocPayload = payloadLen <= 1_000_000 ? payloadLen : 0;
+  const out = new Uint8Array(8 + bytes.length + allocPayload);
   out.set(len, 0);
   out.set(bytes, 8);
   return out;

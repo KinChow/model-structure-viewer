@@ -40,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
     inspect_parser.add_argument("--config", default=None, help="Path to config.json.")
     inspect_parser.add_argument("--source", choices=["auto", "builtin", "local", "hf", "config"], default="auto")
     inspect_parser.add_argument("--revision", default="main")
-    inspect_parser.add_argument("--cache-policy", choices=["prefer-local", "refresh", "offline"], default="prefer-local")
+    inspect_parser.add_argument("--cache-policy", choices=["prefer-local", "refresh", "offline"], default=None)
     inspect_parser.add_argument("--format", choices=["json", "mermaid", "dot"], default="json")
     inspect_parser.add_argument("--detail-level", choices=["compressed", "expanded"], default="compressed")
     inspect_parser.set_defaults(func=cmd_inspect)
@@ -50,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     verify_parser.add_argument("--config", default=None, help="Path to config.json.")
     verify_parser.add_argument("--source", choices=["auto", "builtin", "local", "hf", "config"], default="auto")
     verify_parser.add_argument("--revision", default="main")
-    verify_parser.add_argument("--cache-policy", choices=["prefer-local", "refresh", "offline"], default="prefer-local")
+    verify_parser.add_argument("--cache-policy", choices=["prefer-local", "refresh", "offline"], default=None)
     verify_parser.add_argument("--format", choices=["json", "text"], default="json")
     verify_parser.add_argument(
         "--graph",
@@ -67,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
     dump_parser.add_argument("--config", default=None, help="Path to config.json.")
     dump_parser.add_argument("--source", choices=["auto", "builtin", "local", "hf", "config"], default="builtin")
     dump_parser.add_argument("--revision", default="main")
-    dump_parser.add_argument("--cache-policy", choices=["prefer-local", "refresh", "offline"], default="prefer-local")
+    dump_parser.add_argument("--cache-policy", choices=["prefer-local", "refresh", "offline"], default=None)
     dump_parser.add_argument(
         "--out",
         default=None,

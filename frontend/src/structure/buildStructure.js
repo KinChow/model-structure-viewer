@@ -3,10 +3,10 @@ import { resolveArchitecture } from "./registry/resolveArchitecture.js";
 import { buildNetwork } from "./models/index.js";
 import { createStructureIr } from "./ir/createStructureIr.js";
 import { isAuthoritativeCheckpointTruth, materializeModelStructure } from "./materializers/modelStructure.js";
-import { mtpTensorCount } from "../model/checkpointTensors.js";
-import { ssmDtypeForFramework } from "../frameworkProfiles.js";
+import { mtpTensorCount } from "../shared/checkpointTensors.js";
+import { FRAMEWORK_PROFILES, ssmDtypeForFramework } from "../shared/frameworkConstants.js";
 import { recipeStateKind } from "./archs/index.js";
-export { FRAMEWORK_PROFILES } from "../frameworkProfiles.js";
+export { FRAMEWORK_PROFILES };
 
 // config 只声明「意图」，checkpoint 才是「实装真相」：num_nextn_predict_layers 等
 // MTP 声明字段可能领先于权重（MiniMax-M3 / M2.7 config 声明 MTP，但发布权重里没有

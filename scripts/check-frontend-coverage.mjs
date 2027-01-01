@@ -6,6 +6,7 @@
  */
 import { createRequire } from "node:module";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -15,7 +16,7 @@ const frontendDir = path.join(repoRoot, "frontend");
 const srcDir = path.join(frontendDir, "src");
 
 const MIN_LINE = Number(process.env.MSV_MIN_JS_LINE ?? 95);
-const MIN_BRANCH = Number(process.env.MSV_MIN_JS_BRANCH ?? 84);
+const MIN_BRANCH = Number(process.env.MSV_MIN_JS_BRANCH ?? 90);
 const MIN_FUNC = Number(process.env.MSV_MIN_JS_FUNC ?? 95);
 
 function listProductionJsFiles(dir) {
@@ -74,9 +75,14 @@ function parseLcov(text) {
   return records;
 }
 
+const registryTraceDir = fs.mkdtempSync(path.join(os.tmpdir(), "msv-registry-trace-"));
+const registryHookPath = path.join(repoRoot, "scripts", "registry-trace-hook.mjs");
+
 const run = spawnSync(
   process.execPath,
   [
+    "--import",
+    registryHookPath,
     "--test",
     "--experimental-test-coverage",
     "--test-reporter=lcov",
@@ -86,6 +92,7 @@ const run = spawnSync(
   ],
   {
     cwd: frontendDir,
+    env: { ...process.env, MSV_REGISTRY_TRACE_DIR: registryTraceDir },
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
   },
@@ -93,6 +100,7 @@ const run = spawnSync(
 
 if (run.stderr) process.stderr.write(run.stderr);
 if (run.status !== 0) {
+  fs.rmSync(registryTraceDir, { recursive: true, force: true });
   console.error(`\nFAIL: frontend tests exited with code ${run.status}`);
   process.exit(run.status ?? 1);
 }
@@ -149,7 +157,31 @@ for (const file of productionFiles) {
 }
 console.log(`JS exported function declarations: ${exported - missed.length}/${exported}`);
 if (missed.length) console.error("Uncovered exports", missed);
-let failed = exported === 0 || missed.length > 0;
+
+// Verify 100% registry dispatch execution across MODELS, FORMULAS.counts, and FORMULAS.fromNode.
+const registryTotals = {};
+for (const file of fs.readdirSync(registryTraceDir).filter((f) => f.endsWith(".json"))) {
+  const counts = JSON.parse(fs.readFileSync(path.join(registryTraceDir, file), "utf8"));
+  for (const [k, v] of Object.entries(counts)) registryTotals[k] = (registryTotals[k] || 0) + v;
+}
+fs.rmSync(registryTraceDir, { recursive: true, force: true });
+const registryMisses = [];
+for (const [prefix, label] of [
+  ["assemble:", "Model builders"],
+  ["counts:", "Formula counts"],
+  ["fromNode:", "Formula fromNode"],
+]) {
+  const entries = Object.entries(registryTotals).filter(([k]) => k.startsWith(prefix));
+  const hit = entries.filter(([, v]) => v > 0);
+  const miss = entries.filter(([, v]) => v === 0).map(([k]) => k.slice(prefix.length));
+  console.log(`${label}: ${hit.length}/${entries.length}`);
+  if (entries.length === 0 || miss.length > 0) {
+    registryMisses.push(`${label}: missing [${miss.join(", ")}]`);
+  }
+}
+if (registryMisses.length) console.error("Uncovered registry entries:", registryMisses);
+
+let failed = exported === 0 || missed.length > 0 || registryMisses.length > 0;
 if (uncoveredFiles.length > 0) {
   console.error(`FAIL: uncovered production JS files (${uncoveredFiles.length}):\n  ${uncoveredFiles.join("\n  ")}`);
   failed = true;

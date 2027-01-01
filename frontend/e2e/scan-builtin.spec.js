@@ -93,13 +93,15 @@ test("全量内置模型展示层巡检：结论条与成本数据可正确展�
     const bad = (s) => s == null || /nan|undefined|null/i.test(s) || s.trim() === "";
     const boundZh = zhAnswer["瓶颈"];
     const boundEn = enAnswer["Bound"];
-    const memZh = zhAnswer["总显存"];
+    const memZh = zhAnswer["单卡峰值显存"];
+    const memEn = enAnswer["Peak VRAM / GPU"];
     if (bad(boundZh)) anomalies.push(`zh bound empty: ${JSON.stringify(boundZh)}`);
     if (bad(boundEn)) anomalies.push(`en bound empty: ${JSON.stringify(boundEn)}`);
     if (zhCost?.dataBound === "unknown") anomalies.push("roofline data-bound=unknown");
     if (boundEn && /^(matrix|memory|comm|vector|sfu)$/i.test(boundEn)) anomalies.push(`en bound not categorized: ${boundEn}`);
     if (boundZh && /^(矩阵|访存|通信|向量)$/.test(boundZh)) anomalies.push(`zh bound not categorized: ${boundZh}`);
     if (bad(memZh)) anomalies.push(`zh per-card VRAM bad: ${JSON.stringify(memZh)}`);
+    if (bad(memEn)) anomalies.push(`en per-card VRAM bad: ${JSON.stringify(memEn)}`);
     if (zhCost && /NaN|undefined/.test(zhCost.text)) anomalies.push("cost metrics contain NaN/undefined");
 
     report.push({ modelId, zhAnswer, enAnswer, zhCost: zhCost && { dataBound: zhCost.dataBound, rooflineLabel: zhCost.rooflineLabel }, enCost: enCost && { dataBound: enCost.dataBound, rooflineLabel: enCost.rooflineLabel }, expectedUnknown, anomalies });
@@ -107,11 +109,14 @@ test("全量内置模型展示层巡检：结论条与成本数据可正确展�
     await returnToCatalog();
   }
 
-  fs.mkdirSync(path.dirname(REPORT), { recursive: true });
-  fs.writeFileSync(REPORT, JSON.stringify({ scannedAt: new Date().toISOString(), total: report.length, report }, null, 2));
+  const outputReport = process.env.UPDATE_BUILTIN_SCAN_REPORT === "1"
+    ? REPORT
+    : testInfo.outputPath("builtin-scan-report.json");
+  fs.mkdirSync(path.dirname(outputReport), { recursive: true });
+  fs.writeFileSync(outputReport, `${JSON.stringify({ scannedAt: new Date().toISOString(), total: report.length, report }, null, 2)}\n`);
 
   const flagged = report.filter((r) => r.anomalies.length > 0);
-  await testInfo.attach("builtin-scan-report.json", { path: REPORT, contentType: "application/json" });
+  await testInfo.attach("builtin-scan-report.json", { path: outputReport, contentType: "application/json" });
   console.log(`\n[builtin-scan] total=${report.length} flagged=${flagged.length}`);
   for (const r of flagged) console.log(`  - ${r.modelId}: ${r.anomalies.join("; ")}`);
 

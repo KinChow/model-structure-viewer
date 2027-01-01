@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Response, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -14,7 +14,11 @@ from .resolve.local_cache import LocalModelCache
 from .resolve.endpoints import endpoint_revision, endpoint_url
 from .resolve import ModelSourceResolver
 from .schemas import EndpointKind, SettingsPayload, StructureRequest, VerifyRequest
-from .service import build_structure_response, verify_structure_response
+from .service import (
+    build_structure_json_response,
+    build_structure_response,
+    verify_structure_response,
+)
 from .settings import AppSettings
 
 
@@ -145,9 +149,12 @@ def hf_config(
 def structure(
     payload: StructureRequest,
     s: AppSettings = Depends(get_settings),
-) -> dict[str, object]:
-    # Graph IR is the public structure contract.
-    return build_structure_response(payload, s).model_dump()
+) -> Response:
+    # Graph IR is the public structure contract; serve cached UTF-8 JSON bytes directly.
+    return Response(
+        content=build_structure_json_response(payload, s),
+        media_type="application/json",
+    )
 
 
 @app.post("/api/verify")

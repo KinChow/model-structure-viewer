@@ -87,6 +87,47 @@ async function resolveHubShardedIndex({
  *
  * 网络/无 safetensors/gated 失败时抛错，由调用方降级为模板路径。
  */
+function shardPathFromResolveUrl(url) {
+  try {
+    const pathname = new URL(String(url), "https://huggingface.co").pathname;
+    const marker = "/resolve/";
+    const idx = pathname.indexOf(marker);
+    if (idx >= 0) {
+      const afterRev = pathname.slice(idx + marker.length);
+      const slash = afterRev.indexOf("/");
+      if (slash >= 0) return normalizeRelativePath(afterRev.slice(slash + 1));
+    }
+    return normalizeRelativePath(pathname.split("/").pop() || "");
+  } catch {
+    return "";
+  }
+}
+
+function wrapFetchToObservePayloadLengths(fetchImpl, shardPayloads) {
+  return async (url, options) => {
+    const response = await fetchImpl(url, options);
+    try {
+      const contentRange = response?.headers?.get?.("content-range");
+      const match = contentRange && /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(contentRange.trim());
+      if (match && Number(match[1]) === 0 && Number(match[2]) >= 7 && typeof response.clone === "function") {
+        const fileLength = Number(match[3]);
+        const buf = new Uint8Array(await response.clone().arrayBuffer());
+        if (buf.length >= 8) {
+          let headerLen = 0n;
+          for (let i = 7; i >= 0; i -= 1) headerLen = (headerLen << 8n) | BigInt(buf[i]);
+          if (headerLen <= BigInt(Number.MAX_SAFE_INTEGER)) {
+            const relPath = shardPathFromResolveUrl(url);
+            if (relPath) shardPayloads.set(relPath, fileLength - 8 - Number(headerLen));
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: missing payload length marks tailVerified=false without downloading body.
+    }
+    return response;
+  };
+}
+
 export async function fetchCheckpointTruth({
   modelId,
   revision = "main",
@@ -105,12 +146,14 @@ export async function fetchCheckpointTruth({
             : signal,
         })
       : fetchImpl;
+    const shardPayloads = new Map();
+    const observingFetch = wrapFetchToObservePayloadLengths(fetchWithSignal, shardPayloads);
     const parsed = await parseSafetensorsMetadata({
       repo: { type: "model", name: modelId },
       revision,
       hubUrl,
       computeParametersCount: false,
-      fetch: fetchWithSignal,
+      fetch: observingFetch,
     });
     signal?.throwIfAborted();
 
@@ -128,18 +171,27 @@ export async function fetchCheckpointTruth({
       if (validatedIndex.failure) {
         return { ...validatedIndex.failure, method: "hub" };
       }
-      const shardEntries = Object.entries(parsed.headers || {}).map(([shardPath, header]) => ({
-        shardPath: normalizeRelativePath(shardPath),
-        header,
-      }));
+      const shardEntries = Object.entries(parsed.headers || {}).map(([shardPath, header]) => {
+        const normalized = normalizeRelativePath(shardPath);
+        return {
+          shardPath: normalized,
+          header,
+          payloadLength: shardPayloads.get(normalized),
+        };
+      });
       validated = validateIndexedShardHeaders({
         shardEntries,
         expectedTensorsByShard: validatedIndex.expectedTensorsByShard,
         expectedOwnerByTensor: validatedIndex.expectedOwnerByTensor,
+        expectedBytes: validatedIndex.expectedBytes,
+        requireOffsets: true,
       });
     } else {
       const singlePath = normalizeRelativePath(parsed.filepaths?.[0] || "model.safetensors");
-      validated = validateUnindexedShardHeaders([{ shardPath: singlePath, header: parsed.header }]);
+      validated = validateUnindexedShardHeaders(
+        [{ shardPath: singlePath, header: parsed.header, payloadLength: shardPayloads.get(singlePath) }],
+        { requireOffsets: true },
+      );
     }
 
     if (validated.status !== "available") {

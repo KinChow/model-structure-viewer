@@ -1,5 +1,6 @@
 import { hasModelArchitecture } from "../registry/resolveArchitecture.js";
 import { materializeStructureGraph } from "../graph/materializeStructureGraph.js";
+import { isCheckpointSkeletonGraph } from "../graph/selectors.js";
 import { enrichGraphWithTruth } from "../truth/graphTruth.js";
 import { bindSourceRefToGraph } from "../source_ref/bindSourceRef.js";
 import { checkpointPathAliases } from "../archs/index.js";
@@ -134,8 +135,27 @@ export function materializeModelStructure(ir) {
     ...(options.checkpointTruthDiagnostic ? { checkpoint_truth_diagnostic: options.checkpointTruthDiagnostic } : {}),
   };
   const graphRoot = graph.nodes.find((node) => node.id === graph.root_id);
+  const isSkeleton = isCheckpointSkeletonGraph(graph);
+  const hasForwardChildren = graph.nodes.some(
+    (node) => node.id !== graph.root_id
+      && node.type !== "checkpoint-gaps"
+      && node.attributes?.execution_role !== "diagnostic",
+  );
+  const physicalStorage = Boolean(
+    rawTruth && (
+      (Number.isFinite(rawTruth.storageBytes) && rawTruth.storageBytes > 0)
+      || (Number.isFinite(rawTruth.parameterTotal) && rawTruth.parameterTotal > 0)
+      || (rawTruth.parameterCount && Object.values(rawTruth.parameterCount).some((n) => Number.isFinite(n) && n > 0))
+    ),
+  );
+  const capabilities = isSkeleton
+    ? { forward: false, structure: true, physicalStorage, reason: "checkpoint-skeleton" }
+    : !hasBuilder || !hasForwardChildren
+      ? { forward: false, structure: false, physicalStorage, reason: "unsupported-architecture" }
+      : { forward: true, structure: true, physicalStorage, reason: null };
 
   return {
+    capabilities,
     summary: {
       strategy: graphTruth.diagnostics.strategy === "no-truth" ? ir.strategy : graphTruth.diagnostics.strategy,
       model_family: graphRoot?.name || network.name,

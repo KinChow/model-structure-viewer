@@ -3,7 +3,9 @@ import { collectDiagnostics } from "../diagnostics/collectDiagnostics.js";
 export function createStructureIr({ network, normalized, resolved, options = {} }) {
   return {
     version: 3,
-    strategy: "frontend-architecture-template",
+    strategy: resolved?.resolution === "unsupported"
+      ? "unsupported-architecture"
+      : "frontend-architecture-template",
     network,
     normalized,
     resolved,

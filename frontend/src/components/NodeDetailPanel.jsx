@@ -1,5 +1,4 @@
-import { useState } from "react";
-import katex from "katex";
+import { useEffect, useState } from "react";
 import AttributeGrid from "./AttributeGrid";
 import ShapeFlow from "./ShapeFlow";
 import { formatBytes, formatCount, formatQuantity, formatSeconds } from "../formatters.js";
@@ -8,10 +7,29 @@ import { formulaExplanation } from "../i18n/formulaExplanations.js";
 import { formulaTex } from "../i18n/formulaTex.js";
 import { formulaForOperator } from "../structure/operators/formulas/index.js";
 
+let katexModule = null;
+let katexPromise = null;
+
+function loadKatex() {
+  if (katexModule) return Promise.resolve(katexModule);
+  if (!katexPromise) {
+    katexPromise = Promise.all([
+      import("katex"),
+      import("katex/dist/katex.min.css"),
+    ])
+      .then(([mod]) => {
+        katexModule = mod.default || mod;
+        return katexModule;
+      })
+      .catch(() => null);
+  }
+  return katexPromise;
+}
+
 // 公式以数学式（KaTeX）展示；tex 源自 formulaTex.js 的忠实转写（本仓自有、非用户输入）。
-// throwOnError:false —— 万一某条 tex 出问题也不炸组件，退化成可读错误标记，同时保留 code 兜底。
-function renderFormulaMath(tex) {
-  if (!tex) return null;
+// 懒加载 KaTeX 与样式表，首屏零加载开销；未就绪或异常时退化为 ASCII code 兜底。
+function renderFormulaMath(katex, tex) {
+  if (!katex || !tex) return null;
   try {
     return katex.renderToString(tex, { throwOnError: false, displayMode: false });
   } catch {
@@ -62,13 +80,22 @@ function TruthSection({ node, language = "zh" }) {
 function FormulaSection({ node, language = "zh" }) {
   const formula = node.attributes?.formula;
   const formulaId = node.attributes?.operator_id;
+  const [katex, setKatex] = useState(() => katexModule);
+  const canonical = formulaId ? formulaForOperator(formulaId) : null;
+  const tex = canonical && formula === canonical.formula ? formulaTex(formulaId) : null;
+  useEffect(() => {
+    if (!tex || katex) return undefined;
+    let active = true;
+    loadKatex().then((loaded) => {
+      if (active && loaded) setKatex(() => loaded);
+    });
+    return () => { active = false; };
+  }, [tex, katex]);
   if (!formulaId && !formula) return null;
   const explanation = language === "en" ? formulaExplanation(formulaId, formulaId || "operator") : node.attributes?.explanation;
   // LaTeX 仅用于「节点公式 == 注册表规范公式」的情形；内联覆盖式（如 scores/context 子叶
   // 的 S=QKᵀ/√d）与规范式不同，回退 ASCII code，避免张冠李戴。
-  const canonical = formulaId ? formulaForOperator(formulaId) : null;
-  const tex = canonical && formula === canonical.formula ? formulaTex(formulaId) : null;
-  const mathHtml = renderFormulaMath(tex);
+  const mathHtml = renderFormulaMath(katex, tex);
   return <section className="formula-section"><h4>{language === "en" ? "Formula" : "公式"} <span className="badge class">{formulaId || "operator"}</span></h4>{mathHtml ? <div className="formula-math" role="math" aria-label={formula} dangerouslySetInnerHTML={{ __html: mathHtml }} /> : formula && <code>{formula}</code>}{explanation && <p>{explanation}</p>}</section>;
 }
 
@@ -92,13 +119,66 @@ function SourceRefSection({ node, language = "zh" }) {
 
 function LensSection({ lens, activeLenses = new Set(), language = "zh" }) {
   if (!lens || activeLenses.size === 0) return null;
+  const english = language === "en";
   const showBound = (activeLenses.has("compute") || activeLenses.has("memory")) && lens.bound && lens.bound !== "unknown";
-  return <section className="node-lens-section" data-bound={lens.bound || "unknown"}><h4>Cost Lens {showBound && <span className="badge truth">{lens.bound}</span>}</h4>{activeLenses.has("vram") && <div className="truth-row"><b>VRAM</b>{formatBytes(lens.metrics?.vramBytes)}</div>}{activeLenses.has("compute") && <><div className="truth-row"><b>{language === "en" ? "MACs / forward" : "MACs / forward"}</b>{formatQuantity(lens.metrics?.macs)}</div><div className="truth-row"><b>FLOPs / forward</b>{formatQuantity(lens.metrics?.flops)}</div><div className="truth-row muted"><b>{language === "en" ? "Roofline compute" : "Roofline 计算"}</b>{formatSeconds(lens.metrics?.computeSeconds)}</div></>}{activeLenses.has("memory") && <div className="truth-row"><b>{language === "en" ? "Memory traffic" : "访存流量"}</b>{formatBytes(lens.metrics?.memoryBytes)}</div>}{activeLenses.has("compute") && <div className="truth-row"><b>{language === "en" ? "Communication" : "通信"}</b>{formatSeconds(lens.metrics?.communicationSeconds)}</div>}</section>;
+  const multiStage = Boolean(lens.metrics?.spansMultipleStages);
+  return (
+    <section className="node-lens-section" data-bound={lens.bound || "unknown"}>
+      <h4>
+        Cost Lens {showBound && <span className="badge truth">{lens.bound}</span>}
+        {lens.planExecutable === false && (
+          <span className="badge class">{english ? "hypothetical" : "假设分片"}</span>
+        )}
+      </h4>
+      {activeLenses.has("vram") && (
+        <>
+          <div className="truth-row">
+            <b>{multiStage ? (english ? "VRAM (peak stage)" : "单卡 VRAM（最重阶段）") : "VRAM"}</b>
+            {formatBytes(lens.metrics?.vramBytes)}
+          </div>
+          {multiStage && (
+            <div className="truth-row muted">
+              <b>{english ? "Cross-stage weights" : "跨阶段权重合计"}</b>
+              {formatBytes(lens.metrics?.crossStageWeightBytes)}
+            </div>
+          )}
+        </>
+      )}
+      {activeLenses.has("compute") && (
+        <>
+          <div className="truth-row"><b>MACs / forward</b>{formatQuantity(lens.metrics?.macs)}</div>
+          <div className="truth-row"><b>FLOPs / forward</b>{formatQuantity(lens.metrics?.flops)}</div>
+          <div className="truth-row muted"><b>{english ? "Roofline compute" : "Roofline 计算"}</b>{formatSeconds(lens.metrics?.computeSeconds)}</div>
+        </>
+      )}
+      {activeLenses.has("memory") && (
+        <>
+          <div className="truth-row"><b>{english ? "Boundary activations" : "边界激活读写"}</b>{formatBytes(lens.metrics?.memoryBytes)}</div>
+          {lens.metrics?.bytesMoved != null && (
+            <div className="truth-row muted"><b>{english ? "Roofline bytes moved" : "Roofline 总访存（含权重）"}</b>{formatBytes(lens.metrics.bytesMoved)}</div>
+          )}
+        </>
+      )}
+      {activeLenses.has("compute") && (
+        <div className="truth-row">
+          <b>
+            {lens.metrics?.commScope === "subtree-plus-pp"
+              ? (english ? "Communication (subtree + PP)" : "通信（子树 + PP 边界）")
+              : lens.metrics?.commScope === "subtree-collectives"
+                ? (english ? "Communication (subtree)" : "通信（子树集合通信）")
+                : (english ? "Communication" : "通信")}
+          </b>
+          {formatSeconds(lens.metrics?.communicationSeconds)}
+          {lens.metrics?.commBytes > 0 ? ` (${formatBytes(lens.metrics.commBytes)})` : ""}
+        </div>
+      )}
+    </section>
+  );
 }
 
 function ChildModulesSection({ node, path, language = "zh", onSelectPath }) {
   if (!node.children?.length) return null;
-  return <section className="child-modules-section"><h4>{language === "en" ? "Child modules" : "子模块"}</h4><div className="child-module-list">{node.children.map((child, index) => <button type="button" key={`${child.id || child.name}-${index}`} onClick={() => onSelectPath?.(`${path}.${index}`)}><span className="child-module-kind">{child.type}</span><strong>{child.name}</strong>{child.repeat > 1 && <b>×{child.repeat}</b>}<span className="child-module-arrow">→</span></button>)}</div></section>;
+  return <section className="child-modules-section"><h4>{language === "en" ? "Child modules" : "子模块"}</h4><div className="child-module-list">{node.children.map((child, index) => <button type="button" key={`${child.path || child.id || child.name}-${index}`} onClick={() => onSelectPath?.(child.path || `${path}.${index}`)}><span className="child-module-kind">{child.type}</span><strong>{child.name}</strong>{child.repeat > 1 && <b>×{child.repeat}</b>}<span className="child-module-arrow">→</span></button>)}</div></section>;
 }
 
 function NodeDetailPanel({ node, path, breadcrumbs = [], totalParameters, costLens, activeLenses = new Set(), language = "zh", collapsed = false, onToggleCollapsed, onSelectPath, onClose }) {

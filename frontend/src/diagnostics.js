@@ -1,8 +1,10 @@
 import { t } from "./i18n/format.js";
 import { isCheckpointSkeletonGraph } from "./structure/graph/selectors.js";
+import { canAnalyzeForward, resolveStructureCapabilities } from "./structure/capabilities.js";
 
 const STRATEGY_TONES = {
   "frontend-architecture-template": "ok",
+  "unsupported-architecture": "warn",
   "skeleton-truth": "truth",
   "skeleton-truth-file": "truth",
   "template+truth": "truth",
@@ -50,3 +52,9 @@ function checkpointDetail(language, detail, status) {
 export function isCheckpointOnly(structure) {
   return isCheckpointSkeletonGraph(structure?.graph);
 }
+
+export function structureCapabilities(structure) {
+  return resolveStructureCapabilities(structure);
+}
+
+export { canAnalyzeForward };

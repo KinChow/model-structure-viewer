@@ -465,6 +465,7 @@ export function logicalParameterSummaryFromTensors(tensors, quant) {
  * packed storage is never misreported as logical params.
  */
 export function logicalParameterTotalFromHeader(header, quant, { roleSummary } = {}) {
+  if (header?.diagnostic?.unknownDtypes?.length > 0) return null;
   if (Number.isFinite(header?.logicalParameterTotal) && header.logicalParameterTotal > 0) {
     return header.logicalParameterTotal;
   }

@@ -9,6 +9,7 @@ import { readSafetensorsHeaders } from "../safetensorsReader.js";
 import {
   isValidShardRelativePath,
   isValidTensorInfo,
+  SAFETENSORS_DTYPE_BITS,
   validateIndexedShardHeaders,
   validateShardHeader,
   validateUnindexedShardHeaders,
@@ -169,7 +170,7 @@ test("remote readSafetensorsHeaders enforces bounded concurrency across many sha
   for (let i = 0; i < shardCount; i++) {
     const name = `shard-${i}.safetensors`;
     weightMap[`w.${i}`] = name;
-    shardMap.set(name, encodeSafetensors({ [`w.${i}`]: { dtype: "BF16", shape: [2, 2] } }, 0));
+    shardMap.set(name, encodeSafetensors({ [`w.${i}`]: { dtype: "BF16", shape: [2, 2], data_offsets: [0, 8] } }, 8));
   }
 
   let inFlight = 0;
@@ -217,6 +218,9 @@ test("safetensorsIntegrity pure validators reject bad paths, malformed headers, 
   assert.equal(isValidTensorInfo({ dtype: "", shape: [2] }), false);
   assert.equal(isValidTensorInfo({ dtype: "BF16", shape: [-1] }), false);
   assert.equal(isValidTensorInfo(null), false);
+  assert.equal(SAFETENSORS_DTYPE_BITS.BF16, 16);
+  assert.equal(SAFETENSORS_DTYPE_BITS.F8_E4M3, 8);
+  assert.equal(SAFETENSORS_DTYPE_BITS.F16_CUSTOM, undefined);
 
   assert.ok(validateWeightMapIndex(null).failure);
   assert.ok(validateWeightMapIndex({ weight_map: {} }).failure);

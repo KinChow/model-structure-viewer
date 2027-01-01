@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { graphNodeAt } from "../../structure/graph/selectors.js";
-import { explorerCollections, explorerOverlay } from "./explorer.js";
+import { edgeEvidenceSummary, explorerCollections, explorerOverlay } from "./explorer.js";
 
 // The visualizer registers global services and workers. Removing just the
 // custom element retains its document listeners across renderer switches.
@@ -18,8 +18,12 @@ export default function ExplorerPane({ graph, selectedPath, onSelectNode, nodeLe
   const [ready, setReady] = useState(null);
   const [failed, setFailed] = useState(false);
   const [metric, setMetric] = useState("vramBytes");
+  const [includeInferred, setIncludeInferred] = useState(false);
   const onSelect = useRef(onSelectNode);
   onSelect.current = onSelectNode;
+  const english = language === "en";
+  const evidence = useMemo(() => edgeEvidenceSummary(graph), [graph]);
+
   useEffect(() => {
     const container = host.current;
     let disposed = false;
@@ -40,12 +44,12 @@ export default function ExplorerPane({ graph, selectedPath, onSelectNode, nodeLe
       view.addEventListener("modelGraphProcessed", () => {
         if (!disposed) setReady(view);
       });
-      view.graphCollections = explorerCollections(graph);
+      view.graphCollections = explorerCollections(graph, { includeInferred });
       doc.body.append(view);
     };
     doc.head.append(script);
     return () => { disposed = true; container.replaceChildren(); };
-  }, [graph]);
+  }, [graph, includeInferred]);
   useEffect(() => {
     if (ready?.isConnected && selectedPath) ready.selectNode(selectedPath, "model", "MSV");
   }, [ready, selectedPath]);
@@ -53,10 +57,31 @@ export default function ExplorerPane({ graph, selectedPath, onSelectNode, nodeLe
     if (ready?.isConnected && nodeLens) ready.addNodeDataProviderData(metric, explorerOverlay(nodeLens, metric), 0, true);
   }, [ready, nodeLens, metric]);
   return <>
-    <select value={metric} aria-label="Model Explorer metric" onChange={e => setMetric(e.target.value)}>
-      <option value="vramBytes">VRAM (B)</option><option value="macs">MACs</option><option value="communicationSeconds">Communication (s)</option>
-    </select>
-    {failed && <p role="alert">{language === "en" ? "Cannot load Model Explorer" : "无法加载 Model Explorer"}</p>}
+    <div className="explorer-controls" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px", marginBottom: "6px", fontSize: "12px" }}>
+      <select value={metric} aria-label="Model Explorer metric" onChange={e => setMetric(e.target.value)}>
+        <option value="vramBytes">VRAM (B)</option>
+        <option value="macs">MACs</option>
+        <option value="communicationSeconds">Communication (s)</option>
+      </select>
+      <span data-testid="explorer-edge-evidence">
+        {english
+          ? `Edges: ${evidence.declared} declared${evidence.inferred > 0 ? ` · ${evidence.inferred} inferred` : ""}`
+          : `边来源：${evidence.declared} 声明${evidence.inferred > 0 ? ` · ${evidence.inferred} 推断` : ""}`}
+      </span>
+      {evidence.inferred > 0 && (
+        <label style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+          <input
+            type="checkbox"
+            checked={includeInferred}
+            onChange={(e) => setIncludeInferred(e.target.checked)}
+          />
+          {english
+            ? "Include inferred edges (uniform line style in Explorer β)"
+            : "包含推断边（Explorer β 无法按虚线区分，完整样式请用 React Flow）"}
+        </label>
+      )}
+    </div>
+    {failed && <p role="alert">{english ? "Cannot load Model Explorer" : "无法加载 Model Explorer"}</p>}
     <div className="explorer-host" ref={host} data-ready={Boolean(ready)} />
   </>;
 }

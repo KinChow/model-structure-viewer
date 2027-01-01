@@ -897,15 +897,16 @@ export function dsv4CompressedAttentionCounts({
   const keyTokens = dsv4VisibleKeys({ sequence, ratio, slidingWindow });
   const scores = heads * queryTokens * keyTokens;
   const window = windowTokens ?? Math.min(sequence, slidingWindow || 128);
+  const kvRead = batch * (2 * kvHeads * keyTokens * headDim + kvHeads * window * headDim) * bytesPerElement;
   return {
     matrix: queryTokens * heads * visible * (headDim + headDim),
     vector: 0,
     sfu: 0,
     bytes: {
       weights: 0,
-      actIn: (heads * queryTokens * headDim + 2 * kvHeads * keyTokens * headDim + kvHeads * window * headDim + 2 * scores) * bytesPerElement,
+      actIn: (heads * queryTokens * headDim + 2 * scores) * bytesPerElement + kvRead,
       actOut: (2 * scores + heads * queryTokens * valueDim + kvHeads * queryTokens * headDim) * bytesPerElement,
-      kvRead: (2 * kvHeads * keyTokens * headDim + kvHeads * window * headDim) * bytesPerElement,
+      kvRead,
     },
   };
 }
@@ -916,7 +917,7 @@ export const LINEAR_ATTENTION_CHUNK = 64;
 /**
  * GDN/KDA 递推状态运行时口径（与 linearAttentionStateCounts 的 F7b 下界不同）：
  * - matrix 按 per-token 递推（generic 外积 vs gated-delta 3 段）；
- * - 状态读写按 chunked steps（prefill ⌈T/64⌉、decode 每 batch 一次）；
+ * - 状态读写按 chunked steps（prefill B×⌈T/64⌉、decode 每 batch 一次）；
  * - 含 conv 环形历史 + dt_bias/A_log（gdn_decay fp32）。
  */
 export function gatedDeltaStateCounts({
@@ -928,9 +929,10 @@ export function gatedDeltaStateCounts({
   const convElements = keyHeads * keyDim * 2 + valueHeads * valueDim;
   const recurrentElements = valueHeads * valueDim * keyDim;
   const stateBytes = stateBytesPerSequence ?? (convElements * kernel + recurrentElements) * bytesPerElement;
+  const safeBatch = Math.max(batch, 1);
   const steps = phase === "decode"
-    ? Math.max(batch, 1)
-    : Math.ceil(Math.max(sequence, 1) / LINEAR_ATTENTION_CHUNK);
+    ? safeBatch
+    : safeBatch * Math.ceil(Math.max(sequence, 1) / LINEAR_ATTENTION_CHUNK);
   const recurrentState = (valueHeads || keyHeads || 1) * (keyDim || 0) * (valueDim || 0);
   const heads = valueHeads || keyHeads || 1;
   const scalars = gdnScalars ?? 2 * heads;
@@ -950,75 +952,4 @@ export function gatedDeltaStateCounts({
   };
 }
 
-// ---------------------------------------------------------------------------
-// 共享 bytes 助手（M11.5 子项 3）：linear / rmsnorm 的原子分解、驻留中间量与
-// compulsory 下界的**单处实现**。这六个片段原先住在 modules.js（linearDecompose
-// 等私有函数），与本文件的 F1/F3 闭式公式互为镜像 —— 改一边另一边就悄悄漂移。
-// 现在模块层（modules.js）统一消费下方导出；函数体为纯搬运，逐字节未改。
-// ---------------------------------------------------------------------------
-
-/** linear 的原子分解（p: {tokens, inDim, out, b, bias, expertFraction, weightBytesPerElement}）。 */
-function linearDecompose(p) {
-  return [
-    { atom: "matmul", args: { batch: 1, m: p.tokens * (p.expertFraction ?? 1), k: p.inDim, n: p.out, bytesPerElement: p.b, weightBytesPerElement: p.weightBytesPerElement, rhs: "weight", outElements: p.tokens * p.out } },
-    ...(p.bias ? [{ atom: "add", args: { elements: p.tokens * p.out, bytesPerElement: p.b, weightElements: p.out } }] : []),
-  ];
-}
-function linearResident(p) {
-  return p.bias ? [{ name: "GEMM 输出在 epilogue 内加 bias", elements: p.tokens * p.out }] : [];
-}
-function linearCompulsory(p) {
-  return (p.tokens * p.inDim + p.tokens * p.out) * p.b + (p.out * p.inDim + (p.bias ? p.out : 0)) * p.b;
-}
-
-/** rmsnorm 的原子分解（p: {tokens, hidden, b, weightOne, gated}）。 */
-function rmsnormDecompose(p) {
-  const e = p.tokens * p.hidden;
-  return [
-    { atom: "mul", args: { elements: e, bytesPerElement: p.b } },
-    { atom: "reduce_sum", args: { elements: e, groups: p.tokens, bytesPerElement: p.b } },
-    { atom: "rsqrt", args: { elements: p.tokens, bytesPerElement: p.b } },
-    { atom: "mul", args: { elements: e, bytesPerElement: p.b } },
-    { atom: "mul", args: { elements: e, bytesPerElement: p.b, weightElements: p.hidden } },
-    ...(p.weightOne ? [{ atom: "add", args: { elements: e, bytesPerElement: p.b } }] : []),
-    ...(p.gated ? [
-      { atom: "sigmoid", args: { elements: e, bytesPerElement: p.b } },
-      { atom: "mul", args: { elements: e, bytesPerElement: p.b } },
-    ] : []),
-  ];
-}
-function rmsnormResident(p) {
-  const e = p.tokens * p.hidden;
-  return [
-    { name: "x 的平方", elements: e },
-    { name: "均方和", elements: p.tokens },
-    { name: "rstd", elements: p.tokens },
-    { name: "x·rstd", elements: e },
-    ...(p.weightOne ? [{ name: "(1+w) 缩放中间态", elements: e }] : []),
-    ...(p.gated ? [{ name: "sigmoid(gate)", elements: e }] : []),
-  ];
-}
-function rmsnormCompulsory(p) {
-  return (2 * p.tokens * p.hidden + (p.gated ? p.tokens * p.hidden : 0)) * p.b + p.hidden * p.b;
-}
-
-/**
- * linear 三件套入口：{ decompose, resident, compulsory }。
- * modules.js 的 linear 与复合模块（mla_query_compress / mla_kv_compress /
- * hyper_connection / ple / mhc_pre / mhc_fused_post_pre）统一走这里，不再各自
- * 持有片段拷贝。调用方形状注意：mhc 的 base/scale 投影传 tokens: 0、b: 4，
- * mhc_fn 传 weightBytesPerElement: 4（分解据此把权重操作数按 fp32 计）。
- */
-export function linearAtomSteps(p) {
-  return { decompose: linearDecompose(p), resident: linearResident(p), compulsory: linearCompulsory(p) };
-}
-
-/**
- * rmsnorm 三件套入口：{ decompose, resident, compulsory }。
- * p: {tokens, hidden, b, weightOne, gated, weightWidth, affineBias} —— 其中
- * weightWidth / affineBias 是与 rmsnormCounts 对齐的签名占位：当前分解/驻留/
- * 下界不消费（与搬运前的 modules.js 片段行为一致），现有调用方也未传。
- */
-export function rmsnormAtomSteps(p) {
-  return { decompose: rmsnormDecompose(p), resident: rmsnormResident(p), compulsory: rmsnormCompulsory(p) };
-}
+export { linearAtomSteps, rmsnormAtomSteps } from "./countsAtomSteps.js";

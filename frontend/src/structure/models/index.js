@@ -85,5 +85,6 @@ export function buildNetwork(resolved, normalized) {
     architecture || normalized.modelType || "Configuration",
     architecture || "unsupported",
     [],
+    { structure_scope: "unsupported-architecture" },
   );
 }

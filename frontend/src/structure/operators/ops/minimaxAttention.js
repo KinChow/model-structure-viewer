@@ -1,6 +1,6 @@
 import { formulaForOperator } from "../formulas/index.js";
 import { shapeFlow, shapesAndDims } from "../shapes.js";
-import { moduleSpec, withShapeDims } from "../../layers/base.js";
+import { moduleSpec, withShapeDims } from "../../ir/spec.js";
 import { operatorSpec, dimWidth, weightMatrixDecl } from "./operatorSpec.js";
 import { cacheResidentDecl } from "./resident.js";
 import { scaledDotProductTail } from "./attention.js";

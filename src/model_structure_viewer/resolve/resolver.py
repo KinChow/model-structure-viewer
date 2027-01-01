@@ -15,7 +15,7 @@ from typing import Any
 
 from ..errors import ConfigError, NotFoundError
 from ..schemas import HfSearchResult, ModelEntry
-from ..settings import AppSettings
+from ..settings import AppSettings, resolve_effective_cache_policy
 from .hf_client import HuggingFaceClient
 from .local_cache import LocalModelCache, ResolvedConfig, model_id_parts
 from .remote_code import RemoteCodeFetcher
@@ -46,14 +46,16 @@ class ModelSourceResolver:
         config_path: str | None = None,
         config_json: dict[str, Any] | None = None,
         revision: str = "main",
-        cache_policy: str = "prefer-local",
+        cache_policy: str | None = None,
         detail_level: str = "compressed",
     ) -> ResolvedConfig:
+        effective_policy = resolve_effective_cache_policy(self.settings, cache_policy)
         _LOG.info(
-            "resolve start source=%s model_id=%s cache_policy=%s offline=%s",
+            "resolve start source=%s model_id=%s cache_policy=%s effective_policy=%s offline=%s",
             source,
             model_id,
             cache_policy,
+            effective_policy,
             self.settings.offline,
         )
 
@@ -65,15 +67,21 @@ class ModelSourceResolver:
                 source={"kind": "uploaded config", "detail_level": detail_level},
             )
 
+        allow_remote = effective_policy != "offline"
+
         if config_path:
             resolved = self._cache.resolve_config_path(config_path, detail_level)
-            self._maybe_fetch_remote_code(resolved, model_id=model_id, revision=revision)
+            self._maybe_fetch_remote_code(
+                resolved,
+                model_id=model_id,
+                revision=revision,
+                allow_remote=allow_remote,
+            )
             return resolved
 
         if not model_id:
             raise ConfigError("model_id, config_path, or config_json is required.")
 
-        effective_policy = "offline" if self.settings.offline else cache_policy
         if source == "builtin":
             resolved = self._resolve_builtin_model(model_id, detail_level)
         elif source == "local":
@@ -81,15 +89,20 @@ class ModelSourceResolver:
         elif source == "hf":
             if effective_policy == "offline":
                 raise ConfigError("source=hf cannot run with offline cache policy.")
-            resolved = self._resolve_hf_model(model_id, revision, cache_policy, detail_level)
+            resolved = self._resolve_hf_model(model_id, revision, effective_policy, detail_level)
         elif source == "auto":
             resolved = self._resolve_auto(
-                model_id, revision, cache_policy, effective_policy, detail_level
+                model_id, revision, effective_policy, effective_policy, detail_level
             )
         else:
             raise ConfigError(f"Unsupported source: {source}")
 
-        self._maybe_fetch_remote_code(resolved, model_id=model_id, revision=revision)
+        self._maybe_fetch_remote_code(
+            resolved,
+            model_id=model_id,
+            revision=revision,
+            allow_remote=allow_remote,
+        )
         return resolved
 
     def builtin_config_path(self, model_id: str) -> Path:
@@ -98,7 +111,7 @@ class ModelSourceResolver:
 
     # ---- HF helpers ----------------------------------------------------------------
     def search_hf_models(self, query: str, limit: int = 10) -> list[HfSearchResult]:
-        if self.settings.offline:
+        if resolve_effective_cache_policy(self.settings) == "offline":
             raise ConfigError("HF search is disabled in offline mode.")
         payload = self._hf.search_models(query, limit)
         results: list[HfSearchResult] = []
@@ -118,7 +131,7 @@ class ModelSourceResolver:
         return results
 
     def get_remote_config(self, model_id: str, revision: str = "main") -> dict[str, Any]:
-        if self.settings.offline:
+        if resolve_effective_cache_policy(self.settings) == "offline":
             raise ConfigError("HF config lookup is disabled in offline mode.")
         return self._hf.download_json(model_id, "config.json", revision)
 
@@ -207,12 +220,13 @@ class ModelSourceResolver:
         *,
         model_id: str | None,
         revision: str,
+        allow_remote: bool = True,
     ) -> None:
         if resolved.local_dir is None or model_id is None:
             return
         if resolved.source.get("kind") == "built-in config":
             return
-        if self.settings.offline or not self.settings.auto_fetch_remote_code:
+        if not allow_remote or self.settings.offline or not self.settings.auto_fetch_remote_code:
             return
         info = self._remote_code.ensure_remote_code(
             model_id=model_id,

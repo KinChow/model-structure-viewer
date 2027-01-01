@@ -2,6 +2,8 @@
 // 公式见 details/modules.md §9.5 与 details/parallel_protocol.md Q6。不再参考 llm-analysis。
 
 import { kvBytesPerCard, stateBytesPerCard, validatePdPlan } from "./parallel.js";
+import { stageFractionForScope, stageLayerBounds } from "./stagePlacement.js";
+import { addNullable } from "./nullable.js";
 import { isDiagnosticNode, walkStructure } from "./traverse.js";
 import { getFrameworkRuntimeProfile } from "../frameworkProfiles.js";
 import { FORMULAS } from "../structure/operators/formulas/index.js";
@@ -148,19 +150,102 @@ export function nodeCommunicationBytes(node, config = {}, plan = {}, options = {
 }
 
 /**
- * PD 分离的 KV 传输量，按 decode 侧 KV 布局计算。
+ * PD 分离的 KV/状态传输量：将 Prefill 产生的持久数据按 Decode 侧的 PP 阶段与
+ * TP/DP/GQA/MLA 布局映射到物理接收 rank，分别返回逐 stage 接收量、最重 rank 峰值、
+ * 集群传输总量和物理 Decode rank 数。不包含投机解码临时 scratch。
  * 来源：evolution_design.md §5.3(7) 与 F15；只给出理论传输量，不建模 overlap。
  */
-export function pdKvTransferBytes({ totalKvBytes = 0, totalStateBytes = 0, config = {}, pdPlan = {}, prefillChip, decodeChip } = {}) {
+export function pdKvTransferBytes({
+  totalKvBytes = 0,
+  totalStateBytes = 0,
+  prefillAccounting = null,
+  config = {},
+  pdPlan = {},
+  prefillChip,
+  decodeChip,
+} = {}) {
   const checked = validatePdPlan(pdPlan, config);
   if (!checked.ok) return { ok: false, errors: checked.errors, perDecodeRankBytes: null, aggregateBytes: null };
-  const perRank = kvBytesPerCard(totalKvBytes, config, checked.decodePlan);
+  const { prefillPlan, decodePlan } = checked;
+  const pp = decodePlan.pp;
+  const ranksPerStage = decodePlan.tp * decodePlan.dp;
+  const decodeRanks = ranksPerStage * pp;
+
   // 投机 scratch 是每个 prefill/decode worker 的临时工作区，不是请求持久化
   // KV/state；它进入 resident Fit/Max Context，但不随 PD prefix-cache 传输。
-  const perStateRank = stateBytesPerCard(totalStateBytes, config, checked.decodePlan);
-  const decodeRanks = checked.decodePlan.tp * checked.decodePlan.dp;
-  const layoutRepackRequired = checked.prefillPlan.tp !== checked.decodePlan.tp
-    || checked.prefillPlan.attnMode !== checked.decodePlan.attnMode;
+  const kvShard = kvBytesPerCard(totalKvBytes, config, decodePlan);
+  const stateShard = stateBytesPerCard(totalStateBytes, config, decodePlan);
+  const hasPoolLedger = Array.isArray(prefillAccounting?.pools) && prefillAccounting.pools.length > 0;
+  const hasLayerCount = Number.isFinite(config?.layers) && config.layers > 0;
+  const scope = hasPoolLedger
+    ? "pool-ledger"
+    : pp > 1
+      ? (hasLayerCount ? "layer-proportional" : "uniform-no-ledger")
+      : "single-stage";
+
+  const stages = Array.from({ length: pp }, (_, stage) => {
+    let kvBytesPerRank;
+    let stateBytesPerRank;
+    if (hasPoolLedger) {
+      kvBytesPerRank = 0;
+      stateBytesPerRank = 0;
+      for (const pool of prefillAccounting.pools) {
+        const share = stageFractionForScope(pool.scope, stage, config.layers || (pool.scope?.end ?? 0) + 1, pp);
+        kvBytesPerRank = addNullable(
+          kvBytesPerRank,
+          pool.kvBytes == null ? null : (pool.kvBytes * share / kvShard.shardFactor) * kvShard.keepRatio,
+        );
+        stateBytesPerRank = addNullable(
+          stateBytesPerRank,
+          pool.stateBytes == null ? null : (pool.stateBytes * share / stateShard.shardFactor),
+        );
+      }
+    } else if (pp > 1 && hasLayerCount) {
+      const bounds = stageLayerBounds(stage, config.layers, pp);
+      const frac = Math.max(0, bounds.end - bounds.start + 1) / config.layers;
+      kvBytesPerRank = kvShard.bytes == null ? null : kvShard.bytes * frac;
+      stateBytesPerRank = stateShard.bytes == null ? null : stateShard.bytes * frac;
+    } else {
+      const frac = 1 / pp;
+      kvBytesPerRank = kvShard.bytes == null ? null : kvShard.bytes * frac;
+      stateBytesPerRank = stateShard.bytes == null ? null : stateShard.bytes * frac;
+    }
+    const totalBytesPerRank = addNullable(kvBytesPerRank, stateBytesPerRank);
+    const aggregateKvBytes = kvBytesPerRank == null ? null : kvBytesPerRank * ranksPerStage;
+    const aggregateStateBytes = stateBytesPerRank == null ? null : stateBytesPerRank * ranksPerStage;
+    const aggregateBytes = addNullable(aggregateKvBytes, aggregateStateBytes);
+    return {
+      stage,
+      ranks: ranksPerStage,
+      kvBytesPerRank,
+      stateBytesPerRank,
+      totalBytesPerRank,
+      aggregateKvBytes,
+      aggregateStateBytes,
+      aggregateBytes,
+    };
+  });
+
+  const allStagesKnown = stages.every((entry) => entry.totalBytesPerRank != null);
+  const bottleneckStage = allStagesKnown
+    ? stages.reduce((peak, entry) => (entry.totalBytesPerRank > peak.totalBytesPerRank ? entry : peak), stages[0])
+    : null;
+  const perDecodeRankBytes = bottleneckStage ? bottleneckStage.kvBytesPerRank : null;
+  const perDecodeRankStateBytes = bottleneckStage ? bottleneckStage.stateBytesPerRank : null;
+  const peakDecodeRankTotalBytes = bottleneckStage ? bottleneckStage.totalBytesPerRank : null;
+  const aggregateKvBytes = stages.reduce((acc, entry) => addNullable(acc, entry.aggregateKvBytes), 0);
+  const aggregateStateBytes = stages.reduce((acc, entry) => addNullable(acc, entry.aggregateStateBytes), 0);
+  const aggregateBytes = addNullable(aggregateKvBytes, aggregateStateBytes);
+
+  const repackReasons = [];
+  if (prefillPlan.tp !== decodePlan.tp) repackReasons.push("tp-mismatch");
+  if (prefillPlan.pp !== decodePlan.pp) repackReasons.push("pp-mismatch");
+  if (prefillPlan.attnMode !== decodePlan.attnMode) repackReasons.push("attn-mode-mismatch");
+  if (prefillPlan.dp !== decodePlan.dp) repackReasons.push("dp-mismatch");
+  const layoutRepackRequired = prefillPlan.tp !== decodePlan.tp
+    || prefillPlan.pp !== decodePlan.pp
+    || prefillPlan.attnMode !== decodePlan.attnMode;
+
   const prefillLink = prefillChip?.interconnect?.inter_node?.bandwidth || prefillChip?.interconnect?.intra_node?.bandwidth;
   const decodeLink = decodeChip?.interconnect?.inter_node?.bandwidth || decodeChip?.interconnect?.intra_node?.bandwidth;
   const linkBandwidth = prefillLink && decodeLink ? Math.min(prefillLink, decodeLink) : prefillLink || decodeLink || null;
@@ -170,23 +255,28 @@ export function pdKvTransferBytes({ totalKvBytes = 0, totalStateBytes = 0, confi
   return {
     ok: true,
     errors: [],
-    perDecodeRankBytes: perRank.bytes,
+    scope,
+    stages,
+    bottleneckStage: bottleneckStage ? bottleneckStage.stage : null,
+    perDecodeRankBytes,
     decodeRanks,
-    perDecodeRankStateBytes: perStateRank.bytes,
-    aggregateStateBytes: perStateRank.bytes * decodeRanks,
-    aggregateBytes: perRank.bytes * decodeRanks + perStateRank.bytes * decodeRanks,
+    perDecodeRankStateBytes,
+    peakDecodeRankTotalBytes,
+    aggregateKvBytes,
+    aggregateStateBytes,
+    aggregateBytes,
     linkBandwidth,
     linkSourceCode: linkBandwidth ? linkSourceCode : "comm.missingLink",
-    // P10（协议 Q7②）：传输时间 = bytes / 链路带宽（闭式，不建模 overlap/协议开销）。
-    // bytes 取 per-decode-rank 的 KV+state（时间口径与单卡接收量一致）。
-    transferSeconds: linkBandwidth
-      ? (perRank.bytes + perStateRank.bytes) / linkBandwidth
+    // P10（协议 Q7②）：传输时间 = 最重接收 rank 字节 / 链路带宽（闭式，不建模 overlap/协议开销）。
+    transferSeconds: linkBandwidth && peakDecodeRankTotalBytes != null
+      ? peakDecodeRankTotalBytes / linkBandwidth
       : null,
     layoutRepackRequired,
-    shardFactor: perRank.shardFactor,
-    stateShardFactor: perStateRank.shardFactor,
-    prefillPlan: checked.prefillPlan,
-    decodePlan: checked.decodePlan,
+    repackReasons,
+    shardFactor: kvShard.shardFactor,
+    stateShardFactor: stateShard.shardFactor,
+    prefillPlan,
+    decodePlan,
   };
 }
 

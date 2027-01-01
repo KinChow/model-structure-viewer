@@ -14,10 +14,10 @@ import { getChipCoverage } from "../cost/chips/coverage.js";
 import { DEFAULT_COMPARE_PLAN, DEFAULT_PLAN } from "../cost/defaults.js";
 import { DEFAULT_EFFICIENCY } from "../cost/efficiency.js";
 import { etaDisclosureModel } from "../cost/ui.js";
-import { formatIssue, formatIssues, issueKey, t } from "../i18n/format.js";
-import { formulaExplanation } from "../i18n/formulaExplanations.js";
+import { formatIssues, t } from "../i18n/format.js";
 import { focusTopLevelPath } from "../diagram/focusGraph.js";
 import { renderLayoutGraphToSvg } from "../diagram/exportSvg.js";
+import DiagramFooterMeta from "./diagram/DiagramFooterMeta.jsx";
 
 function downloadSvg(structure, layoutGraph, options = {}) {
   if (!structure || !layoutGraph) return "empty";
@@ -58,10 +58,6 @@ function scenarioLabel(prefix, scenario, language = "zh") {
   if (!scenario) return prefix;
   const { chip, plan } = scenario;
   return `${prefix} · ${chip?.name || (language === "en" ? "unknown GPU" : "未知芯片")} · TP ${plan.tp} / EP ${plan.ep} / Attention ${String(plan.attnMode).toUpperCase()} · ${chipLinkText(chip, language)}`;
-}
-
-function coverageWarningText(warning, language) {
-  return formatIssue(language, warning);
 }
 
 function DiagramPane({ label, syncId, onExportSvg, exportLabel, exportDisabled, ...diagramProps }) {
@@ -313,7 +309,7 @@ function ArchitectureTab({
           <button type="button" aria-expanded={treeOpen} onClick={() => setTreeOpen(!treeOpen)}>{english ? "Model tree" : "模型树"}</button>
           {!compareActive && <button type="button" aria-pressed={explorerOpen} onClick={() => setExplorerOpen(!explorerOpen)}>{explorerOpen ? "React Flow" : "Model Explorer β"}</button>}
           <button type="button" onClick={() => setCanvasFocus((value) => !value)}>{canvasFocus ? ui.exitFocus : ui.focus}</button>
-          {!showingExplorer && (focusPath || focusTopLevelPath(selectedPath)) && <button type="button" onClick={() => onFocusPathChange?.(focusPath ? null : focusTopLevelPath(selectedPath))}>{focusPath ? ui.closeModule : ui.openModule}</button>}
+          {!showingExplorer && (focusPath || focusTopLevelPath(selectedPath, structure?.graph)) && <button type="button" onClick={() => onFocusPathChange?.(focusPath ? null : focusTopLevelPath(selectedPath, structure?.graph))}>{focusPath ? ui.closeModule : ui.openModule}</button>}
           {costAvailable && advancedOpen && <div className="toolbar-analysis" aria-label={ui.analysis}>
           {!compactControls && <label className="lens-control">GPU<select value={chip?.id || ""} onChange={(event) => changeChip(event.target.value)}>{chips.map((entry) => <option key={entry.id} value={entry.id}>{chipOptionText(entry)}</option>)}</select></label>}
           {!compactControls && <>
@@ -363,27 +359,6 @@ function ArchitectureTab({
           {exportStatus && <span className="export-status" role="status" aria-live="polite">{exportStatus === "ok" ? ui.exportOk : exportStatus === "empty" ? ui.exportEmpty : ui.exportFail}</span>}
         </div>
       </div>
-      {costAvailable && <div className="diagram-lens-status" aria-label="Active Cost Lens">
-        <span className="lens-status-mode">{activeMode === "pd" ? "PD" : english ? "Centralized" : "集中式"}</span>
-        <span>{chip?.name || "Unknown GPU"}</span>
-        {activeMode === "pd" && <span>{phase}</span>}
-        <span>{activeNodes?.[activeMode === "pd" ? phase : "centralized"] || 1} {activeNodes?.[activeMode === "pd" ? phase : "centralized"] === 1 ? (english ? "node" : "节点") : (english ? "nodes" : "节点")} × {gpusPerNode} GPU</span>
-        <span>TP{plan.tp} / PP{plan.pp || 1} / EP{plan.ep} / DP{plan.dp || 1}</span>
-        <span>{english ? "Cost Lens" : "成本 Lens"}: {["compute", "memory", "vram"].filter((id) => activeLenses.has(id)).map((id) => id === "vram" ? "VRAM" : id === "memory" ? (english ? "Memory traffic" : "访存流量") : "Compute").join(" · ") || "None"}</span>
-      </div>}
-      <div className="diagram-legend" aria-label={language === "en" ? "Node and edge legend" : "节点与连线图例"}>{[["model", language === "en" ? "Container" : "容器"], ["embedding", "Embedding"], ["attention", "Attention"], ["mlp", "MLP / MoE"], ["output", language === "en" ? "Output" : "输出"]].map(([kind, label]) => <span key={kind}><i className={`legend-dot ${kind}`} />{label}</span>)}<span><i className="legend-frame structure" />{language === "en" ? "Structure containers" : "结构容器"}</span><span><i className="legend-line dataflow" />{language === "en" ? "Data flow" : "数据流"}</span><span><i className="legend-line selected-path" />{language === "en" ? "Selected path" : "选中路径"}</span><span><i className="legend-dot selected-node" />{language === "en" ? "Path nodes" : "路径节点"}</span></div>
-      {formulaLinks.length > 0 && <div className={`formula-strip${formulaOpen ? " is-open" : ""}`} aria-label={language === "en" ? "Formula index" : "公式索引"}>
-        <button type="button" className="formula-strip-toggle" aria-expanded={formulaOpen} aria-controls="formula-index-items" onClick={() => setFormulaOpen((value) => !value)}>
-          <span className="formula-strip-label">{language === "en" ? "Formula index" : "公式索引"}</span>
-          <span className="formula-strip-count">{formulaLinks.length}</span>
-          {activeFormulaPath && <span className="formula-strip-active">{formulaLinks.find((link) => link.path === activeFormulaPath)?.formulaId || "linked"}</span>}
-          <span className="formula-strip-chevron" aria-hidden="true">{formulaOpen ? "−" : "+"}</span>
-        </button>
-        <div id="formula-index-items" className="formula-strip-links" hidden={!formulaOpen}>{formulaLinks.map((link) => <button key={link.path} data-node-path={link.path} className={activeFormulaPath === link.path ? "active" : ""} aria-pressed={activeFormulaPath === link.path} title={language === "en" ? formulaExplanation(link.formulaId, link.formulaId) : (link.explanation || link.formulaId)} onMouseEnter={() => setFormulaHoveredPath(link.path)} onMouseLeave={() => setFormulaHoveredPath(null)} onClick={() => onSelectNode?.(link.path)}>{link.formulaId}</button>)}</div>
-      </div>}
-      {/* M11-P1-1：coverage 行移出 compactControls 条件——compact 态此前永不渲染，
-          芯片缺项与"跨节点偏乐观"警告全部丢失（DetailWorkspace 恒传 compactControls）。 */}
-      {chip && <div className="lens-coverage"><b>{chip.name}</b>{coverage.missing.length > 0 && <span>{t(language, "coverage.missing")}{coverage.missing.join(english ? ", " : "、")}</span>}{coverage.warnings.map((warning, index) => <span key={issueKey(warning, index)}>{coverageWarningText(warning, language)}</span>)}{chip.source?.startsWith("http") && <a href={chip.source} target="_blank" rel="noreferrer">{t(language, "coverage.specSource")}</a>}{(english ? chip.notes_en : chip.notes)?.filter(Boolean).map((note, index) => <span key={`chip-note-${index}`} className="lens-note">{note}</span>)}{comparisonMode === COMPARISON_MODE.CHIP && compareScenario?.chip && compareCoverage && <><b>{compareScenario.chip.name}</b>{compareCoverage.missing.length > 0 && <span>{t(language, "coverage.missing")}{compareCoverage.missing.join(english ? ", " : "、")}</span>}{compareCoverage.warnings.map((warning, index) => <span key={`${compareScenario.chip.id}-${issueKey(warning, index)}`}>{coverageWarningText(warning, language)}</span>)}{compareScenario.chip.source?.startsWith("http") && <a href={compareScenario.chip.source} target="_blank" rel="noreferrer">{t(language, "coverage.specSource")}</a>}{(english ? compareScenario.chip.notes_en : compareScenario.chip.notes)?.filter(Boolean).map((note, index) => <span key={`cmp-note-${index}`} className="lens-note">{note}</span>)}</>}</div>}
       {structure && nodeLensResult && !nodeLensResult.ok && <div className="cost-plan-error">{t(language, "coverage.baseInvalid", { errors: formatIssues(language, nodeLensResult.errors) })}</div>}
       {structure && compareLensResult && !compareLensResult.ok && <div className="cost-plan-error">{t(language, "coverage.compareInvalid", { errors: formatIssues(language, compareLensResult.errors) })}</div>}
       {compareScenario && compareLensResult?.ok && <div className={`lens-flips${flips.length === 0 ? " empty" : ""}`}>{flips.length > 0 ? <>{english ? "Bound flips: " : "瓶颈类型翻转："}{flips.length} {english ? "nodes" : "个节点"}（{flips.slice(0, 4).map((flip) => `${flip.primary}→${flip.secondary}`).join(english ? ", " : "、")}{flips.length > 4 ? "…" : ""}）</> : (english ? "No bound flips under the current conditions" : "当前条件下没有瓶颈类型翻转")}</div>}
@@ -430,6 +405,28 @@ function ArchitectureTab({
       : (
         <EmptyState />
       )}
+      <DiagramFooterMeta
+        language={language}
+        english={english}
+        costAvailable={costAvailable}
+        activeMode={activeMode}
+        phase={phase}
+        chip={chip}
+        activeNodes={activeNodes}
+        gpusPerNode={gpusPerNode}
+        plan={plan}
+        activeLenses={activeLenses}
+        formulaLinks={formulaLinks}
+        formulaOpen={formulaOpen}
+        onToggleFormulaOpen={() => setFormulaOpen((value) => !value)}
+        activeFormulaPath={activeFormulaPath}
+        onHoverFormulaPath={setFormulaHoveredPath}
+        onSelectNode={onSelectNode}
+        coverage={coverage}
+        comparisonMode={comparisonMode}
+        compareScenario={compareScenario}
+        compareCoverage={compareCoverage}
+      />
     </section>
   );
 }

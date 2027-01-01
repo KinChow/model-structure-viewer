@@ -94,6 +94,7 @@ export async function readSafetensorsHeaders({
       expectedTensorsByShard: indexPlan.expectedTensorsByShard,
       expectedOwnerByTensor: indexPlan.expectedOwnerByTensor,
       expectedBytes: indexPlan.expectedBytes,
+      requireOffsets: true,
     });
     let firstIntegrityFailure = null;
     const outcomes = await mapWithConcurrency(
@@ -101,9 +102,9 @@ export async function readSafetensorsHeaders({
       maxConcurrency,
       async (shardPath) => {
         try {
-          const header = await readShardHeader(`${base}/${shardPath}`, fetchImpl, signal);
+          const { header, payloadLength } = await readShardHeader(`${base}/${shardPath}`, fetchImpl, signal);
           if (!firstIntegrityFailure) {
-            const step = accumulator.addShard(shardPath, header);
+            const step = accumulator.addShard(shardPath, header, { payloadLength });
             if (step.failure) firstIntegrityFailure = step.failure;
           }
           return { shardPath, error: null };
@@ -141,9 +142,9 @@ export async function readSafetensorsHeaders({
   }
 
   const singleShard = "model.safetensors";
-  const header = await readShardHeader(`${base}/${singleShard}`, fetchImpl, signal);
+  const { header, payloadLength } = await readShardHeader(`${base}/${singleShard}`, fetchImpl, signal);
   signal?.throwIfAborted();
-  return validateUnindexedShardHeaders([{ shardPath: singleShard, header }]);
+  return validateUnindexedShardHeaders([{ shardPath: singleShard, header, payloadLength }], { requireOffsets: true });
 }
 
 /** Resolve config.json location and relative directory entries for local folder uploads. */
@@ -291,12 +292,13 @@ export async function readLocalSafetensorsHeaders(files = [], { signal, baseDir 
       expectedTensorsByShard: validatedIndex.expectedTensorsByShard,
       expectedOwnerByTensor: validatedIndex.expectedOwnerByTensor,
       expectedBytes: validatedIndex.expectedBytes,
+      requireOffsets: true,
     });
     for (const { shardPath, file } of presentShards) {
       signal?.throwIfAborted();
       const loaded = await loadLocalShardHeader(file, shardPath, signal);
       if (loaded.failure) return loaded.failure;
-      const step = accumulator.addShard(shardPath, loaded.header);
+      const step = accumulator.addShard(shardPath, loaded.header, { payloadLength: loaded.payloadLength });
       if (step.failure) return step.failure;
     }
     signal?.throwIfAborted();
@@ -341,14 +343,17 @@ export async function readLocalSafetensorsHeaders(files = [], { signal, baseDir 
   signal?.throwIfAborted();
   const loaded = await loadLocalShardHeader(file, localPath, signal);
   if (loaded.failure) return loaded.failure;
-  return validateUnindexedShardHeaders([{ shardPath: localPath, header: loaded.header }]);
+  return validateUnindexedShardHeaders(
+    [{ shardPath: localPath, header: loaded.header, payloadLength: loaded.payloadLength }],
+    { requireOffsets: true },
+  );
 }
 
 async function loadLocalShardHeader(file, shardPath, signal) {
   try {
-    const header = await readLocalShardHeader(file, signal);
+    const { header, payloadLength } = await readLocalShardHeader(file, signal);
     signal?.throwIfAborted();
-    return { header };
+    return { header, payloadLength };
   } catch (error) {
     signal?.throwIfAborted();
     return {
@@ -382,8 +387,8 @@ async function readShardHeader(shardUrl, fetchImpl, signal) {
   const headerLen = readU64LE(lenBuf);
   const jsonBytes = await rangeBytes(fetchImpl, shardUrl, 8, 8 + headerLen - 1, signal);
   const header = JSON.parse(new TextDecoder().decode(jsonBytes));
-  checkPayload(header, lenBuf.fileLength - 8 - headerLen);
-  return header;
+  const payloadLength = Number.isFinite(lenBuf.fileLength) ? lenBuf.fileLength - 8 - headerLen : undefined;
+  return { header, payloadLength };
 }
 
 async function readLocalShardHeader(file, signal) {
@@ -394,15 +399,8 @@ async function readLocalShardHeader(file, signal) {
   const jsonBytes = new Uint8Array(await awaitWithAbort(file.slice(8, 8 + headerLen).arrayBuffer(), signal));
   if (jsonBytes.length < headerLen) throw new Error("safetensors header is truncated");
   const header = JSON.parse(new TextDecoder().decode(jsonBytes));
-  checkPayload(header, file.size - 8 - headerLen);
-  return header;
-}
-
-function checkPayload(header, length) {
-  if (!Number.isFinite(length)) return;
-  for (const tensor of Object.values(header)) {
-    if (tensor?.data_offsets?.[1] > length) throw new Error("safetensors data is truncated");
-  }
+  const payloadLength = Number.isFinite(file.size) ? file.size - 8 - headerLen : undefined;
+  return { header, payloadLength };
 }
 
 async function rangeBytes(fetchImpl, url, start, end, signal) {

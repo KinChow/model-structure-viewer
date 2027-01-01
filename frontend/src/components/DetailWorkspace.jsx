@@ -1,6 +1,9 @@
-import { navigate, focusForSelection } from "../diagram/state/navigation.js";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import frontendPackage from "../../package.json";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import {
+  createNavigationState,
+  modelIdentityForStructure,
+  navigationReducer,
+} from "../diagram/state/navigation.js";
 import SummaryChips from "./SummaryChips";
 import StructureSearchBox from "./StructureSearchBox";
 import ArchitectureTab from "./ArchitectureTab";
@@ -9,33 +12,24 @@ import DiagnosticsPanel from "./DiagnosticsPanel";
 import ExportTab from "./ExportTab";
 import RawConfigTab from "./RawConfigTab";
 import NodeDetailPanel from "./NodeDetailPanel";
-import { isCheckpointOnly, structureStatus } from "../diagnostics";
+import { DetailHeader, ModelSummaryPanel, WorkspaceAnswerBar } from "./WorkspaceChrome.jsx";
+import { canAnalyzeForward } from "../diagnostics";
 import { graphWeightCapacity } from "../cost/memory.js";
 import { COMPARISON_MODE } from "../diagram/compare.js";
-import { classifyNodeLensForChip, prepareNodeLensRows } from "../diagram/lens.js";
 import { DEFAULT_COMPARE_PLAN, DEFAULT_LOADS } from "../cost/defaults.js";
 import { useWorkspaceCost } from "../hooks/useWorkspaceCost.js";
+import { usePrimaryLens } from "../hooks/usePrimaryLens.js";
 import { useDeploymentDefaults } from "../hooks/useDeploymentDefaults.js";
 import { useWorkspaceViewState } from "../hooks/useWorkspaceViewState.js";
 import { DEFAULT_EFFICIENCY } from "../cost/efficiency.js";
-import { graphNodeAt, graphShallowChildren, graphViewNode } from "../structure/graph/selectors.js";
-import { formatBytes } from "../formatters.js";
+import { graphAncestors, graphNodeAt, graphShallowNodeWithChildren } from "../structure/graph/selectors.js";
 import {
   buildDeploymentSummaryText,
-  buildModelSummaryRows,
-  buildNodeLensOptions,
   buildWorkspaceFitView,
 } from "./workspaceViewModel.js";
 
 function breadcrumbForPath(graph, path) {
-  if (!graph?.nodes || !path) return [];
-  const items = [];
-  let current = graphNodeAt(graph, path);
-  while (current) {
-    items.unshift({ path: current.id, name: current.name });
-    current = current.parent_id ? graphNodeAt(graph, current.parent_id) : null;
-  }
-  return items;
+  return graphAncestors(graph, path).map((node) => ({ path: node.id, name: node.name }));
 }
 
 function parameterTotalForStructure(structure) {
@@ -44,103 +38,6 @@ function parameterTotalForStructure(structure) {
   if (!structure?.graph) return { value: null, derived: false };
   const derived = graphWeightCapacity(structure.graph).elements;
   return { value: derived > 0 ? derived : null, derived: derived > 0 };
-}
-
-function ModelSummaryPanel({ structure, sourceLabel, language, onSelectPath, parameterTotal }) {
-  const summary = structure?.summary || {};
-  const status = structureStatus(structure, language);
-  const english = language === "en";
-  const rows = buildModelSummaryRows({ summary, sourceLabel, status, parameterTotal, language });
-  const topLevel = structure?.graph?.nodes
-    ? graphShallowChildren(structure.graph, structure.graph.root_id || "root")
-    : [];
-
-  return (
-    <div className="model-inspector-summary">
-      <span className="inspector-kicker">{english ? "MODEL SUMMARY" : "模型摘要"}</span>
-      <h2>{summary.model_family || summary.model_type || "Model"}</h2>
-      <dl className="model-summary-grid">
-        {rows.map(([label, value]) => (
-          <span key={label}>
-            <dt>{label}</dt>
-            <dd>{value ?? "-"}</dd>
-          </span>
-        ))}
-      </dl>
-      <p className="model-summary-status" title={status.detail}>{status.detail}</p>
-      <section className="summary-module-section">
-        <h3>{english ? "Top-level modules" : "顶层模块"}</h3>
-        <div className="summary-module-list">
-          {topLevel.map((node, index) => (
-            <button
-              type="button"
-              key={node.path || node.id}
-              onClick={() => onSelectPath?.(structure?.graph?.nodes ? node.path : `root.${index}`)}
-            >
-              <span className="summary-module-kind">{node.type}</span>
-              <strong>{node.name}</strong>
-              {node.repeat > 1 && <b>×{node.repeat}</b>}
-              <span className="summary-module-arrow">→</span>
-            </button>
-          ))}
-        </div>
-      </section>
-      <p>
-        {english
-          ? "Select a module or structure node to inspect details."
-          : "选择模块或结构节点查看详情。"}
-      </p>
-      <div className="inspector-rule" />
-    </div>
-  );
-}
-
-function DetailHeader({
-  structure,
-  language,
-  onLanguageChange,
-  onThemeChange,
-  theme,
-  onBack,
-  onSettings,
-}) {
-  const id = structure?.source?.model_id
-    || structure?.summary?.model_family
-    || structure?.summary?.model_type
-    || "model";
-  const english = language === "en";
-  const themeAction = theme === "dark"
-    ? (english ? "Switch to light theme" : "切换到浅色主题")
-    : (english ? "Switch to dark theme" : "切换到深色主题");
-
-  return (
-    <header className="detail-header">
-      <button className="detail-brand" type="button" onClick={onBack}>
-        Model Structure Viewer <span className="detail-version">v{frontendPackage.version}</span>
-      </button>
-      <div className="detail-model-id" title={id}>{id}</div>
-      <div className="detail-header-actions">
-        <button
-          type="button"
-          data-testid="language-toggle"
-          onClick={() => onLanguageChange(english ? "zh" : "en")}
-        >
-          {english ? "EN / 中" : "中 / EN"}
-        </button>
-        <button
-          type="button"
-          title={themeAction}
-          aria-label={themeAction}
-          onClick={onThemeChange}
-        >
-          {theme === "dark" ? (english ? "Dark" : "深色") : (english ? "Light" : "浅色")}
-        </button>
-        <button type="button" onClick={onSettings}>
-          {english ? "Model options" : "模型选项"}
-        </button>
-      </div>
-    </header>
-  );
 }
 
 const WORKSPACE_LABELS = {
@@ -160,6 +57,7 @@ const WORKSPACE_LABELS = {
     pInspector: "Details",
     pDiagnostics: "Diagnostics",
     abFit: "Fit",
+    abCardMem: "Peak VRAM / GPU",
     abMem: "Total VRAM",
     abBound: "Bound",
     abGpu: "GPUs",
@@ -180,6 +78,7 @@ const WORKSPACE_LABELS = {
     pInspector: "详情",
     pDiagnostics: "诊断",
     abFit: "装得下",
+    abCardMem: "单卡峰值显存",
     abMem: "总显存",
     abBound: "瓶颈",
     abGpu: "需要 GPU",
@@ -219,8 +118,6 @@ export default function DetailWorkspace({
   const {
     auxView,
     setAuxView,
-    focusPath,
-    setFocusPath,
     costOpen,
     setCostOpen,
     inspectorCollapsed,
@@ -236,6 +133,20 @@ export default function DetailWorkspace({
     markViewCustom,
   } = useWorkspaceViewState({ structure });
 
+  const graph = structure?.graph;
+  const modelIdentity = modelIdentityForStructure(structure);
+  const [navState, dispatchNav] = useReducer(
+    navigationReducer,
+    modelIdentity,
+    createNavigationState,
+  );
+  useEffect(() => {
+    dispatchNav({ type: "REPLACE_GRAPH", graph, modelIdentity });
+    if (selectedNodePath && graph?.nodes && !graphNodeAt(graph, selectedNodePath)) {
+      selectPath(null);
+    }
+  }, [graph, modelIdentity]);
+
   const auxPanelRef = useRef(null);
   useEffect(() => {
     if (!auxView) return;
@@ -247,14 +158,12 @@ export default function DetailWorkspace({
     node.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "nearest" });
   }, [auxView]);
 
-  // 人因优化：打开「导出」面板 / 切换格式 / 结构变化时自动生成内容，
-  // 不再要求先手动点一次按钮。
   useEffect(() => {
     if (auxView === "export" && structure) exporter.run(structure);
   }, [auxView, structure, exporter.format]);
 
-  const checkpointOnly = isCheckpointOnly(structure);
-  const costStructure = checkpointOnly ? null : structure;
+  const forwardSupported = canAnalyzeForward(structure);
+  const costStructure = forwardSupported ? structure : null;
   const [activePhase, setActivePhase] = useState("prefill");
   const [activeMode, setActiveMode] = useState("centralized");
   const [activeMachineId, setActiveMachineId] = useState(chips?.[0]?.id || "");
@@ -298,6 +207,8 @@ export default function DetailWorkspace({
     nodeCosts,
     plan,
     load,
+    projected,
+    peakCardVram,
     deploymentFit,
     roofline,
     requiredGpus,
@@ -310,6 +221,8 @@ export default function DetailWorkspace({
     activeChip,
     deploymentFit,
     roofline,
+    projected,
+    peakCardVram,
     requiredGpus,
     totalGpus,
     activeMode,
@@ -317,8 +230,8 @@ export default function DetailWorkspace({
   });
 
   const { nodeLensOptions, nodeLensResult } = usePrimaryLens({
-    structure, checkpointOnly, load, plan, efficiency, frameworkProfile, assumptions,
-    config, nodeCosts, lensPhase, activeChip,
+    structure, checkpointOnly: !forwardSupported, load, plan, efficiency, frameworkProfile, assumptions,
+    config, nodeCosts, lensPhase, activeChip, availableGpus: totalGpus,
   });
   const nodeLens = nodeLensResult?.nodes;
 
@@ -326,27 +239,29 @@ export default function DetailWorkspace({
   const rawJson = auxView === "raw" && structure?.extra_config
     ? JSON.stringify(structure.extra_config, null, 2)
     : "";
-  const graph = structure?.graph;
   const selectedPath = selectedNodePath || null;
-  const [history, setHistory] = useState({ paths: [], index: -1 });
-  useEffect(() => setHistory({ paths: [], index: -1 }), [graph]);
+  const { focusPath, history } = navState;
+  const setFocusPath = useCallback((path) => {
+    dispatchNav({ type: "FOCUS_MODULE", path });
+  }, []);
   const onSelectNode = useCallback((path) => {
-    setFocusPath(previous => focusForSelection(graph, previous, path));
-    setHistory(previous => navigate(previous, { path }));
+    dispatchNav({ type: "SELECT_NODE", graph, path });
     selectPath(path);
-  }, [graph, selectPath, setFocusPath]);
+  }, [graph, selectPath]);
   const toggleGroup = useCallback((path) => {
-    setHistory(previous => navigate(previous, { path }));
+    dispatchNav({ type: "TOGGLE_GROUP", path });
     onToggleLayerPath(path);
   }, [onToggleLayerPath]);
-  function moveHistory(step) {
-    const next = navigate(history, { step });
-    if (next === history) return;
-    setHistory(next);
-    onSelectNode(next.paths[next.index]);
-  }
+  const moveHistory = useCallback((step) => {
+    const nextIndex = history.index + step;
+    if (nextIndex < 0 || nextIndex >= history.paths.length) return;
+    const targetPath = history.paths[nextIndex];
+    dispatchNav({ type: "RESTORE_HISTORY", graph, step });
+    selectPath(targetPath);
+  }, [graph, history, selectPath]);
+
   const selectedData = useMemo(
-    () => (selectedPath ? graphViewNode(graph, selectedPath) : null),
+    () => (selectedPath ? graphShallowNodeWithChildren(graph, selectedPath) : null),
     [graph, selectedPath],
   );
   const parameterTotal = useMemo(() => parameterTotalForStructure(structure), [structure]);
@@ -388,6 +303,16 @@ export default function DetailWorkspace({
   const loadingText = loadingLabels[loadingPhase]
     || (language === "en" ? "Opening model..." : "正在打开模型...");
 
+  const hasErrorDiagnostics = Boolean(
+    structure?.source?.diagnostics?.unsupported?.length > 0
+    || structure?.source?.diagnostics?.warnings?.length > 0
+    || structure?.source?.checkpoint_truth === "unavailable"
+    || structure?.source?.checkpoint_truth === "partial"
+    || structure?.source?.checkpoint_truth === "empty",
+  );
+  const showTopDiagnostics = !forwardSupported || (showDiagnostics && hasErrorDiagnostics);
+  const showBottomDiagnostics = forwardSupported && showDiagnostics && !hasErrorDiagnostics;
+
   return (
     <main className={`detail-page theme-${theme}${auxView ? " has-aux" : ""}`}>
       <DetailHeader
@@ -405,127 +330,109 @@ export default function DetailWorkspace({
         <SummaryChips structure={structure} sourceLabel={sourceLabel} language={language} />
       </section>
 
-      {(showDiagnostics || checkpointOnly) && (
+      {showTopDiagnostics && (
         <DiagnosticsPanel structure={structure} language={language} />
       )}
 
       <section className={`detail-layout${showInspector ? "" : " inspector-hidden"}`}>
-        <div className={`detail-main${!checkpointOnly && costOpen ? " cost-open" : ""}`}>
-          <div className="detail-search-row">
-            <StructureSearchBox
-              value={searchTerm}
-              onChange={onSearchChange}
-              hitCount={matchedPaths.size}
-              results={matchResults}
-              onSelect={selectSearchResult}
-              language={language}
-            />
-            <div className="detail-aux-actions">
-              <button
-                type="button"
-                className={auxView === "export" ? "active" : ""}
-                onClick={() => setAuxView(auxView === "export" ? null : "export")}
-              >
-                {t.export}
-              </button>
-              <button
-                type="button"
-                className={auxView === "raw" ? "active" : ""}
-                onClick={() => setAuxView(auxView === "raw" ? null : "raw")}
-              >
-                {t.raw}
-              </button>
+        <div className={`detail-main${forwardSupported && costOpen ? " cost-open" : ""}`}>
+          <div className="detail-controls-bar">
+            <div className="detail-search-row">
+              <StructureSearchBox
+                value={searchTerm}
+                onChange={onSearchChange}
+                hitCount={matchedPaths.size}
+                results={matchResults}
+                onSelect={selectSearchResult}
+                language={language}
+              />
+              <div className="detail-aux-actions">
+                <button
+                  type="button"
+                  className={auxView === "export" ? "active" : ""}
+                  onClick={() => setAuxView(auxView === "export" ? null : "export")}
+                >
+                  {t.export}
+                </button>
+                <button
+                  type="button"
+                  className={auxView === "raw" ? "active" : ""}
+                  onClick={() => setAuxView(auxView === "raw" ? null : "raw")}
+                >
+                  {t.raw}
+                </button>
+              </div>
             </div>
+
+            {forwardSupported && (
+              <div className="detail-view-presets" role="group" aria-label={t.view}>
+                <span className="detail-view-label">{t.view}</span>
+                {presetItems.map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={viewPreset === id ? "active" : ""}
+                    aria-pressed={viewPreset === id}
+                    onClick={() => applyViewPreset(id)}
+                  >
+                    {label}
+                  </button>
+                ))}
+                {viewPreset === "custom" ? (
+                  <span className="detail-view-panels" role="group" aria-label={t.panels}>
+                    <span className="detail-view-panels-label">{t.panels}</span>
+                    {panelToggles.map(([id, label, on, toggle]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        className={on ? "active" : ""}
+                        aria-pressed={on}
+                        onClick={toggle}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </span>
+                ) : null}
+              </div>
+            )}
           </div>
 
-          {!checkpointOnly && (
-            <div className="detail-view-presets" role="group" aria-label={t.view}>
-              <span className="detail-view-label">{t.view}</span>
-              {presetItems.map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  className={viewPreset === id ? "active" : ""}
-                  aria-pressed={viewPreset === id}
-                  onClick={() => applyViewPreset(id)}
-                >
-                  {label}
-                </button>
-              ))}
-              {viewPreset === "custom" ? (
-                <span className="detail-view-panels" role="group" aria-label={t.panels}>
-                  <span className="detail-view-panels-label">{t.panels}</span>
-                  {panelToggles.map(([id, label, on, toggle]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      className={on ? "active" : ""}
-                      aria-pressed={on}
-                      onClick={toggle}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </span>
-              ) : null}
-            </div>
-          )}
+          {(costFitStatus || forwardSupported) && (
+            <div className="detail-status-strip">
+              <WorkspaceAnswerBar
+                costFitStatus={costFitStatus}
+                fitLabel={fitLabel}
+                fitClass={fitClass}
+                labels={t}
+              />
 
-          {costFitStatus && (
-            <div className="detail-answer-bar" aria-label={t.answer || "summary"}>
-              <span className="ab-item">
-                <i>{t.abFit}</i>
-                <b className={`detail-fit-status ${fitClass}`}>{fitLabel || t.unknown}</b>
-              </span>
-              <span className="ab-item">
-                <i>{t.abMem}</i>
-                <b>
-                  {formatBytes(costFitStatus.totalVram)}
-                  {costFitStatus.capacity ? ` / ${formatBytes(costFitStatus.capacity)}` : ""}
-                </b>
-              </span>
-              <span className="ab-item">
-                <i>{t.abBound}</i>
-                <b>
-                  {costFitStatus.boundCategoryLabel || costFitStatus.boundLabel || t.unknown}
-                </b>
-              </span>
-              {costFitStatus.requiredGpus != null && (
-                <span className="ab-item">
-                  <i>{t.abGpu}</i>
-                  <b>
-                    {costFitStatus.requiredGpus}
-                    {costFitStatus.totalGpus != null ? ` / ${costFitStatus.totalGpus}` : ""}
-                  </b>
-                </span>
+              {forwardSupported && (
+                <div className="detail-cost-toggle">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCostOpen((value) => !value);
+                      markViewCustom();
+                    }}
+                    aria-expanded={costOpen}
+                    aria-controls="detail-cost-panel"
+                  >
+                    <span>{t.cost}</span>
+                    <span className="detail-cost-summary">
+                      {activeMode === "pd"
+                        ? deploymentSummary
+                        : `${t.centralized} · ${deploymentSummary}`}
+                    </span>
+                    {fitLabel && <span className={`detail-fit-status ${fitClass}`}>{fitLabel}</span>}
+                    <span>{costOpen ? "−" : "+"}</span>
+                  </button>
+                </div>
               )}
             </div>
           )}
 
-          {!checkpointOnly && (
-            <div className="detail-cost-toggle">
-              <button
-                type="button"
-                onClick={() => {
-                  setCostOpen((value) => !value);
-                  markViewCustom();
-                }}
-                aria-expanded={costOpen}
-                aria-controls="detail-cost-panel"
-              >
-                <span>{t.cost}</span>
-                <span className="detail-cost-summary">
-                  {activeMode === "pd"
-                    ? deploymentSummary
-                    : `${t.centralized} · ${deploymentSummary}`}
-                </span>
-                {fitLabel && <span className={`detail-fit-status ${fitClass}`}>{fitLabel}</span>}
-                <span>{costOpen ? "−" : "+"}</span>
-              </button>
-            </div>
-          )}
-
-          {!checkpointOnly && (
+          {forwardSupported && (
             <div
               id="detail-cost-panel"
               className={`detail-cost-panel${costOpen ? "" : " is-collapsed"}`}
@@ -580,7 +487,7 @@ export default function DetailWorkspace({
             chips={chips}
             onAddChip={onAddChip}
             compactControls
-            costAvailable={!checkpointOnly}
+            costAvailable={forwardSupported}
             diagram={{
               zoom,
               fitNonce,
@@ -596,13 +503,14 @@ export default function DetailWorkspace({
               onExpandAllGroups: onExpandAllLayers,
               onCollapseAllGroups: () => {
                 setFocusPath(null);
+                dispatchNav({ type: "SELECT_NODE", path: null });
                 onCollapseAllLayers();
               },
               focusPath,
               onFocusPathChange: setFocusPath,
             }}
             cost={{
-              activeLenses: checkpointOnly ? new Set() : activeLenses,
+              activeLenses: forwardSupported ? activeLenses : new Set(),
               activePhase: lensPhase,
               onPhaseChange: setActivePhase,
               activeMode,
@@ -618,7 +526,7 @@ export default function DetailWorkspace({
               nodeLensResult,
               config,
               nodeCosts,
-              comparisonMode: checkpointOnly ? COMPARISON_MODE.OFF : comparisonMode,
+              comparisonMode: forwardSupported ? comparisonMode : COMPARISON_MODE.OFF,
               onComparisonModeChange: setComparisonMode,
               compareChipId,
               onCompareChipIdChange: setCompareChipId,
@@ -628,6 +536,10 @@ export default function DetailWorkspace({
               onEfficiencyChange: setEfficiency,
             }}
           />
+
+          {showBottomDiagnostics && (
+            <DiagnosticsPanel structure={structure} language={language} />
+          )}
 
           {auxView === "export" && (
             <div className="detail-aux-panel" ref={auxPanelRef}>
@@ -666,6 +578,7 @@ export default function DetailWorkspace({
                 }}
                 onClose={() => {
                   setInspectorCollapsed(false);
+                  dispatchNav({ type: "SELECT_NODE", path: null });
                   onCloseNode();
                 }}
               />
@@ -694,82 +607,4 @@ export default function DetailWorkspace({
       )}
     </main>
   );
-}
-
-function usePrimaryLens({ structure, checkpointOnly, load, plan, efficiency, frameworkProfile, assumptions, config, nodeCosts, lensPhase, activeChip }) {
-  const nodeLensOptions = useMemo(
-    () => buildNodeLensOptions({
-      load,
-      plan,
-      efficiency,
-      frameworkProfile,
-      assumptions,
-      config,
-      nodeCosts,
-      phase: lensPhase,
-    }),
-    [
-      load.batch,
-      load.sequence,
-      load.chunked,
-      load.chunkSize,
-      plan,
-      efficiency,
-      frameworkProfile,
-      assumptions?.interNode,
-      assumptions?.interNodeBandwidth,
-      assumptions?.commLatencyUs,
-      config,
-      nodeCosts,
-      lensPhase,
-    ],
-  );
-
-  // 主图拆成「芯片无关的单卡投影」与「芯片/链路分类」两级缓存：
-  // 切换芯片、效率、跨节点带宽或通信延迟（且并行计划未变）时复用投影，不重跑 prepareNodeLensRows。
-  const primaryPreparedRows = useMemo(
-    () => (checkpointOnly ? null : prepareNodeLensRows(structure, {
-      phase: lensPhase,
-      batch: load.batch,
-      sequence: load.sequence,
-      chunked: Boolean(load.chunked),
-      chunkSize: load.chunkSize,
-      plan,
-      frameworkProfile,
-      config,
-      nodeCosts,
-    })),
-    [
-      checkpointOnly,
-      structure,
-      lensPhase,
-      load.batch,
-      load.sequence,
-      load.chunked,
-      load.chunkSize,
-      plan,
-      frameworkProfile,
-      config,
-      nodeCosts,
-    ],
-  );
-
-  const nodeLensResult = useMemo(
-    () => (checkpointOnly ? null : classifyNodeLensForChip(primaryPreparedRows, activeChip, {
-      efficiency,
-      interNode: nodeLensOptions.interNode,
-      interNodeBandwidth: nodeLensOptions.interNodeBandwidth,
-      commLatencySeconds: nodeLensOptions.commLatencySeconds,
-    })),
-    [
-      checkpointOnly,
-      primaryPreparedRows,
-      activeChip,
-      efficiency,
-      nodeLensOptions.interNode,
-      nodeLensOptions.interNodeBandwidth,
-      nodeLensOptions.commLatencySeconds,
-    ],
-  );
-  return { nodeLensOptions, nodeLensResult };
 }

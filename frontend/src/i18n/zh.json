@@ -19,6 +19,10 @@
       "label": "前端模板",
       "detail": "配置驱动的前端结构"
     },
+    "unsupported-architecture": {
+      "label": "不支持的架构",
+      "detail": "当前架构未注册，无法生成前向结构与成本分析"
+    },
     "skeleton-truth": {
       "label": "Checkpoint 骨架真值",
       "detail": "由 checkpoint 得到的模块树"
@@ -66,6 +70,7 @@
     "expertDomainOpen": "专家域不闭合：moe_ep({moeEp}) × moe_tp({moeTp}) 应为 ep({ep}) × tp({tp})（TRT-LLM Hybrid ETP）",
     "moeTpEqualsTp": "无 EP 时 moe_tp({moeTp}) 应等于 tp({tp})：DP 切专家由组合语义承担（协议 Q4）",
     "epEqualsTpDp": "EP 启用时 ep 应为 TP×DP={expected}（vLLM：EP_SIZE = TP_SIZE × DP_SIZE）",
+    "epRanksUnavailable": "EP={ep} 需要 {requiredRanks} 个专家切分 rank，当前 TP×DP 仅提供 {availableRanks} 个 rank（当前硬件不可执行）",
     "pdWrap": "{phase}_plan：{message}"
   },
   "chip": {
@@ -184,8 +189,16 @@
     "communication": "通信",
     "costNotCovered": "成本未覆盖",
     "planInvalidProjection": "方案无效——分阶段投影不可用：{errors}",
+    "planInfeasibleNotice": "当前硬件不可执行该并行方案：{errors}。硬件最大上下文不可用；下方分片仅供假设参考。",
+    "topologyInfeasibleNotice": "当前硬件仅配置 {available} 张 GPU，不足以执行需要 {required} 张 GPU 的并行方案。硬件最大上下文不可用；下方分片仅供假设参考。",
+    "hypotheticalStages": "假设分片（当前硬件不可执行）",
+    "forwardUnsupported": "当前结构缺少有效前向模型，无法进行成本与部署适配分析。",
     "pdPlanInvalid": "PD 方案无效：{errors}",
     "pdTransfer": "KV + KDA State Transfer",
+    "pdPeakRank": "最重 Decode rank 峰值",
+    "pdRanks": "{count} 个 Decode rank",
+    "pdBottleneckStage": "阶段 {stage}",
+    "pdRepackRequired": "需重排分布",
     "stageLine": "阶段 {stage} {weights} 权重 · {kv} KV · {state} KDA 状态{scratch} · HBM ≈{hbm}",
     "lowerBound": "下界",
     "rooflineTimes": "Roofline {bound} {times}。",

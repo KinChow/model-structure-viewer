@@ -202,7 +202,13 @@ test("父节点详情提供子模块和 Shape", async ({ page }) => {
   await page.getByLabel("model id").fill("MiniMaxAI/MiniMax-M3");
   await page.getByRole("button", { name: "打开模型" }).click();
   const decoder = page.locator(".rf-node-content").filter({ hasText: "Decoder Layers" }).first();
-  await decoder.getByRole("button", { name: "展开", exact: true }).click();
+  const expand = decoder.getByRole("button", { name: "展开", exact: true });
+  // React Flow resets native scroll offsets. Fit the canvas before Playwright tries to scroll a clipped toggle.
+  await waitForLayout(page);
+  await page.locator(".react-flow__controls-fitview").click();
+  await expect(expand).toBeInViewport({ ratio: 0.99 });
+  await expand.click();
+  await expect(page.locator(".rf-node-content").filter({ hasText: /\(DecoderLayer\)/ }).first()).toBeVisible();
   await waitForLayout(page);
   const edgesAfterDecoder = await page.locator(".react-flow__edge").count();
   await page.locator(".rf-node-content").filter({ hasText: /\(DecoderLayer\)/ }).first().getByRole("button", { name: "展开", exact: true }).click();

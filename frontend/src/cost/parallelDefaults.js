@@ -1,13 +1,16 @@
 // 固定的单机部署档位，不是 TP/PP/EP/DP 优化器。与 Fit 复用同一份 framework
 // accounting 和 rank 投影；不能把总显存直接除以卡数（MLA cache 与复制权重不一定切分）。
+import { graphSupportsForwardAnalysis } from "../structure/graph/selectors.js";
 import { DEFAULT_NODES, DEFAULT_PLAN } from "./defaults.js";
 import { planFitsCard, projectPlan } from "./parallel.js";
 
 export const SINGLE_NODE_CARD_TIERS = Object.freeze([1, 2, 4, 8]);
 
 export function recommendSingleNodePlan({ graph, accounting, config = {}, chip } = {}) {
+  const forwardSupported = graphSupportsForwardAnalysis(graph);
   const candidates = SINGLE_NODE_CARD_TIERS.map((cards) => {
     const plan = { ...DEFAULT_PLAN, tp: cards };
+    if (!forwardSupported) return { cards, plan, fit: null };
     const capacity = chip?.memory_bytes;
     const weightLowerBound = accounting?.total?.weightBytes > 0
       ? accounting.total.weightBytes / cards + (accounting.total.bufferBytes || 0)

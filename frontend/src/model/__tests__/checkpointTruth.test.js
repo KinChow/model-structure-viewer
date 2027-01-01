@@ -58,7 +58,7 @@ test("fetchCheckpointTruth: Hub parseSafetensorsMetadata success path returns me
     "model.embed_tokens.weight": { dtype: "BF16", shape: [16, 8], data_offsets: [0, 256] },
     "lm_head.weight": { dtype: "F16", shape: [8, 4], data_offsets: [256, 320] },
     "__metadata__": { format: "pt" },
-  }, 512);
+  }, 320);
   const configBytes = new TextEncoder().encode(JSON.stringify({ model_type: "qwen3" }));
   const fetchImpl = createHubMockFetch({
     files: { "config.json": configBytes, "model.safetensors": modelBytes },

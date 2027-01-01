@@ -1,18 +1,8 @@
 // Pure runtime semantics, not a serving runtime or benchmark model.
 // Source revisions and unresolved backend choices: docs/details/framework_accounting.md.
 import { recipeStateKind } from "./structure/archs/index.js";
-
-export const FRAMEWORK_PROFILES = ["neutral", "sglang", "vllm"];
-
-export function frameworkProfileOf(profile) {
-  return FRAMEWORK_PROFILES.includes(profile) ? profile : "neutral";
-}
-
-export function ssmDtypeForFramework(profile, { kind = "gdn", modelDtype = "bfloat16" } = {}) {
-  if (frameworkProfileOf(profile) === "neutral") return null;
-  // vLLM MambaStateDtypeCalculator: GDN auto follows model dtype, KDA auto is FP32.
-  return profile === "vllm" && kind !== "kda" ? modelDtype : "float32";
-}
+import { FRAMEWORK_PROFILES, frameworkProfileOf, ssmDtypeForFramework } from "./shared/frameworkConstants.js";
+export { FRAMEWORK_PROFILES, frameworkProfileOf, ssmDtypeForFramework };
 
 function resolveStateDtype(framework, attrs, config = {}) {
   if (config.mambaSsmDtype && config.mambaSsmDtype !== "auto") return config.mambaSsmDtype;

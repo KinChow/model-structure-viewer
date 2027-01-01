@@ -20,6 +20,7 @@ import {
 import { sparseIndexerCounts } from "./modules.js";
 import { gatedResidualCounts } from "./gatedResidual.js";
 import { qsaIndexerCounts, qsaSparseAttentionCounts } from "./qsa.js";
+import { FROM_NODE } from "./fromNode.js";
 
 const sumCounts = (...parts) => parts.reduce((total, part) => ({
   matrix: total.matrix + part.matrix,
@@ -783,4 +784,13 @@ for (const [group, ids] of Object.entries(FORMULA_GROUPS)) {
     if (!FORMULAS[id]) throw new Error(`FORMULA_GROUPS.${group} 引用了未注册算子 ${id}`);
     FORMULAS[id].group = group;
   }
+}
+
+// Eagerly wire every formula's fromNode extractor at registry creation time so
+// importing FORMULAS never depends on side-effect module load order.
+for (const [id, entry] of Object.entries(FORMULAS)) {
+  if (typeof FROM_NODE[id] !== "function") {
+    throw new Error(`FORMULAS.${id} is missing a callable fromNode extractor in fromNode.js`);
+  }
+  entry.fromNode = FROM_NODE[id];
 }

@@ -158,8 +158,8 @@ test("loadModelArtifacts local directory: malformed index marks unavailable with
 test("loadModelArtifacts local directory: nested directory with same-named files ignores subdirectories", async () => {
   const rootConfig = jsonFile("config.json", { model_type: "qwen3" }, "model-root/config.json");
   const subConfig = jsonFile("config.json", { model_type: "llama" }, "model-root/sub/config.json");
-  const rootModel = shardFile("model.safetensors", { w: { dtype: "BF16", shape: [4, 5] } }, "model-root/model.safetensors");
-  const subModel = shardFile("model.safetensors", { w: { dtype: "BF16", shape: [100, 100] } }, "model-root/sub/model.safetensors");
+  const rootModel = shardFile("model.safetensors", { w: { dtype: "BF16", shape: [4, 5], data_offsets: [0, 40] } }, "model-root/model.safetensors");
+  const subModel = shardFile("model.safetensors", { w: { dtype: "BF16", shape: [100, 100], data_offsets: [0, 20000] } }, "model-root/sub/model.safetensors");
 
   const res = await loadModelArtifacts({
     source: "config",

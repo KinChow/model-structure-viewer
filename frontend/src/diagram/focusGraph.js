@@ -1,27 +1,36 @@
+import {
+  graphIsDescendant,
+  graphParentId,
+  graphTopLevelAncestor,
+} from "../structure/graph/selectors.js";
 import { layoutGraph } from "./layout.js";
 
-function parentPath(path) {
-  const index = path.lastIndexOf(".");
+function parentPath(path, graph = null) {
+  if (graph?.nodes) return graphParentId(graph, path);
+  const index = String(path || "").lastIndexOf(".");
   return index > 0 ? path.slice(0, index) : null;
 }
 
-export function focusTopLevelPath(path) {
-  if (!path || path === "root") return null;
+export function focusTopLevelPath(path, graph = null) {
+  if (!path) return null;
+  if (graph?.nodes) return graphTopLevelAncestor(graph, path);
+  if (path === "root") return null;
   const parts = String(path).split(".");
   return parts.length >= 2 ? parts.slice(0, 2).join(".") : null;
 }
 
-function isDescendant(path, ancestor) {
+function isDescendant(path, ancestor, graph = null) {
+  if (graph?.nodes) return graphIsDescendant(graph, path, ancestor);
   return path === ancestor || path.startsWith(`${ancestor}.`);
 }
 
-function nearestIncluded(path, included) {
+function nearestIncluded(path, included, graph = null) {
   let current = path;
   const seen = new Set();
   while (current && !included.has(current)) {
     if (seen.has(current)) return null;
     seen.add(current);
-    current = parentPath(current);
+    current = parentPath(current, graph);
   }
   return current;
 }
@@ -38,18 +47,22 @@ function syntheticBoundaryPath(index) {
  * deep expansion is solved locally and cannot move unrelated overview nodes.
  */
 export function buildFocusedLayoutGraph(structure, expandedGroups, focusPath) {
-  const focusRoot = focusTopLevelPath(focusPath);
+  const graph = structure?.graph ?? null;
+  const rootId = graph?.root_id || "root";
+  const focusRoot = focusTopLevelPath(focusPath, graph);
   if (!focusRoot) return layoutGraph(structure, expandedGroups);
 
   const expanded = new Set(expandedGroups instanceof Set ? expandedGroups : []);
-  expanded.add("root");
+  expanded.add(rootId);
   expanded.add(focusRoot);
   const laidOut = layoutGraph(structure, expanded);
-  const topLevelNodes = laidOut.nodes.filter((node) => node.path.split(".").length === 2);
+  const topLevelNodes = laidOut.nodes.filter((node) => (
+    graph?.nodes ? graphParentId(graph, node.path) === rootId : node.path.split(".").length === 2
+  ));
   const topLevelPaths = new Set(topLevelNodes.map((node) => node.path));
   const included = new Set(
     laidOut.nodes
-      .filter((node) => isDescendant(node.path, focusRoot))
+      .filter((node) => isDescendant(node.path, focusRoot, graph))
       .map((node) => node.path),
   );
   const focusedNodes = laidOut.nodes.filter((node) => included.has(node.path));
@@ -84,7 +97,7 @@ export function buildFocusedLayoutGraph(structure, expandedGroups, focusPath) {
 
   const projected = new Map();
   const addEdge = (edge, source, target) => {
-    if (!source || !target || source === target || source === "root" || target === "root") return;
+    if (!source || !target || source === target || source === rootId || target === rootId) return;
     const key = JSON.stringify([source, target, edge.kind, edge.relation, edge.label, edge.evidence]);
     const existing = projected.get(key);
     if (existing) {
@@ -105,10 +118,10 @@ export function buildFocusedLayoutGraph(structure, expandedGroups, focusPath) {
   };
 
   for (const edge of laidOut.edges) {
-    const sourceInside = nearestIncluded(edge.source, focusedPaths);
-    const targetInside = nearestIncluded(edge.target, focusedPaths);
-    const sourceTop = focusTopLevelPath(edge.source);
-    const targetTop = focusTopLevelPath(edge.target);
+    const sourceInside = nearestIncluded(edge.source, focusedPaths, graph);
+    const targetInside = nearestIncluded(edge.target, focusedPaths, graph);
+    const sourceTop = focusTopLevelPath(edge.source, graph);
+    const targetTop = focusTopLevelPath(edge.target, graph);
     const sourceExternal = sourceTop && sourceTop !== focusRoot && topLevelPaths.has(sourceTop);
     const targetExternal = targetTop && targetTop !== focusRoot && topLevelPaths.has(targetTop);
     if (targetInside && sourceExternal) {
@@ -120,11 +133,11 @@ export function buildFocusedLayoutGraph(structure, expandedGroups, focusPath) {
     }
   }
 
-  const rootNode = laidOut.nodes.find((node) => node.path === "root");
+  const rootNode = laidOut.nodes.find((node) => node.path === rootId);
   const nodes = [rootNode, ...focusedNodes, ...boundaryNodes.values()].filter(Boolean);
   const nodePaths = new Set(nodes.map((node) => node.path));
   const containerFrames = laidOut.containerFrames.filter((frame) =>
-    frame.id === "root" || nodePaths.has(frame.id),
+    frame.id === rootId || nodePaths.has(frame.id),
   );
   return {
     ...laidOut,

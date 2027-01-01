@@ -62,6 +62,14 @@ try {
   await page.getByLabel("model id").fill("Qwen/Qwen3.5-122B-A10B");
   await click("打开模型");
   await flow.waitFor();
+  // Verify desktop first-screen canvas intersection >= 70% at 1440x1000 and 1366x768.
+  for (const [width, height] of [[1440, 1000], [1366, 768], [1440, 1000]]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(150);
+    const box = await flow.boundingBox();
+    const clipped = Math.min(height, box.y + box.height) - Math.max(0, box.y);
+    assert.ok(clipped / height >= 0.7, `Desktop ${width}x${height} canvas ratio ${(clipped / height * 100).toFixed(2)}% < 70%`);
+  }
   await page.locator(".detail-cost-toggle > button").click();
   await click("展开配置");
   const machine = page.locator('.cost-summary [data-section="machine"]');
@@ -78,11 +86,23 @@ try {
   }
   await expect(parallel.locator("output")).toHaveText("1");
   await expect(page.locator(".detail-answer-bar")).toContainText("不适配");
+  await expect(page.locator(".cost-metrics")).toContainText("Max context -");
+  await expect(page.locator('[data-plan-infeasible="true"]')).toBeVisible();
+  await expect(page.locator(".cost-stages")).toHaveAttribute("data-hypothetical", "true");
   await field("EP").fill("1");
   await field("EP").blur();
   // BF16 template with 125,086,351,088 resident parameters, one rank.
   await expect(page.locator(".cvb-legend .cvb-weights").locator("..")).toContainText("232.99 GiB");
   await expect(page.locator(".detail-answer-bar")).toContainText("不适配");
+  await expect(page.locator(".cost-metrics")).toContainText("Max context 0");
+  await expect(page.locator(".cost-stages")).toHaveAttribute("data-hypothetical", "false");
+  // TP8 on 1 GPU: logically valid plan, topology insufficient -> Max context - & hypothetical stages.
+  await field("TP").fill("8");
+  await field("TP").blur();
+  await expect(page.locator(".detail-answer-bar")).toContainText("不适配");
+  await expect(page.locator(".cost-metrics")).toContainText("Max context -");
+  await expect(page.locator('[data-plan-infeasible="true"]')).toBeVisible();
+  await expect(page.locator(".cost-stages")).toHaveAttribute("data-hypothetical", "true");
   await page.evaluate(() => import("/audit/fallbacks.jsx").then(() => true));
   await expect(page.locator("#component-probe")).toContainText("Generate a model structure");
   await expect(page.locator("#component-probe")).toContainText("[1,3]");

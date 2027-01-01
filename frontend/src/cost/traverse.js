@@ -83,6 +83,7 @@ export function walkStructure(graph, visit) {
     const context = visit({
       node,
       path: graphNode.id,
+      parentId: graphNode.parent_id ?? null,
       multiplier: ownMultiplier,
       resident: ownResident,
       weightResident: ownWeightResident,

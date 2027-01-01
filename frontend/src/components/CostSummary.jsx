@@ -90,6 +90,7 @@ export default function CostSummary({
     planFitsTopology,
     planInvalid,
     planFitsMemory,
+    maxContext,
     assumptions,
   } = analysis;
 
@@ -238,6 +239,7 @@ export default function CostSummary({
         accounting={accounting}
         available={available}
         activeFit={activeFit}
+        maxContext={maxContext}
         projected={projected}
         communication={communication}
         roofline={roofline}

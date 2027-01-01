@@ -385,3 +385,25 @@ def test_verify_route_real_local_worker_and_error_contracts(tmp_path, monkeypatc
         assert body["ok"] is False
         assert body["status"] == "failed"
         assert body["diagnostics"]["failure_kind"] == expected_kind
+
+
+def test_verify_route_http_errors_and_omitted_graph_contract(tmp_path):
+    # Invalid source enum -> 422 validation error
+    bad_source = client.post("/api/verify", json={"source": "invalid-source"})
+    assert bad_source.status_code == 422
+
+    # Missing config_json for source=config -> 400 ConfigError
+    missing_cfg = client.post("/api/verify", json={"source": "config"})
+    assert missing_cfg.status_code == 400
+
+    # Non-existent local model -> 404 NotFoundError
+    missing_local = client.post("/api/verify", json={"source": "local", "model_id": "Org/DoesNotExist"})
+    assert missing_local.status_code == 404
+
+    # Omitted msv_graph returns evidence with explicit note and structurally_consistent=None
+    ok_no_graph = client.post("/api/verify", json={"source": "config", "config_json": _tiny_bert_config()})
+    assert ok_no_graph.status_code == 200
+    body = ok_no_graph.json()
+    assert body["ok"] is True
+    assert body["evidence"]["diff"]["note"] == "msv_graph not provided"
+    assert body["evidence"]["summary"]["structurally_consistent"] is None

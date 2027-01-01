@@ -95,4 +95,22 @@ export default defineConfig({
   // The worker is first imported after a model opens. Prebundle its
   // dependency with the app so discovery cannot reload the canvas.
   optimizeDeps: { include: ["elkjs/lib/elk-worker.min.js"] },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("node_modules")) {
+            if (id.includes("katex")) return "vendor-katex";
+            if (id.includes("@xyflow")) return "vendor-xyflow";
+            if (id.includes("react-dom") || id.includes("/react/")) return "vendor-react";
+            if (id.includes("@huggingface/hub") || id.includes("intl-messageformat")) return "vendor-runtime";
+            return undefined;
+          }
+          if (id.includes("/src/structure/operators/formulas/")) return "formulas-engine";
+          if (id.includes("/src/structure/models/") || id.includes("/src/structure/layers/") || id.includes("/src/structure/operators/ops/")) return "structure-builders";
+          return undefined;
+        },
+      },
+    },
+  },
 });

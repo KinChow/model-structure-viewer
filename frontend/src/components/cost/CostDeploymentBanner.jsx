@@ -5,12 +5,17 @@ import { deploymentClass, pdPhaseVerdict, statusForPhaseFit } from "./costHelper
 const LENS_ITEMS = [
   ["none", "None", "", ""],
   ["compute", "Compute", "FLOPs · roofline compute-bound", "算力 FLOPs · roofline 计算瓶颈"],
-  ["memory", "Memory traffic", "Bytes moved · roofline memory-bound", "访存流量（搬运字节）· roofline 访存瓶颈"],
+  [
+    "memory",
+    "Memory traffic",
+    "Boundary activation read/write · roofline memory-bound includes weight reads",
+    "边界激活读写 · roofline 访存瓶颈含权重读取",
+  ],
   [
     "vram",
     "VRAM",
-    "Memory footprint · includes weights + KV cache + state",
-    "显存占用 · 含权重 + KV 缓存 + 状态",
+    "Per-card node footprint · subtree weights (peak PP stage) + boundary activations",
+    "节点单卡占用 · 子树权重（最重阶段）+ 边界激活",
   ],
 ];
 

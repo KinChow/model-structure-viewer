@@ -15,6 +15,8 @@ export function buildWorkspaceFitView({
   activeChip,
   deploymentFit,
   roofline,
+  projected,
+  peakCardVram,
   requiredGpus,
   totalGpus,
   activeMode,
@@ -24,7 +26,7 @@ export function buildWorkspaceFitView({
     ? { fit: "fit", notFit: "not fit", unknown: "unknown" }
     : { fit: "已适配", notFit: "不适配", unknown: "未知" };
 
-  if (!cost || !activeChip || !deploymentFit) {
+  if (!cost || cost.forwardSupported === false || !cost.memory || !activeChip || !deploymentFit) {
     return {
       costFitStatus: null,
       fitLabel: null,
@@ -40,10 +42,18 @@ export function buildWorkspaceFitView({
       }
     : null;
 
+  const resolvedPeakCardVram = peakCardVram !== undefined
+    ? peakCardVram
+    : (projected?.ok && projected.stages?.length > 0
+      && projected.stages.every((stage) => Number.isFinite(stage.totalBytes))
+      ? Math.max(...projected.stages.map((stage) => stage.totalBytes))
+      : null);
+
   const costFitStatus = {
     fit: overallFit === true,
     known: overallFit != null,
     phaseFits,
+    peakCardVram: resolvedPeakCardVram,
     totalVram: cost.memory.totalBytes,
     capacity: activeChip.memory_bytes,
     boundCategoryLabel: translate(language, `cost.boundCategory.${roofline?.bound || "unknown"}`),

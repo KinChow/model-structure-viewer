@@ -13,7 +13,7 @@ from pathlib import Path
 def main() -> int:
     parser = argparse.ArgumentParser(description="Check separate Python statement and branch coverage thresholds.")
     parser.add_argument("--min-stmt", type=float, default=95.0, help="Minimum statement coverage percent.")
-    parser.add_argument("--min-branch", type=float, default=90.0, help="Minimum branch coverage percent.")
+    parser.add_argument("--min-branch", type=float, default=95.0, help="Minimum branch coverage percent.")
     args = parser.parse_args()
 
     with tempfile.TemporaryDirectory() as tmp:

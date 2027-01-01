@@ -1,7 +1,7 @@
 import { shapeFlow, shapesAndDims } from "../shapes.js";
-import { indexerScheduleOf, indexShareSourceLayerOf, isIndexShareConfig } from "../../layers/schedule.js";
+import { indexerScheduleOf, indexShareSourceLayerOf, isIndexShareConfig } from "../../config/schedule.js";
 import { mlaPaths } from "../../archs/index.js";
-import { moduleSpec } from "../../layers/base.js";
+import { moduleSpec } from "../../ir/spec.js";
 import { operatorSpec, dimWidth, weightMatrixDecl } from "./operatorSpec.js";
 import { cacheResidentDecl } from "./resident.js";
 import { sdpaAttentionModule } from "./attention.js";

@@ -1,6 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { graphChildren, graphCollapsiblePaths, graphNodeAt, graphShallowChildren, graphShallowNode, graphViewNode } from "./selectors.js";
+import {
+  graphAncestors,
+  graphChildren,
+  graphCollapsiblePaths,
+  graphIncidentEdges,
+  graphIsDescendant,
+  graphNodeAt,
+  graphParentId,
+  graphShallowChildren,
+  graphShallowNode,
+  graphShallowNodeWithChildren,
+  graphSupportsForwardAnalysis,
+  graphTopLevelAncestor,
+  graphViewNode,
+  isUnsupportedArchitectureGraph,
+} from "./selectors.js";
 
 const graph = {
   root_id: "root",
@@ -53,4 +68,56 @@ test("shallow graph selectors project top-level metadata without recursing into 
     type: "linear",
     path: "root.1.0",
   });
+});
+
+test("parent_id graph index helpers and adjacency work on arbitrary non-dotted runtime IDs", () => {
+  const renamed = {
+    root_id: "N0",
+    nodes: [
+      { id: "N0", canonical_id: "model", name: "Model", parent_id: null, order: 0, type: "model" },
+      { id: "N1", canonical_id: "embed", name: "Embed", parent_id: "N0", order: 0, type: "embedding" },
+      { id: "N2", canonical_id: "head", name: "Head", parent_id: "N0", order: 1, type: "output" },
+      { id: "N3", canonical_id: "proj", name: "Projection", parent_id: "N2", order: 0, type: "linear" },
+    ],
+    edges: [
+      { id: "e1", source: "N1", target: "N2", kind: "dataflow", evidence: "declared" },
+      { id: "e2", source: "N2", target: "N3", kind: "contains", evidence: "declared" },
+      { id: "e3", source: "N1", target: "N3", kind: "dataflow", evidence: "module-order" },
+    ],
+  };
+  assert.equal(graphParentId(renamed, "N3"), "N2");
+  assert.equal(graphParentId(renamed, "N0"), null);
+  assert.deepEqual(graphAncestors(renamed, "N3").map((n) => n.id), ["N0", "N2", "N3"]);
+  assert.equal(graphTopLevelAncestor(renamed, "N3"), "N2");
+  assert.equal(graphTopLevelAncestor(renamed, "N0"), null);
+  assert.equal(graphIsDescendant(renamed, "N3", "N2"), true);
+  assert.equal(graphIsDescendant(renamed, "N3", "N1"), false);
+  assert.equal(graphIncidentEdges(renamed, "N2", { kind: "dataflow" }).length, 1);
+  assert.equal(graphIncidentEdges(renamed, "N2").length, 2);
+  const shallowParent = graphShallowNodeWithChildren(renamed, "N2");
+  assert.equal(shallowParent.children.length, 1);
+  assert.equal(shallowParent.children[0].path, "N3");
+  assert.equal("children" in shallowParent.children[0], false);
+});
+
+test("isUnsupportedArchitectureGraph and graphSupportsForwardAnalysis detect unsupported/skeleton graphs", () => {
+  const normal = {
+    root_id: "root",
+    nodes: [
+      { id: "root", canonical_id: "model", name: "Model", parent_id: null, order: 0, type: "model" },
+      { id: "root.0", canonical_id: "embed", name: "Embed", parent_id: "root", order: 0, type: "embedding" },
+    ],
+  };
+  const unsupported = {
+    root_id: "root",
+    nodes: [
+      { id: "root", canonical_id: "model", name: "Model", parent_id: null, order: 0, type: "model", attributes: { structure_scope: "unsupported-architecture" } },
+      { id: "root.0", canonical_id: "unsupported_architecture", name: "Unsupported", parent_id: "root", order: 0, type: "unsupported" },
+    ],
+  };
+  assert.equal(isUnsupportedArchitectureGraph(normal), false);
+  assert.equal(graphSupportsForwardAnalysis(normal), true);
+  assert.equal(isUnsupportedArchitectureGraph(unsupported), true);
+  assert.equal(graphSupportsForwardAnalysis(unsupported), false);
+  assert.equal(graphSupportsForwardAnalysis(null), false);
 });

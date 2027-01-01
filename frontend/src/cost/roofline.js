@@ -14,7 +14,9 @@ function positive(value) {
 function normalizeActions(cost = {}) {
   if (cost.actions) {
     const a = cost.actions;
-    const computeDtypes = a.computeDtypes || {};
+    const computeDtypes = a.computeDtypes && Object.keys(a.computeDtypes).length > 0
+      ? a.computeDtypes
+      : (a.computeDtype ? { [a.computeDtype]: a.matrix ?? null } : {});
     return {
       matrix: a.matrix ?? null,
       // Accelergy ERT × action counts：computeDtype 桶聚成 matrixTf32，
@@ -176,4 +178,10 @@ function classifyAtRates(cost, { chip, dtype, eta, rates, commLatency, link, lin
     efficiency: eta,
     rates,
   };
+}
+
+/** Missing one required timing route cannot become a zero-ns stage total. */
+export function stageTimingSummary(result) {
+  const timed = Object.values(result?.times || {}).filter((value) => value != null);
+  return result?.bound === "unknown" || !timed.length ? null : Math.max(...timed);
 }

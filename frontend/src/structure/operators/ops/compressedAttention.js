@@ -2,7 +2,7 @@ import { formulaForOperator } from "../formulas/index.js";
 import { shapeFlow } from "../shapes.js";
 import { tensorDims } from "../../config/dims.js";
 import { recipeFlag } from "../../archs/index.js";
-import { moduleSpec, withShapeDims } from "../../layers/base.js";
+import { moduleSpec, withShapeDims } from "../../ir/spec.js";
 import { operatorSpec, dimWidth, weightMatrixDecl } from "./operatorSpec.js";
 import { cacheResidentDecl } from "./resident.js";
 

@@ -323,4 +323,3 @@ def test_python_branch_edge_targets(tmp_path, monkeypatch):
 
     # compare_structure._frontend_declared_elements: non-numeric out/in skipped
     assert _frontend_declared_elements({"attributes": {"weightMatrices": [{"out": "bad", "in": 8}, {"out": 4, "in": 8}]}}) == 32
-

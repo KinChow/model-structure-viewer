@@ -6,13 +6,16 @@ import { formatReleaseTime, modelDisplayName, sortModelsByName, sortModelsByRele
 
 export { formatReleaseTime, modelDisplayName, sortModelsByName, sortModelsByReleaseTime } from "../structure/catalog/modelOrdering.js";
 
-const PROVIDER_MARKS = { MiniMax: "M", Qwen: "Q", DeepSeek: "D", "zai-org": "Z" };
-// Synced from the vLLM Recipes provider assets into /public/providers.
+const PROVIDER_MARKS = { MiniMax: "M", Qwen: "Q", DeepSeek: "D", "zai-org": "Z", baidu: "B", inclusionAI: "I", tencent: "T" };
+// Synced from Hugging Face / vLLM Recipes provider assets into /public/providers.
 const PROVIDER_LOGOS = {
   MiniMaxAI: staticAssetPath("providers/MiniMaxAI.jpeg"),
   Qwen: staticAssetPath("providers/Qwen.png"),
+  baidu: staticAssetPath("providers/baidu.png"),
   "deepseek-ai": staticAssetPath("providers/deepseek-ai.png"),
+  inclusionAI: staticAssetPath("providers/inclusionAI.jpeg"),
   moonshotai: staticAssetPath("providers/moonshotai.jpeg"),
+  tencent: staticAssetPath("providers/tencent.png"),
   "zai-org": staticAssetPath("providers/zai-org.png"),
 };
 

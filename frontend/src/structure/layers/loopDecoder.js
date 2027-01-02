@@ -17,49 +17,21 @@ import { tensorDims } from "../config/dims.js";
 import {
   attentionKindOf,
   attentionScheduleOf,
+  expandScheduleToLayers,
   indexerScheduleOf,
   isIndexShareConfig,
 } from "./schedule.js";
 import { hfAttentionAttr, hfNamedClass } from "../archs/index.js";
+import { validateLoopConfigGeometry } from "../config/validateConfig.js";
 import { foldedLayerName } from "./foldedLayerName.js";
 import { operatorSpec, weightMatrixDecl } from "../operators/ops/index.js";
 
-const MAX_LOOP_CYCLES = 64;
-const MAX_EXECUTED_LAYERS = 4096;
-
-function assertSafeNonNegativeInt(name, value) {
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new RangeError(`loopDecoderNetwork: ${name} must be a non-negative safe integer, got ${value}`);
-  }
-}
-
 function validateLoopGeometry(normalized) {
-  const layers = normalized?.layers;
-  if (!Number.isSafeInteger(layers) || layers <= 0) {
-    throw new RangeError(`loopDecoderNetwork: layers must be a positive safe integer, got ${layers}`);
+  const check = validateLoopConfigGeometry(normalized);
+  if (!check.valid) {
+    throw new RangeError(`loopDecoderNetwork: ${check.message}`);
   }
-  const preludeCount = normalized.loopPreludeLayers ?? 0;
-  const loopCount = normalized.loopLayers ?? 0;
-  const codaCount = normalized.loopCodaLayers ?? (layers - preludeCount - loopCount);
-  const cycles = normalized.loopCycles ?? 1;
-  assertSafeNonNegativeInt("loopPreludeLayers", preludeCount);
-  assertSafeNonNegativeInt("loopLayers", loopCount);
-  assertSafeNonNegativeInt("loopCodaLayers", codaCount);
-  if (!Number.isSafeInteger(cycles) || cycles < 1 || cycles > MAX_LOOP_CYCLES) {
-    throw new RangeError(`loopDecoderNetwork: loopCycles must be an integer in [1, ${MAX_LOOP_CYCLES}], got ${cycles}`);
-  }
-  if (preludeCount + loopCount + codaCount !== layers) {
-    throw new RangeError(
-      `loopDecoderNetwork: prelude(${preludeCount}) + loop(${loopCount}) + coda(${codaCount}) !== layers(${layers})`,
-    );
-  }
-  const plannedExecutions = preludeCount + loopCount * cycles + codaCount;
-  if (plannedExecutions > MAX_EXECUTED_LAYERS) {
-    throw new RangeError(
-      `loopDecoderNetwork: unrolled execution count ${plannedExecutions} exceeds limit ${MAX_EXECUTED_LAYERS}`,
-    );
-  }
-  return { layers, preludeCount, loopCount, codaCount, cycles };
+  return check;
 }
 
 function loopRegionGateSpec(id, label, normalized, cycleIndex) {
@@ -87,10 +59,7 @@ export function loopDecoderNetwork(id, normalized) {
   const defaultLayerKind = normalized.experts ? "moe" : "dense";
   const defaultAttentionKind = attentionKindOf(normalized);
   const kinds = layerKinds(normalized, defaultLayerKind);
-  const attentionSchedule = attentionScheduleOf(normalized);
-  const attentionKinds = attentionSchedule?.length
-    ? attentionSchedule
-    : Array.from({ length: layers }, () => defaultAttentionKind);
+  const attentionKinds = expandScheduleToLayers(attentionScheduleOf(normalized), layers, defaultAttentionKind);
   const indexerSchedule = indexerScheduleOf(normalized);
   const indexShare = isIndexShareConfig(normalized);
   const attnAttr = hfAttentionAttr(normalized, "qsa");

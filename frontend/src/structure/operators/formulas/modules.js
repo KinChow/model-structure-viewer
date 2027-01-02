@@ -22,20 +22,9 @@
 //   fused.matrix|vector|sfu === Σ decompose（整数相等）
 //   Σ decompose.bytes − fused.bytes === Σ 2·residentIntermediates.elements·b
 
-import { evaluateDecomposition } from "./atoms.js";
+import { evaluateDecomposition, sumActions as sumCounts } from "./atoms.js";
 import { gatedResidualCounts, gatedResidualDecomposition } from "./gatedResidual.js";
 import { qsaIndexerCounts, qsaIndexerDecomposition } from "./qsa.js";
-/** 与 formulas/index.js 的 sumCounts 同口径：逐分量相加。复合模块用。 */
-const sumCounts = (...parts) => parts.reduce((total, part) => ({
-  matrix: total.matrix + part.matrix,
-  vector: total.vector + part.vector,
-  sfu: total.sfu + part.sfu,
-  bytes: {
-    weights: total.bytes.weights + part.bytes.weights,
-    actIn: total.bytes.actIn + part.bytes.actIn,
-    actOut: total.bytes.actOut + part.bytes.actOut,
-  },
-}), { matrix: 0, vector: 0, sfu: 0, bytes: { weights: 0, actIn: 0, actOut: 0 } });
 import {
   addCounts,
   attentionResidualCounts,

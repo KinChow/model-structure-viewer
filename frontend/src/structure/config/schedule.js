@@ -21,17 +21,74 @@ function rawSource(config) {
   return typeof source === "object" && source ? source : {};
 }
 
+const MLP_DENSE_TYPES = new Set(["dense", "dense_mlp"]);
+const MLP_MOE_TYPES = new Set(["sparse", "sparse_mlp", "moe", "moe_mlp"]);
+
+const LINEAR_LAYER_TYPES = new Set([
+  "linear", "linear_attention", "kda", "kda_attention", "delta", "delta_attention", "gated_delta_net",
+]);
+const SLIDING_LAYER_TYPES = new Set(["sliding", "sliding_attention", "sliding_window", "swa"]);
+const SPARSE_MLA_LAYER_TYPES = new Set([
+  "indexed_attention", "deepseek_sparse_attention", "sparse_attention", "mla", "mla_attention", "qsa",
+]);
+const FULL_LAYER_TYPES = new Set(["full", "full_attention", "attention", "gqa"]);
+
+function parseMlpLayerType(kind) {
+  if (typeof kind !== "string") return null;
+  const normalized = kind.trim().toLowerCase();
+  if (MLP_DENSE_TYPES.has(normalized)) return "dense";
+  if (MLP_MOE_TYPES.has(normalized)) return "moe";
+  return null;
+}
+
+function parseAttentionLayerType(layerType, { useQsa = false, hasKvLora = false, hasOutputGate = false } = {}) {
+  if (typeof layerType !== "string") return null;
+  const normalized = layerType.trim().toLowerCase();
+  if (LINEAR_LAYER_TYPES.has(normalized)) return "linear";
+  if (SLIDING_LAYER_TYPES.has(normalized)) return hasKvLora ? "mla" : "gqa";
+  if (SPARSE_MLA_LAYER_TYPES.has(normalized)) return useQsa ? "qsa" : "mla";
+  if (FULL_LAYER_TYPES.has(normalized)) {
+    if (useQsa) return "qsa";
+    return hasOutputGate && normalized.includes("full") ? "qwen35_full" : "gqa";
+  }
+  return null;
+}
+
+function parseIndexerType(kind) {
+  if (typeof kind !== "string") return null;
+  const normalized = kind.trim().toLowerCase();
+  if (normalized === "full") return "compute";
+  if (normalized === "shared") return "reuse";
+  return null;
+}
+
+function parseIndexTopkPatternToken(token) {
+  if (typeof token !== "string") return null;
+  const normalized = token.trim().toUpperCase();
+  if (normalized === "F" || normalized === "FULL") return "compute";
+  if (normalized === "S" || normalized === "SHARED") return "reuse";
+  return null;
+}
+
+function isBinaryFlag(value) {
+  return value === 0 || value === 1 || typeof value === "boolean";
+}
+
 function explicitLayerSchedule(config, layers) {
   const mlpLayerTypes = config?.mlp_layer_types;
   if (Array.isArray(mlpLayerTypes) && mlpLayerTypes.length > 0) {
-    return mlpLayerTypes.map((kind) => (String(kind).toLowerCase().includes("dense") ? "dense" : "moe"));
+    return mlpLayerTypes.map((kind) => parseMlpLayerType(kind) ?? "moe");
   }
   const moeFreq = config?.moe_layer_freq;
   if (Array.isArray(moeFreq) && moeFreq.length > 0) {
     return moeFreq.map((value) => (value ? "moe" : "dense"));
   }
-  const densePrefix = firstNumber(config, ["first_k_dense_replace"]);
-  if (densePrefix !== undefined && layers) {
+  const densePrefix = firstNumber(config, ["first_k_dense_replace"]) ?? 0;
+  if (typeof moeFreq === "number" && Number.isSafeInteger(moeFreq) && moeFreq > 1 && layers) {
+    return Array.from({ length: layers }, (_, index) =>
+      index < densePrefix ? "dense" : (index % moeFreq === 0 ? "moe" : "dense"));
+  }
+  if (firstNumber(config, ["first_k_dense_replace"]) !== undefined && layers) {
     return Array.from({ length: layers }, (_, index) => (index < densePrefix ? "dense" : "moe"));
   }
   return undefined;
@@ -49,12 +106,12 @@ function dsaIndexerSchedule(config, layers) {
   const explicitTypes = config?.indexer_types;
   if (Array.isArray(explicitTypes) && explicitTypes.length > 0) {
     return Array.from({ length: layers || explicitTypes.length }, (_, index) =>
-      String(explicitTypes[index] || "full").toLowerCase() === "shared" ? "reuse" : "compute");
+      parseIndexerType(explicitTypes[index] ?? "full") ?? "compute");
   }
   const pattern = config?.index_topk_pattern;
   if (Array.isArray(pattern) && pattern.length > 0) {
     return Array.from({ length: layers || pattern.length }, (_, index) =>
-      String(pattern[index] || "").toUpperCase() === "S" ? "reuse" : "compute");
+      parseIndexTopkPatternToken(pattern[index] ?? "F") ?? "compute");
   }
   const dsaConfig = typeof config?.dsa_config === "object" && config.dsa_config ? config.dsa_config : null;
   const dsaLayers = Array.isArray(dsaConfig?.dsa_layers) ? new Set(dsaConfig.dsa_layers) : null;
@@ -71,14 +128,6 @@ function dsaIndexerSchedule(config, layers) {
   }
   return Array.from({ length: layers || 0 }, (_, index) =>
     Math.max(index - offset + 1, 0) % frequency === 0 ? "compute" : "reuse");
-}
-
-function attentionKindForLayerType(layerType, useQsa = false, hasKvLora = false) {
-  const kind = String(layerType || "").toLowerCase();
-  if (kind.includes("linear") || kind.includes("kda") || kind.includes("delta")) return "linear";
-  if (kind.includes("sliding")) return hasKvLora ? "mla" : "gqa";
-  if (kind.includes("indexed") || kind.includes("deepseek") || kind.includes("mla") || kind.includes("sparse")) return useQsa ? "qsa" : "mla";
-  return kind.includes("full") && useQsa ? "qsa" : "gqa";
 }
 
 function explicitAttentionSchedule(config, layers) {
@@ -107,12 +156,8 @@ function explicitAttentionSchedule(config, layers) {
     || firstNumber(config, ["index_topk", "indexer_budget"]) != null;
   const hasKvLora = (firstNumber(config, ["kv_lora_rank"]) || 0) > 0;
   if (Array.isArray(layerTypes) && layerTypes.length > 0) {
-    return layerTypes.map((layerType) => {
-      const kind = attentionKindForLayerType(layerType, useQsa, hasKvLora);
-      return hasOutputGate && kind === "gqa" && String(layerType).toLowerCase().includes("full")
-        ? "qwen35_full"
-        : kind;
-    });
+    return layerTypes.map((layerType) =>
+      parseAttentionLayerType(layerType, { useQsa, hasKvLora, hasOutputGate }) ?? "gqa");
   }
   const linearConfig = config?.linear_attn_config;
   if (linearConfig && layers) {
@@ -133,6 +178,237 @@ function explicitAttentionSchedule(config, layers) {
     });
   }
   return undefined;
+}
+
+function pickScheduleField(sources, key) {
+  for (const source of sources) {
+    if (source && typeof source === "object" && Object.hasOwn(source, key) && source[key] !== undefined && source[key] !== null) {
+      return { present: true, value: source[key] };
+    }
+  }
+  return { present: false, value: undefined };
+}
+
+/**
+ * Validate explicit FFN, attention, and indexer per-layer schedules against the
+ * declared physical layer count and allowed type enums (single source of truth
+ * shared with layer schedule expansion).
+ */
+export function validateLayerSchedules(normalized) {
+  const issues = [];
+  const invalidFields = [];
+  const layers = normalized?.layers;
+  if (!Number.isSafeInteger(layers) || layers <= 0) {
+    return { valid: true, issues, invalidFields };
+  }
+  const text = textConfigOf(normalized);
+  const raw = rawSource(normalized);
+  const sources = text === raw ? [raw] : [text, raw];
+  const pushIssue = (field, value, message) => {
+    invalidFields.push(field);
+    issues.push({
+      code: "invalid-config-dimension",
+      field,
+      params: { field, value: String(value) },
+      message,
+    });
+  };
+
+  // 1. FFN schedules: mlp_layer_types, moe_layer_freq, first_k_dense_replace
+  const mlpTypes = pickScheduleField(sources, "mlp_layer_types");
+  if (mlpTypes.present) {
+    if (!Array.isArray(mlpTypes.value) || mlpTypes.value.length !== layers) {
+      pushIssue(
+        "mlp_layer_types",
+        Array.isArray(mlpTypes.value) ? `length=${mlpTypes.value.length}` : typeof mlpTypes.value,
+        `mlp_layer_types length must equal num_hidden_layers (${layers})`,
+      );
+    } else {
+      const bad = mlpTypes.value.find((entry) => parseMlpLayerType(entry) === null);
+      if (bad !== undefined) {
+        pushIssue("mlp_layer_types", bad, `Unknown mlp_layer_types entry "${bad}"`);
+      }
+    }
+  }
+
+  const moeFreq = pickScheduleField(sources, "moe_layer_freq");
+  if (moeFreq.present) {
+    if (Array.isArray(moeFreq.value)) {
+      if (moeFreq.value.length !== layers) {
+        pushIssue(
+          "moe_layer_freq",
+          `length=${moeFreq.value.length}`,
+          `moe_layer_freq array length (${moeFreq.value.length}) must equal num_hidden_layers (${layers})`,
+        );
+      } else {
+        const bad = moeFreq.value.find((entry) => !isBinaryFlag(entry));
+        if (bad !== undefined) {
+          pushIssue("moe_layer_freq", bad, `moe_layer_freq array entries must be 0/1 or boolean, got ${bad}`);
+        }
+      }
+    } else if (!Number.isSafeInteger(moeFreq.value) || moeFreq.value <= 0) {
+      pushIssue("moe_layer_freq", moeFreq.value, `moe_layer_freq must be a positive integer or per-layer array, got ${moeFreq.value}`);
+    }
+  }
+
+  const densePrefix = pickScheduleField(sources, "first_k_dense_replace");
+  if (densePrefix.present) {
+    const num = typeof densePrefix.value === "number" ? densePrefix.value : Number(densePrefix.value);
+    if (!Number.isSafeInteger(num) || num < 0 || num > layers) {
+      pushIssue(
+        "first_k_dense_replace",
+        densePrefix.value,
+        `first_k_dense_replace (${densePrefix.value}) must be an integer in [0, ${layers}]`,
+      );
+    }
+  }
+
+  // 2. Attention schedules: layer_types, compress_ratios, layer_group_size, sparse_attention_freq, linear_attn_config
+  const layerTypes = pickScheduleField(sources, "layer_types");
+  if (layerTypes.present) {
+    if (!Array.isArray(layerTypes.value) || layerTypes.value.length !== layers) {
+      pushIssue(
+        "layer_types",
+        Array.isArray(layerTypes.value) ? `length=${layerTypes.value.length}` : typeof layerTypes.value,
+        `layer_types length must equal num_hidden_layers (${layers})`,
+      );
+    } else {
+      const bad = layerTypes.value.find((entry) => parseAttentionLayerType(entry) === null);
+      if (bad !== undefined) {
+        pushIssue("layer_types", bad, `Unknown layer_types entry "${bad}"`);
+      }
+    }
+  }
+
+  const compressRatios = pickScheduleField(sources, "compress_ratios");
+  if (compressRatios.present) {
+    if (!Array.isArray(compressRatios.value) || compressRatios.value.length < layers) {
+      pushIssue(
+        "compress_ratios",
+        Array.isArray(compressRatios.value) ? `length=${compressRatios.value.length}` : typeof compressRatios.value,
+        `compress_ratios length must be at least num_hidden_layers (${layers})`,
+      );
+    } else {
+      const bad = compressRatios.value.find((entry) => typeof entry !== "number" || !Number.isFinite(entry));
+      if (bad !== undefined) {
+        pushIssue("compress_ratios", bad, `compress_ratios entries must be finite numbers, got ${bad}`);
+      }
+    }
+  }
+
+  const groupSize = pickScheduleField(sources, "layer_group_size");
+  if (groupSize.present) {
+    if (!Array.isArray(groupSize.value) || groupSize.value.length !== layers) {
+      pushIssue(
+        "layer_group_size",
+        Array.isArray(groupSize.value) ? `length=${groupSize.value.length}` : typeof groupSize.value,
+        `layer_group_size length must equal num_hidden_layers (${layers})`,
+      );
+    } else {
+      const bad = groupSize.value.find((entry) => !isBinaryFlag(entry));
+      if (bad !== undefined) {
+        pushIssue("layer_group_size", bad, `layer_group_size entries must be 0 or 1, got ${bad}`);
+      }
+    }
+  }
+
+  const sparseCfg = pickScheduleField(sources, "sparse_attention_config");
+  const sparseFreq = sparseCfg.present && typeof sparseCfg.value === "object"
+    ? sparseCfg.value?.sparse_attention_freq
+    : undefined;
+  if (sparseFreq !== undefined && sparseFreq !== null) {
+    if (!Array.isArray(sparseFreq) || sparseFreq.length !== layers) {
+      pushIssue(
+        "sparse_attention_freq",
+        Array.isArray(sparseFreq) ? `length=${sparseFreq.length}` : typeof sparseFreq,
+        `sparse_attention_freq length must equal num_hidden_layers (${layers})`,
+      );
+    } else {
+      const bad = sparseFreq.find((entry) => !isBinaryFlag(entry));
+      if (bad !== undefined) {
+        pushIssue("sparse_attention_freq", bad, `sparse_attention_freq entries must be 0/1 or boolean, got ${bad}`);
+      }
+    }
+  }
+
+  const linearCfg = pickScheduleField(sources, "linear_attn_config");
+  const dsaCfg = pickScheduleField(sources, "dsa_config");
+  if (linearCfg.present && typeof linearCfg.value === "object") {
+    const kda = Array.isArray(linearCfg.value.kda_layers) ? linearCfg.value.kda_layers : [];
+    const full = Array.isArray(linearCfg.value.full_attn_layers) ? linearCfg.value.full_attn_layers : [];
+    const dsa = Array.isArray(dsaCfg.value?.dsa_layers) ? dsaCfg.value.dsa_layers : [];
+    const allIndices = [...kda, ...full, ...dsa];
+    if (allIndices.length > 0) {
+      const zeroBased = allIndices.includes(0);
+      const minIdx = zeroBased ? 0 : 1;
+      const maxIdx = zeroBased ? layers - 1 : layers;
+      const badLayer = allIndices.find((n) => !Number.isSafeInteger(n) || n < minIdx || n > maxIdx);
+      if (badLayer !== undefined) {
+        pushIssue("linear_attn_config", badLayer, `Attention layer index ${badLayer} out of range [${minIdx}, ${maxIdx}]`);
+      }
+    }
+    const kdaSet = new Set(kda);
+    const overlap = dsa.find((n) => kdaSet.has(n));
+    if (overlap !== undefined) {
+      pushIssue("linear_attn_config", overlap, `Layer ${overlap} appears in both kda_layers and dsa_layers`);
+    }
+  }
+
+  // 3. Indexer schedules: indexer_types, index_topk_pattern
+  const indexerTypes = pickScheduleField(sources, "indexer_types");
+  if (indexerTypes.present) {
+    if (!Array.isArray(indexerTypes.value) || indexerTypes.value.length !== layers) {
+      pushIssue(
+        "indexer_types",
+        Array.isArray(indexerTypes.value) ? `length=${indexerTypes.value.length}` : typeof indexerTypes.value,
+        `indexer_types length must equal num_hidden_layers (${layers})`,
+      );
+    } else {
+      let seenFull = false;
+      for (const entry of indexerTypes.value) {
+        const parsed = parseIndexerType(entry);
+        if (parsed === null) {
+          pushIssue("indexer_types", entry, `Unknown indexer_types entry "${entry}"`);
+          break;
+        }
+        if (parsed === "compute") seenFull = true;
+        else if (!seenFull) {
+          pushIssue("indexer_types", entry, `Shared indexer layer appears before any full indexer layer`);
+          break;
+        }
+      }
+    }
+  }
+
+  const topkPattern = pickScheduleField(sources, "index_topk_pattern");
+  if (topkPattern.present) {
+    if (!Array.isArray(topkPattern.value) || topkPattern.value.length !== layers) {
+      pushIssue(
+        "index_topk_pattern",
+        Array.isArray(topkPattern.value) ? `length=${topkPattern.value.length}` : typeof topkPattern.value,
+        `index_topk_pattern length must equal num_hidden_layers (${layers})`,
+      );
+    } else {
+      const bad = topkPattern.value.find((entry) => parseIndexTopkPatternToken(entry) === null);
+      if (bad !== undefined) {
+        pushIssue("index_topk_pattern", bad, `Unknown index_topk_pattern entry "${bad}"`);
+      }
+    }
+  }
+
+  return { valid: issues.length === 0, issues, invalidFields };
+}
+
+/** Expand a per-layer schedule to the exact declared layer count when layers > 0. */
+export function expandScheduleToLayers(schedule, layers, fallbackKind) {
+  if (!Number.isSafeInteger(layers) || layers <= 0) {
+    return Array.isArray(schedule) ? [...schedule] : [];
+  }
+  if (!Array.isArray(schedule) || schedule.length === 0) {
+    return Array.from({ length: layers }, () => fallbackKind);
+  }
+  if (schedule.length === layers) return schedule;
+  return Array.from({ length: layers }, (_, index) => schedule[index] ?? fallbackKind);
 }
 
 /** dense/moe 逐层表。读 mlp_layer_types / moe_layer_freq / first_k_dense_replace。 */

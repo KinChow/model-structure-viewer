@@ -31,14 +31,14 @@ test("跨模块搜索使详情与画布重新一致并支持历史跳转", async
   await expect(page.locator(".model-tree")).toContainText("Vision Tower");
 });
 
-test("Model Explorer loads bundled graph and restores React Flow", async ({page}, info) => {
-  test.skip(info.project.name !== "desktop-chrome", "Desktop WebGL");
-  await page.getByRole("button",{name:"Model Explorer β"}).click();
-  await expect(page.locator(".explorer-host")).toHaveAttribute("data-ready","true",{timeout:18000});
-  await expect(page.frameLocator(".explorer-host iframe").locator("model-explorer-visualizer canvas").first()).toBeVisible();
-  await page.getByRole("button",{name:"React Flow",exact:true}).click();
-  await waitForLayout(page);
+test("React Flow stays single-canvas without embedded third-party iframes", async ({page}) => {
+  await expect(page.getByRole("button", { name: /Model Explorer/i })).toHaveCount(0);
   await expect(page.locator(".explorer-host iframe")).toHaveCount(0);
+  expect(page.frames()).toHaveLength(1);
+  await page.getByRole("button", { name: "展开全部" }).click();
+  await waitForLayout(page);
+  await page.getByRole("button", { name: "收起全部" }).click();
+  await waitForLayout(page);
   expect(page.frames()).toHaveLength(1);
 });
 

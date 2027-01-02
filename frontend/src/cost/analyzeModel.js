@@ -10,6 +10,7 @@ import { resolveFrameworkPlan } from "./sharding.js";
 import {
   evaluateDeploymentFit,
   maxContextForStages,
+  peakCardVramForStages,
   projectPdFit,
   projectPlan,
 } from "./parallel.js";
@@ -19,8 +20,35 @@ import { classifyRoofline, stageTimingSummary } from "./roofline.js";
 import { normalizeCommAssumptions } from "./scenario.js";
 import { actionsByFormulaGroup } from "./groupActions.js";
 
+function normalizeAnalysisOptions(params = {}) {
+  return {
+    structure: params.structure,
+    machine: params.machine,
+    phase: params.phase ?? "prefill",
+    mode: params.mode ?? "centralized",
+    plans: params.plans ?? {},
+    loads: params.loads ?? DEFAULT_LOADS,
+    nodes: params.nodes ?? DEFAULT_NODES,
+    gpusPerNode: params.gpusPerNode ?? 8,
+    frameworkProfile: params.frameworkProfile ?? "neutral",
+    efficiency: params.efficiency,
+    visible: params.visible ?? true,
+    memoryAssumptions: {
+      kvElementBytes: params.kvElementBytes ?? 2,
+      weightMode: params.weightMode ?? "actual",
+      speculativeDraftTokens: params.speculativeDraftTokens ?? 0,
+      speculativeMaxRequests: params.speculativeMaxRequests ?? 0,
+    },
+    commAssumptions: {
+      interNode: params.interNode ?? false,
+      interNodeBandwidth: params.interNodeBandwidth ?? 0,
+      commLatencyUs: params.commLatencyUs ?? 0,
+    },
+  };
+}
+
 function buildMemoryOptions({
-  graph, config, parameterCount, logicalParameterTotal, storageBytes, checkpointTruthStatus,
+  graph, config, parameterCount, logicalParameterTotal, storageBytes, checkpointTruthStatus, checkpointCapacityUsable = true,
   kvElementBytes, weightMode, frameworkProfile, mode, speculativeDraftTokens, speculativeMaxRequests,
 }, targetPhase, targetLoad) {
   return {
@@ -30,6 +58,7 @@ function buildMemoryOptions({
     logicalParameterTotal,
     storageBytes,
     checkpointTruthStatus,
+    checkpointCapacityUsable,
     batch: targetLoad.batch,
     sequence: targetLoad.sequence,
     kvBytes: kvElementBytes,
@@ -61,6 +90,7 @@ export function buildWorkspaceMemoryContext(structure, {
     logicalParameterTotal: structure?.summary?.parameters_total,
     storageBytes: structure?.summary?.parameters_storage_bytes,
     checkpointTruthStatus: structure?.source?.checkpoint_truth,
+    checkpointCapacityUsable: structure?.source?.checkpoint_trust?.capacityUsable !== false,
     kvElementBytes,
     weightMode,
     frameworkProfile,
@@ -135,6 +165,123 @@ function unsupportedPhaseFit(plan, nodesCount, gpusPerNode, reason) {
   };
 }
 
+function buildUnsupportedWorkspaceAnalysis({
+  capabilities,
+  config,
+  cost,
+  plan,
+  plans,
+  load,
+  mode,
+  phase,
+  nodes,
+  gpusPerNode,
+}) {
+  const currentNodes = mode === "pd" ? (nodes?.[phase] ?? 1) : (nodes?.centralized ?? 1);
+  const activeFit = unsupportedPhaseFit(plan, currentNodes, gpusPerNode, capabilities.reason);
+  const deploymentFit = mode === "pd"
+    ? (() => {
+      const prefillFit = unsupportedPhaseFit(plans?.prefill ?? DEFAULT_PLAN, nodes?.prefill ?? 1, gpusPerNode, capabilities.reason);
+      const decodeFit = unsupportedPhaseFit(plans?.decode ?? DEFAULT_PLAN, nodes?.decode ?? 1, gpusPerNode, capabilities.reason);
+      const active = phase === "decode" ? decodeFit : prefillFit;
+      return {
+        mode: "pd",
+        prefill: prefillFit,
+        decode: decodeFit,
+        active,
+        overall: {
+          planValid: false,
+          planExecutable: false,
+          requiredGpus: prefillFit.requiredGpus + decodeFit.requiredGpus,
+          availableGpus: prefillFit.availableGpus + decodeFit.availableGpus,
+          memoryFit: null,
+          topologyFit: prefillFit.topologyFit && decodeFit.topologyFit,
+          deploymentFit: null,
+          reasons: [capabilities.reason || "forward-unsupported"],
+        },
+      };
+    })()
+    : {
+      mode: "centralized",
+      ...activeFit,
+      active: activeFit,
+      overall: {
+        planValid: false,
+        planExecutable: false,
+        requiredGpus: activeFit.requiredGpus,
+        availableGpus: activeFit.availableGpus,
+        memoryFit: null,
+        topologyFit: activeFit.topologyFit,
+        deploymentFit: null,
+        reasons: activeFit.reasons,
+      },
+    };
+  const unknownRoofline = {
+    dtype: "bf16",
+    overlapUpperBound: true,
+    bound: "unknown",
+    arithmeticIntensity: null,
+    ridgePoint: null,
+    times: { matrix: null, vector: null, sfu: null, memory: null, comm: null },
+    bytesMoved: null,
+    missing: ["forward_graph"],
+  };
+  return {
+    capabilities,
+    forwardSupported: false,
+    config,
+    nodeCosts: [],
+    plan,
+    load,
+    cost,
+    projected: { ok: false, errors: [{ code: "cost.forwardUnsupported", params: { reason: capabilities.reason } }], stages: [] },
+    communication: null,
+    roofline: unknownRoofline,
+    pd: null,
+    pdFit: null,
+    deploymentFit,
+    stageRoofline: [],
+    currentNodes,
+    totalGpus: activeFit.availableGpus,
+    requiredGpus: activeFit.requiredGpus,
+    planFitsTopology: activeFit.topologyFit,
+    planInvalid: true,
+    planExecutable: false,
+    planFitsMemory: null,
+    peakCardVram: null,
+    maxContext: null,
+    hypotheticalMaxContext: null,
+  };
+}
+
+function buildStageRooflineSummary({ cost, machine, communication, opts }) {
+  const commByGroup = communication?.byGroup || {};
+  const grouped = actionsByFormulaGroup(cost);
+  const seen = new Set(grouped.map((entry) => entry.group));
+  const commOnly = Object.keys(commByGroup).filter((group) => !seen.has(group)).map((group) => ({
+    group,
+    actions: {
+      matrix: 0,
+      vector: 0,
+      sfu: 0,
+      bytes: { weights: 0, actIn: 0, actOut: 0, kvRead: 0, indexRead: 0 },
+      computeDtypes: {},
+      commBytes: commByGroup[group].bytes,
+      commOps: commByGroup[group].ops,
+    },
+  }));
+  return [...grouped, ...commOnly].map(({ group, actions }) => {
+    const result = classifyRoofline({
+      actions: {
+        ...actions,
+        commBytes: commByGroup[group]?.bytes || 0,
+        commOps: commByGroup[group]?.ops || 0,
+      },
+    }, machine, opts);
+    return { group, seconds: stageTimingSummary(result), bound: result.bound };
+  });
+}
+
 export function assembleWorkspaceCostAnalysis({
   structure,
   machine,
@@ -165,81 +312,9 @@ export function assembleWorkspaceCostAnalysis({
   const available = machine?.memory_bytes || 0;
 
   if (!capabilities.forward) {
-    const currentNodes = mode === "pd" ? (nodes?.[phase] ?? 1) : (nodes?.centralized ?? 1);
-    const activeFit = unsupportedPhaseFit(plan, currentNodes, gpusPerNode, capabilities.reason);
-    const deploymentFit = mode === "pd"
-      ? (() => {
-        const prefillFit = unsupportedPhaseFit(plans?.prefill ?? DEFAULT_PLAN, nodes?.prefill ?? 1, gpusPerNode, capabilities.reason);
-        const decodeFit = unsupportedPhaseFit(plans?.decode ?? DEFAULT_PLAN, nodes?.decode ?? 1, gpusPerNode, capabilities.reason);
-        const active = phase === "decode" ? decodeFit : prefillFit;
-        return {
-          mode: "pd",
-          prefill: prefillFit,
-          decode: decodeFit,
-          active,
-          overall: {
-            planValid: false,
-            planExecutable: false,
-            requiredGpus: prefillFit.requiredGpus + decodeFit.requiredGpus,
-            availableGpus: prefillFit.availableGpus + decodeFit.availableGpus,
-            memoryFit: null,
-            topologyFit: prefillFit.topologyFit && decodeFit.topologyFit,
-            deploymentFit: null,
-            reasons: [capabilities.reason || "forward-unsupported"],
-          },
-        };
-      })()
-      : {
-        mode: "centralized",
-        ...activeFit,
-        active: activeFit,
-        overall: {
-          planValid: false,
-          planExecutable: false,
-          requiredGpus: activeFit.requiredGpus,
-          availableGpus: activeFit.availableGpus,
-          memoryFit: null,
-          topologyFit: activeFit.topologyFit,
-          deploymentFit: null,
-          reasons: activeFit.reasons,
-        },
-      };
-    const unknownRoofline = {
-      dtype: "bf16",
-      overlapUpperBound: true,
-      bound: "unknown",
-      arithmeticIntensity: null,
-      ridgePoint: null,
-      times: { matrix: null, vector: null, sfu: null, memory: null, comm: null },
-      bytesMoved: null,
-      missing: ["forward_graph"],
-    };
-    return {
-      capabilities,
-      forwardSupported: false,
-      config,
-      nodeCosts: [],
-      plan,
-      load,
-      cost,
-      projected: { ok: false, errors: [{ code: "cost.forwardUnsupported", params: { reason: capabilities.reason } }], stages: [] },
-      communication: null,
-      roofline: unknownRoofline,
-      pd: null,
-      pdFit: null,
-      deploymentFit,
-      stageRoofline: [],
-      currentNodes,
-      totalGpus: activeFit.availableGpus,
-      requiredGpus: activeFit.requiredGpus,
-      planFitsTopology: activeFit.topologyFit,
-      planInvalid: true,
-      planExecutable: false,
-      planFitsMemory: null,
-      peakCardVram: null,
-      maxContext: null,
-      hypotheticalMaxContext: null,
-    };
+    return buildUnsupportedWorkspaceAnalysis({
+      capabilities, config, cost, plan, plans, load, mode, phase, nodes, gpusPerNode,
+    });
   }
 
   // Full-forward communication matches full-forward cost.actions in the same Roofline;
@@ -305,6 +380,8 @@ export function assembleWorkspaceCostAnalysis({
       pdPlan: { prefill_plan: prefillPlan, decode_plan: decodePlan },
       prefillChip: machine,
       decodeChip: machine,
+      interNode,
+      interNodeBandwidth: interNodeOverrideBytesPerSecond,
     })
     : null;
 
@@ -332,35 +409,14 @@ export function assembleWorkspaceCostAnalysis({
     }),
   });
 
-  let stageRoofline = [];
-  if (visible && cost?.computeComplete && machine && config) {
-    const opts = { dtype: "bf16", efficiency, interNode, interNodeBandwidth: interNodeOverrideBytesPerSecond, commLatencySeconds };
-    const commByGroup = communication?.byGroup || {};
-    const grouped = actionsByFormulaGroup(cost);
-    const seen = new Set(grouped.map((entry) => entry.group));
-    const commOnly = Object.keys(commByGroup).filter((group) => !seen.has(group)).map((group) => ({
-      group,
-      actions: {
-        matrix: 0,
-        vector: 0,
-        sfu: 0,
-        bytes: { weights: 0, actIn: 0, actOut: 0, kvRead: 0, indexRead: 0 },
-        computeDtypes: {},
-        commBytes: commByGroup[group].bytes,
-        commOps: commByGroup[group].ops,
-      },
-    }));
-    stageRoofline = [...grouped, ...commOnly].map(({ group, actions }) => {
-      const result = classifyRoofline({
-        actions: {
-          ...actions,
-          commBytes: commByGroup[group]?.bytes || 0,
-          commOps: commByGroup[group]?.ops || 0,
-        },
-      }, machine, opts);
-      return { group, seconds: stageTimingSummary(result), bound: result.bound };
-    });
-  }
+  const stageRoofline = visible && cost?.computeComplete && machine && config
+    ? buildStageRooflineSummary({
+      cost,
+      machine,
+      communication,
+      opts: { dtype: "bf16", efficiency, interNode, interNodeBandwidth: interNodeOverrideBytesPerSecond, commLatencySeconds },
+    })
+    : [];
 
   const activeFit = deploymentFit.active;
   const currentNodes = mode === "pd" ? (nodes?.[phase] ?? 1) : (nodes?.centralized ?? 1);
@@ -371,10 +427,7 @@ export function assembleWorkspaceCostAnalysis({
   // Hardware max context requires BOTH a valid parallel plan AND sufficient GPUs on the current
   // hardware topology. Hypothetical sharding stays separate for reference when not executable.
   const maxContext = planExecutable ? hypotheticalMaxContext : null;
-  const peakCardVram = projected?.ok && projected.stages?.length > 0
-    && projected.stages.every((stage) => Number.isFinite(stage.totalBytes))
-    ? Math.max(...projected.stages.map((stage) => stage.totalBytes))
-    : null;
+  const peakCardVram = projected?.ok ? peakCardVramForStages(projected.stages) : null;
 
   return {
     capabilities,
@@ -409,27 +462,8 @@ export function assembleWorkspaceCostAnalysis({
  * parallel projection, communication, roofline, deployment fit, and max context.
  */
 export function analyzeModel(params = {}) {
-  const {
-    structure,
-    machine,
-    phase = "prefill",
-    mode = "centralized",
-    plans = {},
-    loads = DEFAULT_LOADS,
-    nodes = DEFAULT_NODES,
-    gpusPerNode = 8,
-    frameworkProfile = "neutral",
-    efficiency,
-    visible = true,
-    kvElementBytes = 2,
-    interNode = false,
-    interNodeBandwidth = 0,
-    commLatencyUs = 0,
-    weightMode = "actual",
-    speculativeDraftTokens = 0,
-    speculativeMaxRequests = 0,
-  } = params;
-
+  const opts = normalizeAnalysisOptions(params);
+  const { structure, machine, phase, mode, plans, loads, frameworkProfile, memoryAssumptions, commAssumptions } = opts;
   const graph = structure?.graph;
   const config = resolveCostStageConfig(structure);
   const load = loads?.[phase] ?? DEFAULT_LOADS[phase] ?? DEFAULT_LOADS.prefill;
@@ -438,12 +472,9 @@ export function analyzeModel(params = {}) {
   const nodeCosts = computeStageNodeCosts({ graph, config, load, phase, frameworkProfile });
   const memCtx = buildWorkspaceMemoryContext(structure, {
     config,
-    kvElementBytes,
-    weightMode,
     frameworkProfile,
     mode,
-    speculativeDraftTokens,
-    speculativeMaxRequests,
+    ...memoryAssumptions,
   });
   const cost = computeStageCost({ nodeCosts, memCtx, phase, load });
   const projected = computeStageProjection({
@@ -458,20 +489,8 @@ export function analyzeModel(params = {}) {
   const otherMemory = computeOtherPhaseMemory({ mode, graph, config, memCtx, otherPhase, otherLoad });
 
   return assembleWorkspaceCostAnalysis({
-    structure,
-    machine,
-    phase,
-    mode,
-    plans,
-    loads,
-    nodes,
-    gpusPerNode,
-    frameworkProfile,
-    efficiency,
-    visible,
-    interNode,
-    interNodeBandwidth,
-    commLatencyUs,
+    ...opts,
+    ...commAssumptions,
     config,
     plan,
     load,

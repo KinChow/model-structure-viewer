@@ -1,32 +1,20 @@
-import { lazy, Suspense, useEffect, useMemo, useCallback, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useCallback, useRef, useState } from "react";
 import Drawer from "./components/Drawer";
 import ModelEntry from "./components/ModelEntry";
 import { useBuiltinModels } from "./hooks/useBuiltinModels";
 import { useHfSearch } from "./hooks/useHfSearch";
 import { useStructure } from "./hooks/useStructure";
-import { FRAMEWORK_PROFILES } from "./structure/buildStructure.js";
+import { FRAMEWORK_PROFILES } from "./shared/frameworkConstants.js";
 import { useExport } from "./hooks/useExport";
-import { computeMatches } from "./diagram/match";
 import { PUBLIC_CHIPS } from "./cost/chips/public.js";
 import { loadLocalChipOverrides, mergeChipCatalog } from "./cost/chips/loadLocal.js";
-import { graphCollapsiblePaths, graphNodeAt } from "./structure/graph/selectors.js";
-import { formatSourceLabel } from './formatters.js';
+import { formatSourceLabel } from "./formatters.js";
 import { formatIssue } from "./i18n/format.js";
 
 const DetailWorkspace = lazy(() => import("./components/DetailWorkspace"));
 
 function DetailWorkspaceFallback({ theme, language }) {
   return <div className={`detail-page theme-${theme}`}><div className="detail-loading-overlay" role="status" aria-live="polite"><span className="detail-loading-dot" aria-hidden="true" /><span>{language === "en" ? "Preparing model view" : "正在准备模型视图"}<i aria-hidden="true">...</i></span></div></div>;
-}
-
-function ancestorCollapsiblePaths(graph, path) {
-  const paths = [];
-  let current = graphNodeAt(graph, path);
-  while (current?.parent_id != null) {
-    current = graphNodeAt(graph, current.parent_id);
-    if (current) paths.push(current.id);
-  }
-  return paths;
 }
 
 function App() {
@@ -41,9 +29,6 @@ function App() {
   const [zoom, setZoom] = useState(1);
   const [fitNonce, setFitNonce] = useState(0);
   const [parseError, setParseError] = useState("");
-  const [selectedNodePath, setSelectedNodePath] = useState(null);
-  const [layersExpandedPaths, setLayersExpandedPaths] = useState(() => new Set(["root"]));
-  const [searchTerm, setSearchTerm] = useState("");
   const [chips, setChips] = useState(PUBLIC_CHIPS);
   const [chipError, setChipError] = useState("");
   const [language, setLanguage] = useState(() => localStorage.getItem("msv-language") || (navigator.language?.toLowerCase().startsWith("zh") ? "zh" : "en"));
@@ -87,61 +72,9 @@ function App() {
   const searchError = drawerOpen ? hf.error : null;
   const error = formatIssue(language, parseError || searchError || structureError || exporter.error || chipError || catalogError);
   const sourceLabel = formatSourceLabel(structure?.source, language);
-  const matchedPaths = useMemo(
-    () => computeMatches(structure?.graph, searchTerm),
-    [structure, searchTerm]
-  );
-  const matchResults = useMemo(
-    () => [...matchedPaths].map((path) => {
-      const node = graphNodeAt(structure?.graph, path);
-      return { path, name: node?.name || path, type: node?.type || "node" };
-    }),
-    [matchedPaths, structure]
-  );
-
-  const handleSelectNode = useCallback((path) => {
-    setSelectedNodePath(path);
-    setDrawerOpen(false);
-    if (!path || !structure) return;
-    const ancestors = ancestorCollapsiblePaths(structure.graph, path);
-    if (ancestors.length > 0) {
-      setLayersExpandedPaths((previous) => {
-        if (ancestors.every((ancestor) => previous.has(ancestor))) return previous;
-        const next = new Set(previous);
-        ancestors.forEach((ancestor) => next.add(ancestor));
-        return next;
-      });
-    }
-  }, [structure]);
-
-  const handleToggleLayerPath = useCallback((path) => {
-    setSelectedNodePath(path);
-    setLayersExpandedPaths((prev) => {
-      const next = new Set(prev);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
-      return next;
-    });
-  }, []);
-
-  function handleExpandAllLayers() {
-    setLayersExpandedPaths(graphCollapsiblePaths(structure?.graph));
-  }
-
-  function handleCollapseAllLayers() {
-    setSelectedNodePath(null);
-    setLayersExpandedPaths(new Set(["root"]));
-  }
 
   const handleCloseDrawer = useCallback(() => setDrawerOpen(false), []);
-
-  function handleOpenDrawer() {
-    setDrawerOpen((prev) => {
-      const opening = !prev;
-      if (opening) setSelectedNodePath(null);
-      return opening;
-    });
-  }
+  const handleToggleDrawer = useCallback(() => setDrawerOpen((prev) => !prev), []);
 
   function handleGenerate(overrides = {}) {
     const source = overrides.source ?? "hf";
@@ -171,9 +104,6 @@ function App() {
       exporter.reset();
       setZoom(1);
       setFitNonce((value) => value + 1);
-      setSelectedNodePath(null);
-      setLayersExpandedPaths(new Set(["root"]));
-      setSearchTerm("");
     }
     const params = new URLSearchParams();
     if (payload.model_id) {
@@ -235,77 +165,62 @@ function App() {
     );
   }
 
-  if (structure) {
-    return (
-      <>
-        <Suspense fallback={<DetailWorkspaceFallback theme={theme} language={language} />}>
-          <DetailWorkspace
-            structure={structure}
-            frameworkProfile={builtProfile}
-            sourceLabel={sourceLabel}
-            language={language}
-            theme={theme}
-            onLanguageChange={handleLanguageChange}
-            onThemeChange={handleThemeChange}
-            onBack={() => {
-              window.history.replaceState(null, "", window.location.pathname);
-              pendingModel.current = null;
-              openedModel.current = null;
-              clear();
-              exporter.reset();
-              setRevision("main");
-              setDrawerOpen(false);
-              setParseError("");
-              setSelectedNodePath(null);
-              setSearchTerm("");
-              setLayersExpandedPaths(new Set(["root"]));
-            }}
-            onSettings={handleOpenDrawer}
-            selectedNodePath={selectedNodePath}
-            onSelectNode={handleSelectNode}
-            onCloseNode={() => setSelectedNodePath(null)}
-            searchTerm={searchTerm}
-            onSearchChange={setSearchTerm}
-            matchResults={matchResults}
-            matchedPaths={matchedPaths}
-            expandedGroups={layersExpandedPaths}
-            zoom={zoom}
-            fitNonce={fitNonce}
-            onFit={() => { setZoom(1); setFitNonce((value) => value + 1); }}
-            chips={chips}
-            onAddChip={handleAddChip}
-            onToggleLayerPath={handleToggleLayerPath}
-            onExpandAllLayers={handleExpandAllLayers}
-            onCollapseAllLayers={handleCollapseAllLayers}
-            exporter={exporter}
-            loading={loading}
-            loadingPhase={loadingPhase}
-          />
-        </Suspense>
-        {error && <div className="error detail-error" role="alert">{error}</div>}
-        <Drawer
-          open={drawerOpen}
-          onClose={handleCloseDrawer}
-          theme={theme}
-          revision={revision}
-          onRevisionChange={setRevision}
+  return (
+    <>
+      <Suspense fallback={<DetailWorkspaceFallback theme={theme} language={language} />}>
+        <DetailWorkspace
+          structure={structure}
+          frameworkProfile={builtProfile}
+          sourceLabel={sourceLabel}
           language={language}
-          frameworkProfile={frameworkProfile}
-          onFrameworkProfileChange={handleFrameworkProfileChange}
-          builtinModels={builtinModels}
-          onRefreshBuiltinModels={refreshBuiltinModels}
-          onPickBuiltinModel={(entry) => { void handleGenerate({ source: "builtin", modelId: entry.modelId, builtinEntry: entry }); setDrawerOpen(false); }}
-          searchQuery={hf.query}
-          onSearchQueryChange={hf.setQuery}
-          searchResults={hf.results}
-          onSearch={hf.search}
-          searchDisabled={hf.loading}
-          onPickHfModel={(id) => { void handleGenerate({ source: "hf", modelId: id }); setDrawerOpen(false); }}
+          theme={theme}
+          onLanguageChange={handleLanguageChange}
+          onThemeChange={handleThemeChange}
+          onBack={() => {
+            window.history.replaceState(null, "", window.location.pathname);
+            pendingModel.current = null;
+            openedModel.current = null;
+            clear();
+            exporter.reset();
+            setRevision("main");
+            setDrawerOpen(false);
+            setParseError("");
+          }}
+          onSettings={handleToggleDrawer}
+          drawerOpen={drawerOpen}
+          onCloseDrawer={handleCloseDrawer}
+          zoom={zoom}
+          fitNonce={fitNonce}
+          onFit={() => { setZoom(1); setFitNonce((value) => value + 1); }}
+          chips={chips}
+          onAddChip={handleAddChip}
+          exporter={exporter}
+          loading={loading}
+          loadingPhase={loadingPhase}
         />
-      </>
-    );
-  }
-
+      </Suspense>
+      {error && <div className="error detail-error" role="alert">{error}</div>}
+      <Drawer
+        open={drawerOpen}
+        onClose={handleCloseDrawer}
+        theme={theme}
+        revision={revision}
+        onRevisionChange={setRevision}
+        language={language}
+        frameworkProfile={frameworkProfile}
+        onFrameworkProfileChange={handleFrameworkProfileChange}
+        builtinModels={builtinModels}
+        onRefreshBuiltinModels={refreshBuiltinModels}
+        onPickBuiltinModel={(entry) => { void handleGenerate({ source: "builtin", modelId: entry.modelId, builtinEntry: entry }); setDrawerOpen(false); }}
+        searchQuery={hf.query}
+        onSearchQueryChange={hf.setQuery}
+        searchResults={hf.results}
+        onSearch={hf.search}
+        searchDisabled={hf.loading}
+        onPickHfModel={(id) => { void handleGenerate({ source: "hf", modelId: id }); setDrawerOpen(false); }}
+      />
+    </>
+  );
 }
 
 export default App;

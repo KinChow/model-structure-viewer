@@ -190,4 +190,12 @@ else
   FAIL=1
 fi
 
+# ---------- 测试目录统一护栏（frontend/src 全部单测归属 __tests__/） ----------
+if node scripts/check-test-layout.mjs; then
+  echo "测试目录统一: 通过"
+else
+  echo "✗ 测试目录统一违反"
+  FAIL=1
+fi
+
 exit $FAIL

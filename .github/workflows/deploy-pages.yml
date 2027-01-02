@@ -45,7 +45,7 @@ jobs:
       - run: pip install -e '.[test]' coverage
       - run: python -m coverage run --branch --source=src/model_structure_viewer -m pytest -p scripts.audit_interfaces -q
       - run: coverage report -m --fail-under=90
-      - run: python scripts/check_python_coverage.py --min-stmt 95 --min-branch 90
+      - run: python scripts/check_python_coverage.py
 
   frontend-unit-and-build:
     runs-on: ubuntu-latest
@@ -62,8 +62,10 @@ jobs:
       - run: npm ci --registry=https://registry.npmjs.org
       - run: npm run test:coverage
       - run: npm run verify:models
+      - run: node ../tools/me-compare/compare-parity.mjs
       - run: npm run docs:check
       - run: npm run build
+      - run: npm run check:isolation
       - if: ${{ github.event_name != 'pull_request' }}
         uses: actions/configure-pages@v5
       - if: ${{ github.event_name != 'pull_request' }}

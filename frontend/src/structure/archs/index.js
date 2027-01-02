@@ -24,6 +24,7 @@
 // 模型文件手写 class Foo，没有这套构词器。attn/ffn 变体清单不进本表。
 export const ARCH_RECIPES = {
   BailingMoeV3VLForConditionalGeneration: {
+    requiresMoe: true,
     visionFusion: "placeholder_scatter",
     visionAttr: "visual",
     visionTowerLayout: "blocks",
@@ -43,6 +44,7 @@ export const ARCH_RECIPES = {
     attentionClass: { linear: "BailingMoeV3KimiDeltaAttention", qsa: "BailingMoeV3MultiLatentAttention", mla: "BailingMoeV3MultiLatentAttention" },
   },
   HYV4FlashForConditionalGeneration: {
+    requiresMoe: true,
     visionFusion: "placeholder_scatter",
     visionAttr: "vit",
     visionInternalMerger: true,
@@ -56,6 +58,7 @@ export const ARCH_RECIPES = {
     attentionClass: { qsa: "HYV4FlashDSAAttention", mla: "HYV4FlashSWAMLAAttention" },
   },
   Ernie5_5_MoeForCausalLM: {
+    requiresMoe: true,
     compressorApe: true,
     latentMoE: true,
     ffn: { moe: "block_sparse_moe" },
@@ -68,6 +71,7 @@ export const ARCH_RECIPES = {
     attentionClass: { dsv4: "Ernie5_5HCAAttention", qsa: "Ernie5_5MLADSAAttention" },
   },
   DeepseekV4ForCausalLM: {
+    requiresMoe: true,
     visionFusion: "image_span_overwrite",
     visionAttr: "vision",
     visionNativeVit: true,
@@ -83,6 +87,7 @@ export const ARCH_RECIPES = {
   // 全部走 sqrtsoftplus routed MoE）+ 每层入口 Engram（engramLayerIds 注入，
   // 见 decoderLayer.js）。类名取自随附 model.py 原生实现（Block/Transformer/MoE）。
   DeepseekV41ForCausalLM: {
+    requiresMoe: true,
     visionFusion: "image_span_overwrite",
     visionAttr: "vision",
     visionNativeVit: true,
@@ -94,6 +99,8 @@ export const ARCH_RECIPES = {
     modelClass: "Transformer",
   },
   Glm5NextForConditionalGeneration: {
+    requiresMoe: true,
+    requiresLinearAttentionDims: true,
     // The released GLM-5.3-Flash checkpoints keep one DeepSeek-style MTP
     // predictor under `model.language_model.layers.<num_hidden_layers>.*`
     // rather than a top-level `mtp.*` module.  The Transformers model
@@ -123,6 +130,7 @@ export const ARCH_RECIPES = {
     attentionClass: { linear: "Glm5NextTextLinearAttention", gqa: "Glm5NextTextAttention", qwen35_full: "Glm5NextTextAttention" },
   },
   GlmLoopForConditionalGeneration: {
+    requiresMoe: true,
     mtpLayerAtTail: true,
     mtpStandardDecoderLayer: true,
     mtpLocalEmbedding: false,
@@ -145,6 +153,7 @@ export const ARCH_RECIPES = {
     attentionClass: { qsa: "GlmLoopTextAttention", mla: "GlmLoopTextAttention" },
   },
   KimiK25ForConditionalGeneration: {
+    requiresMoe: true,
     visionFusion: "placeholder_expand",
     visionProjectorPath: "mm_projector",
     visionProjectorKind: "patchmerger",
@@ -163,6 +172,8 @@ export const ARCH_RECIPES = {
     modelClass: "DeepseekV3Model",
   },
   KimiK3ForConditionalGeneration: {
+    requiresMoe: true,
+    requiresLinearAttentionDims: true,
     visionFusion: "placeholder_expand",
     visionProjectorPath: "mm_projector",
     visionProjectorKind: "patchmergerv2",
@@ -183,6 +194,8 @@ export const ARCH_RECIPES = {
     visionAttr: "vision_tower",
   },
   KimiK31ForConditionalGeneration: {
+    requiresMoe: true,
+    requiresLinearAttentionDims: true,
     visionFusion: "placeholder_expand",
     visionProjectorPath: "mm_projector",
     visionProjectorKind: "patchmergerv2",
@@ -205,12 +218,14 @@ export const ARCH_RECIPES = {
   // Transformers' published MiniMax-M2 and GLM-4.7 implementations expose
   // separate q_proj/k_proj/v_proj leaves.  Do not infer a fused QKV weight
   // from the runtime's possible kernel fusion.
-  DeepseekV3ForCausalLM: { mtpLayerAtTail: true },
-  DeepseekV32ForCausalLM: { mtpLayerAtTail: true },
-  GlmMoeDsaForCausalLM: { mtpLayerAtTail: true },
-  MiniMaxM2ForCausalLM: { ffn: "block_sparse_moe", moeClass: "MiniMaxM2SparseMoeBlock", separateQkvQkNorm: true, sigmoidRouter: true },
-  Glm4MoeForCausalLM: { separateQkvQkNorm: true, sigmoidRouter: true, mtpLayerAtTail: true },
+  DeepseekV3ForCausalLM: { requiresMoe: true, mtpLayerAtTail: true },
+  DeepseekV32ForCausalLM: { requiresMoe: true, mtpLayerAtTail: true },
+  GlmMoeDsaForCausalLM: { requiresMoe: true, mtpLayerAtTail: true },
+  MiniMaxM2ForCausalLM: { requiresMoe: true, ffn: "block_sparse_moe", moeClass: "MiniMaxM2SparseMoeBlock", separateQkvQkNorm: true, sigmoidRouter: true },
+  Glm4MoeForCausalLM: { requiresMoe: true, separateQkvQkNorm: true, sigmoidRouter: true, mtpLayerAtTail: true },
+  Qwen3MoeForCausalLM: { requiresMoe: true },
   MiniMaxM3SparseForConditionalGeneration: {
+    requiresMoe: true,
     visionFusion: "placeholder_scatter",
     visionProjectorPath: "multi_modal_projector",
     visionProjectorKind: "two_stage_patch_merge",
@@ -241,6 +256,7 @@ export const ARCH_RECIPES = {
     sigmoidRouter: true,
   },
   Qwen3_5ForConditionalGeneration: {
+    requiresLinearAttentionDims: true,
     visionFusion: "placeholder_scatter",
     normMode: "gemma_rmsnorm",
     linearAttentionMode: "qwen3_5",
@@ -258,6 +274,8 @@ export const ARCH_RECIPES = {
     modelClass: "Qwen3_5TextModel",
   },
   Qwen3_5MoeForCausalLM: {
+    requiresMoe: true,
+    requiresLinearAttentionDims: true,
     normMode: "gemma_rmsnorm",
     linearAttentionMode: "qwen3_5",
     attention: { linear: "linear_attn" },
@@ -268,6 +286,8 @@ export const ARCH_RECIPES = {
     rmsNormClass: "Qwen3_5MoeRMSNorm",
   },
   Qwen3_5MoeForConditionalGeneration: {
+    requiresMoe: true,
+    requiresLinearAttentionDims: true,
     visionFusion: "placeholder_scatter",
     normMode: "gemma_rmsnorm",
     linearAttentionMode: "qwen3_5",
@@ -286,6 +306,8 @@ export const ARCH_RECIPES = {
     modelClass: "Qwen3_5MoeTextModel",
   },
   Qwen4ExpForConditionalGeneration: {
+    requiresMoe: true,
+    requiresLinearAttentionDims: true,
     visionFusion: "placeholder_scatter",
     linearAttentionMode: "qwen4_exp",
     visionInternalMerger: true,
@@ -309,6 +331,8 @@ export const ARCH_RECIPES = {
     attentionClass: { linear: "Qwen4ExpTextGatedDeltaNet", qsa: "Qwen4ExpTextAttention", gqa: "Qwen4ExpTextAttention" },
   },
   Qwen4MoeForConditionalGeneration: {
+    requiresMoe: true,
+    requiresLinearAttentionDims: true,
     visionFusion: "placeholder_scatter",
     linearAttentionMode: "qwen4_exp",
     visionInternalMerger: true,

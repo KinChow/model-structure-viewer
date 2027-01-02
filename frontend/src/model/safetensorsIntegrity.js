@@ -11,6 +11,8 @@ export const SAFETENSORS_DTYPE_BITS = Object.freeze({
   F8_E5M2: 8,
   F8_E4M3: 8,
   F8_E8M0: 8,
+  F8_E4M3FNUZ: 8,
+  F8_E5M2FNUZ: 8,
   F6_E3M2: 6,
   F6_E2M3: 6,
   F4: 4,
@@ -160,6 +162,15 @@ export function validateWeightMapIndex(index) {
   };
 }
 
+function isValidHeaderMetadata(meta) {
+  if (meta === null) return true;
+  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return false;
+  for (const value of Object.values(meta)) {
+    if (typeof value !== "string") return false;
+  }
+  return true;
+}
+
 /** Validate a single parsed safetensors header object into normalized tensors and optional byte size. */
 export function validateShardHeader(header, shardPath, { payloadLength, requireOffsets = false } = {}) {
   if (!header || typeof header !== "object" || Array.isArray(header)) {
@@ -171,17 +182,21 @@ export function validateShardHeader(header, shardPath, { payloadLength, requireO
       ),
     };
   }
+  const corrupt = (detail = "invalid-byte-ranges", message = `Invalid tensor byte ranges in shard "${shardPath}"`) => ({
+    failure: integrityFailure("unavailable", message, { reason: "corrupt-shard-header", detail, shard: shardPath }),
+  });
+  if (Object.hasOwn(header, "__metadata__") && !isValidHeaderMetadata(header.__metadata__)) {
+    return corrupt("invalid-metadata", `Safetensors __metadata__ must map strings to strings in shard "${shardPath}"`);
+  }
   const tensors = [];
+  const auxiliaryTensors = [];
   let storageBytes = 0;
   let allHaveOffsets = true;
   const unknownDtypes = new Set();
   const intervals = [];
   const hasKnownPayloadLength = Number.isFinite(payloadLength);
-  const corrupt = (detail = "invalid-byte-ranges", message = `Invalid tensor byte ranges in shard "${shardPath}"`) => ({
-    failure: integrityFailure("unavailable", message, { reason: "corrupt-shard-header", detail, shard: shardPath }),
-  });
   for (const [name, info] of Object.entries(header)) {
-    if (!isTensorKey(name)) continue;
+    if (name === "__metadata__") continue;
     if (!isValidTensorInfo(info)) {
       return {
         failure: integrityFailure(
@@ -202,7 +217,12 @@ export function validateShardHeader(header, shardPath, { payloadLength, requireO
       const elements = safeShapeElements(info.shape);
       if (elements == null) return corrupt();
       if (bits != null) {
-        const expectedBytes = Math.ceil((elements * bits) / 8);
+        if (elements > Math.floor(Number.MAX_SAFE_INTEGER / bits)) return corrupt();
+        const totalBits = elements * bits;
+        if (totalBits % 8 !== 0) {
+          return corrupt("unaligned-bit-length", `Tensor "${name}" bit length (${totalBits}) is not byte-aligned in shard "${shardPath}"`);
+        }
+        const expectedBytes = totalBits / 8;
         if (!Number.isSafeInteger(expectedBytes) || expectedBytes !== end - start) {
           return corrupt("byte-length-mismatch", `Tensor "${name}" byte length does not match dtype/shape in shard "${shardPath}"`);
         }
@@ -216,8 +236,11 @@ export function validateShardHeader(header, shardPath, { payloadLength, requireO
     } else {
       allHaveOffsets = false;
     }
-    tensors.push({ name, dtype: info.dtype, shape: info.shape });
+    const record = { name, dtype: info.dtype, shape: info.shape };
+    if (isTensorKey(name)) tensors.push(record);
+    else auxiliaryTensors.push(record);
   }
+  const physicalCount = tensors.length + auxiliaryTensors.length;
   if (allHaveOffsets && intervals.length > 0) {
     intervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
     let cursor = 0;
@@ -234,11 +257,12 @@ export function validateShardHeader(header, shardPath, { payloadLength, requireO
     if (hasKnownPayloadLength && cursor < payloadLength) {
       return corrupt("trailing-bytes", `Safetensors file has unreferenced trailing bytes in shard "${shardPath}"`);
     }
-  } else if (hasKnownPayloadLength && tensors.length === 0 && payloadLength > 0) {
+  } else if (hasKnownPayloadLength && physicalCount === 0 && payloadLength > 0) {
     return corrupt("trailing-bytes", `Safetensors file has unreferenced trailing bytes in shard "${shardPath}"`);
   }
   return {
     tensors,
+    auxiliaryTensors,
     storageBytes: allHaveOffsets ? storageBytes : null,
     offsetsVerified: allHaveOffsets,
     unknownDtypes: [...unknownDtypes],
@@ -260,6 +284,7 @@ export function createShardHeaderAccumulator({
 } = {}) {
   const indexed = Boolean(expectedTensorsByShard && expectedOwnerByTensor);
   const tensors = [];
+  let auxiliaryTensorCount = 0;
   const seenTensorOwners = new Map();
   const seenShards = new Set();
   const shardPaths = [];
@@ -345,6 +370,42 @@ export function createShardHeaderAccumulator({
       tensors.push(tensor);
     }
 
+    for (const aux of parsed.auxiliaryTensors || []) {
+      if (seenTensorOwners.has(aux.name)) {
+        return {
+          failure: integrityFailure(
+            "unavailable",
+            `Duplicate tensor "${aux.name}" across shards "${seenTensorOwners.get(aux.name)}" and "${shardPath}"`,
+            {
+              reason: "duplicate-tensor",
+              tensor: aux.name,
+              shards: [seenTensorOwners.get(aux.name), shardPath],
+            },
+          ),
+        };
+      }
+      if (indexed && expectedOwnerByTensor.has(aux.name)) {
+        const expectedOwner = expectedOwnerByTensor.get(aux.name);
+        if (expectedOwner !== shardPath) {
+          return {
+            failure: integrityFailure(
+              "unavailable",
+              `Tensor "${aux.name}" found in "${shardPath}" but index assigns it to "${expectedOwner}"`,
+              {
+                reason: "tensor-mismatch",
+                tensor: aux.name,
+                shard: shardPath,
+                expectedShard: expectedOwner,
+              },
+            ),
+          };
+        }
+      }
+      seenTensorOwners.set(aux.name, shardPath);
+      headerTensors.add(aux.name);
+      auxiliaryTensorCount += 1;
+    }
+
     if (indexed) {
       const expectedForShard = expectedTensorsByShard.get(shardPath);
       if (expectedForShard) {
@@ -411,6 +472,7 @@ export function createShardHeaderAccumulator({
     }
     const tailVerified = shardPaths.length > 0 && tailVerifiedCount === shardPaths.length;
     const unknownDtypeList = [...unknownDtypes];
+    const dtypeVerified = unknownDtypeList.length === 0;
     return {
       status: "available",
       ...summarizeTensors(tensors, {
@@ -421,8 +483,10 @@ export function createShardHeaderAccumulator({
         reason: "ok",
         shards: shardPaths,
         offsetsVerified: allShardsHaveOffsets,
-        dtypeVerified: unknownDtypeList.length === 0,
+        dtypeVerified,
+        capacityUsable: allShardsHaveOffsets && dtypeVerified,
         unknownDtypes: unknownDtypeList,
+        auxiliaryTensorCount,
         tailVerified,
         unverifiedTailShards,
         verificationScope: tailVerified ? "header-and-tail" : "header-only",

@@ -1,9 +1,11 @@
 // MoE, router bias, residual stream (HC/MHC/AttnRes), PLE, MTP, DSpark, Engram, and Loop config normalization.
 import { archRecipe } from "../archs/index.js";
+import {
+  EXPERTS_PER_TOKEN_KEYS,
+  EXPERT_KEYS,
+  MOE_INTERMEDIATE_KEYS,
+} from "./primitives.js";
 
-const MOE_INTERMEDIATE_KEYS = ["moe_intermediate_size", "expert_intermediate_size"];
-const EXPERT_KEYS = ["num_local_experts", "n_routed_experts", "num_experts", "moe_num_experts"];
-const EXPERTS_PER_TOKEN_KEYS = ["num_experts_per_tok", "num_experts_per_token", "moe_top_k"];
 const SHARED_EXPERT_KEYS = ["num_shared_experts", "n_shared_experts"];
 const SHARED_EXPERT_INTERMEDIATE_KEYS = [
   "shared_expert_intermediate_size",

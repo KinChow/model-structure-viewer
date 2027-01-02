@@ -3,6 +3,7 @@
 import { networkSpecWithDraft } from "./common.js";
 import { deepSeekMtpChild } from "./deepseek_mtp.js";
 import { loopDecoderNetwork } from "../layers/loopDecoder.js";
+import { moduleSpec } from "../layers/base.js";
 import { embeddingModule } from "../layers/embedding.js";
 import { rmsNormModule } from "../layers/norm.js";
 import { lmHeadModule } from "../layers/outputHead.js";
@@ -11,7 +12,10 @@ import { hfLayersAttr } from "../archs/index.js";
 
 export function assembleGlmLoop(resolved, normalized) {
   const draft = deepSeekMtpChild(normalized);
-  const decoder = loopDecoderNetwork(hfLayersAttr(normalized), normalized);
+  const layersAttr = hfLayersAttr(normalized);
+  const decoder = normalized?.layers == null
+    ? moduleSpec(layersAttr, "Loop Decoder Layers", "decoder", { num_hidden_layers: 0, sequence: true }, [])
+    : loopDecoderNetwork(layersAttr, normalized);
   const tail = [
     ...(draft ? [draft] : []),
     rmsNormModule("norm", "final norm", normalized),

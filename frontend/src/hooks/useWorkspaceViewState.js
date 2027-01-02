@@ -24,19 +24,18 @@ function persistViewPreset(name) {
   }
 }
 
-export function useWorkspaceViewState({ structure } = {}) {
+/**
+ * Manage workspace panel visibility and view presets.
+ * Navigation & focusPath live exclusively in `navigationReducer`.
+ */
+export function useWorkspaceViewState() {
   const [auxView, setAuxView] = useState(null);
-  const [focusPath, setFocusPath] = useState(null);
   const [costOpen, setCostOpen] = useState(false);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const [activeLenses, setActiveLenses] = useState(() => new Set(["vram"]));
   const [showInspector, setShowInspector] = useState(true);
   const [showDiagnostics, setShowDiagnostics] = useState(true);
   const [viewPreset, setViewPreset] = useState(() => readSavedViewPreset());
-
-  useEffect(() => {
-    setFocusPath(null);
-  }, [structure]);
 
   const markViewCustom = useCallback(() => {
     setViewPreset("custom");
@@ -69,8 +68,6 @@ export function useWorkspaceViewState({ structure } = {}) {
   return {
     auxView,
     setAuxView,
-    focusPath,
-    setFocusPath,
     costOpen,
     setCostOpen,
     inspectorCollapsed,

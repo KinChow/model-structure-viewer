@@ -18,8 +18,7 @@ export function childRepeatMultiplier(node, inheritedMultiplier = 1, { repeatHan
   return inheritedMultiplier * (childHasExplicitRepeat ? 1 : repeat);
 }
 
-/** 驻留容量用的 repeat：`repeat=0` 仍占显存（原则 §3.8，对标 vLLM named_parameters）。
- *  一份模板 × N 读 `attributes.modules`；`mtp.0/1/2` 这种已展开 stage 不再乘。 */
+/** 驻留容量用的 repeat：`repeat=0` 仍占显存（原则 §3.8，对标 vLLM named_parameters）。 */
 export function residentRepeat(node) {
   const repeat = Number.isFinite(node?.repeat) ? node.repeat : 1;
   if (repeat !== 0) return repeat;
@@ -57,30 +56,25 @@ export function graphNodeToNode(graphNode) {
   };
 }
 
-// P7（步骤 7）：walkStructure 的 tree root 入参退役——Graph IR 是唯一遍历路径。
-// 旧签名 walkStructure(root, visit, graph) 的树回退分支已删除（原 walkGraph
-// 本体并入）；多倍率语义（childRepeatMultiplier / 显式子 repeat 压过父
-// repeat）与旧图分支逐位一致。
-export function walkStructure(graph, visit) {
-  if (!graph?.nodes?.length) return;
-  function walk(nodeId, multiplier = 1, resident = 1, weightResident = 1, parentContext, parentDiagnostic = false) {
+// WeakMap cache of static pre-order traversal records per graph.nodes array so
+// weight ledger, computeNodeCosts, cache accounting, and communication share one
+// graph projection pass and release cleanly on GC when switching models.
+const traversalPlanByNodes = new WeakMap();
+
+function buildTraversalPlan(graph) {
+  const entries = [];
+  function walk(nodeId, multiplier = 1, resident = 1, weightResident = 1, parentIdx = -1, parentDiagnostic = false) {
     const graphNode = graphNodeAt(graph, nodeId);
     if (!graphNode) return;
     const children = graphChildren(graph, nodeId);
-    // Keep the child index available to cost ownership decisions. Graph IR
-    // remains the source of truth; this shallow projection is only the
-    // traversal view used by the cost calculators.
     const node = graphNodeToNode(graphNode);
     if (children.length) node.children = children.map(graphNodeToNode);
     const ownDiagnostic = parentDiagnostic || isDiagnosticNode(node);
     const ownMultiplier = ownDiagnostic || node.attributes?.compute_multiplier === 0 ? 0 : multiplier;
     const ownResident = ownDiagnostic ? 0 : resident;
-    // Repeated execution passes over shared physical weights (such as Loop
-    // Transformer cycle >= 1) execute full compute/traffic/cache via
-    // `multiplier`/`resident`, while contributing zero duplicate weight
-    // residency via `weightResident`.
     const ownWeightResident = ownDiagnostic || node.attributes?.weight_resident === false ? 0 : weightResident;
-    const context = visit({
+    const myIdx = entries.length;
+    entries.push({
       node,
       path: graphNode.id,
       parentId: graphNode.parent_id ?? null,
@@ -88,7 +82,7 @@ export function walkStructure(graph, visit) {
       resident: ownResident,
       weightResident: ownWeightResident,
       diagnostic: ownDiagnostic,
-      parentContext,
+      parentIdx,
     });
     const childHasExplicitRepeat = children.some((child) => Number.isFinite(child.repeat));
     const childMultiplier = ownDiagnostic
@@ -101,8 +95,35 @@ export function walkStructure(graph, visit) {
       ? 0
       : childResidentRepeat(node, ownWeightResident, { repeatHandled: childHasExplicitRepeat });
     for (const child of children) {
-      walk(child.id, childMultiplier, childResident, childWeightResident, context, ownDiagnostic);
+      walk(child.id, childMultiplier, childResident, childWeightResident, myIdx, ownDiagnostic);
     }
   }
-  walk(graph.root_id || graph.nodes.find((node) => node.parent_id == null)?.id || "root");
+  const rootId = graph.root_id || graph.nodes.find((node) => node.parent_id == null)?.id || "root";
+  walk(rootId);
+  return { rootId, entries };
+}
+
+export function walkStructure(graph, visit) {
+  if (!graph?.nodes?.length) return;
+  const rootId = graph.root_id || graph.nodes.find((node) => node.parent_id == null)?.id || "root";
+  let cached = traversalPlanByNodes.get(graph.nodes);
+  if (!cached || cached.rootId !== rootId) {
+    cached = buildTraversalPlan(graph);
+    traversalPlanByNodes.set(graph.nodes, cached);
+  }
+  const { entries } = cached;
+  const contexts = new Array(entries.length);
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    contexts[i] = visit({
+      node: entry.node,
+      path: entry.path,
+      parentId: entry.parentId,
+      multiplier: entry.multiplier,
+      resident: entry.resident,
+      weightResident: entry.weightResident,
+      diagnostic: entry.diagnostic,
+      parentContext: entry.parentIdx >= 0 ? contexts[entry.parentIdx] : undefined,
+    });
+  }
 }

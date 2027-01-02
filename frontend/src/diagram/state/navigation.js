@@ -1,4 +1,31 @@
-import { graphNodeAt } from "../../structure/graph/selectors.js";
+import { graphCollapsiblePaths, graphNodeAt } from "../../structure/graph/selectors.js";
+
+function rootIdOf(graph) {
+  return graph?.root_id || graph?.nodes?.find((node) => node.parent_id == null)?.id || "root";
+}
+
+function ancestorCollapsiblePaths(graph, path) {
+  if (!graph?.nodes || !path) return [];
+  const paths = [];
+  const seen = new Set();
+  let current = graphNodeAt(graph, path);
+  while (current?.parent_id != null && !seen.has(current.parent_id)) {
+    seen.add(current.parent_id);
+    current = graphNodeAt(graph, current.parent_id);
+    if (current) paths.push(current.id);
+  }
+  return paths;
+}
+
+function expandAncestors(expandedGroups, graph, path) {
+  const base = expandedGroups instanceof Set ? expandedGroups : new Set(["root"]);
+  if (!graph?.nodes || !path) return base;
+  const ancestors = ancestorCollapsiblePaths(graph, path);
+  if (ancestors.length === 0 || ancestors.every((ancestor) => base.has(ancestor))) return base;
+  const next = new Set(base);
+  for (const ancestor of ancestors) next.add(ancestor);
+  return next;
+}
 
 // One history per model. Drop forward entries after a new selection.
 export function navigate(history, action) {
@@ -39,11 +66,12 @@ export function modelIdentityForStructure(structure) {
   return revision ? `${kind}::${id}@${revision}` : `${kind}::${id}`;
 }
 
-export function createNavigationState(modelIdentity = null) {
+export function createNavigationState(modelIdentity = null, rootId = "root") {
   return {
     modelIdentity,
     selectedPath: null,
     focusPath: null,
+    expandedGroups: new Set([rootId || "root"]),
     history: { paths: [], index: -1 },
   };
 }
@@ -78,7 +106,7 @@ function filterHistoryForGraph(history, graph) {
 }
 
 /**
- * Local reducer unifying node selection, module focus, group toggle history,
+ * Local reducer unifying node selection, module focus, group expansion/toggle,
  * back/forward restoration, and graph replacement (preserving state across
  * same-model late-arriving checkpoint updates).
  */
@@ -93,6 +121,7 @@ export function navigationReducer(state, action) {
         ...state,
         selectedPath: path,
         focusPath: focusForSelection(graph, state.focusPath, path),
+        expandedGroups: expandAncestors(state.expandedGroups, graph, path),
         history: navigate(state.history, { path }),
       };
     }
@@ -105,10 +134,28 @@ export function navigationReducer(state, action) {
     }
     case "TOGGLE_GROUP": {
       if (!action.path) return state;
+      const nextExpanded = new Set(state.expandedGroups instanceof Set ? state.expandedGroups : ["root"]);
+      if (nextExpanded.has(action.path)) nextExpanded.delete(action.path);
+      else nextExpanded.add(action.path);
       return {
         ...state,
         selectedPath: action.path,
+        expandedGroups: nextExpanded,
         history: navigate(state.history, { path: action.path }),
+      };
+    }
+    case "EXPAND_ALL": {
+      return {
+        ...state,
+        expandedGroups: graphCollapsiblePaths(action.graph),
+      };
+    }
+    case "COLLAPSE_ALL": {
+      return {
+        ...state,
+        selectedPath: null,
+        focusPath: null,
+        expandedGroups: new Set([rootIdOf(action.graph)]),
       };
     }
     case "RESTORE_HISTORY": {
@@ -119,6 +166,7 @@ export function navigationReducer(state, action) {
         ...state,
         selectedPath: targetPath,
         focusPath: focusForSelection(action.graph, state.focusPath, targetPath),
+        expandedGroups: expandAncestors(state.expandedGroups, action.graph, targetPath),
         history: nextHistory,
       };
     }
@@ -126,7 +174,7 @@ export function navigationReducer(state, action) {
       const { graph, modelIdentity } = action;
       const sameModel = Boolean(modelIdentity && state.modelIdentity && modelIdentity === state.modelIdentity);
       if (!sameModel) {
-        return createNavigationState(modelIdentity ?? null);
+        return createNavigationState(modelIdentity ?? null, rootIdOf(graph));
       }
       const nextFocus = state.focusPath && (!graph?.nodes || graphNodeAt(graph, state.focusPath))
         ? state.focusPath
@@ -141,6 +189,7 @@ export function navigationReducer(state, action) {
         modelIdentity,
         focusPath: nextFocus,
         selectedPath: nextSelected,
+        expandedGroups: state.expandedGroups instanceof Set ? state.expandedGroups : new Set([rootIdOf(graph)]),
         history: nextHistory,
       };
     }

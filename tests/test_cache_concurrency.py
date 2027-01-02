@@ -1,10 +1,15 @@
-"""Concurrency and isolation tests for the in-process structure cache."""
+"""Concurrency, single-flight coalescing, byte-budget, and isolation tests for the structure cache."""
 from __future__ import annotations
 
+import json
 import threading
+from unittest.mock import patch
+
+import pytest
 
 from model_structure_viewer import service
-from model_structure_viewer.schemas import ModelStructure
+from model_structure_viewer.schemas import ModelStructure, StructureRequest
+from model_structure_viewer.settings import AppSettings
 
 
 def _sample_structure(name: str = "demo") -> ModelStructure:
@@ -30,47 +35,45 @@ def _sample_structure(name: str = "demo") -> ModelStructure:
     )
 
 
-def test_structure_cache_releases_lock_during_deepcopy() -> None:
+def test_structure_cache_releases_lock_during_deserialization() -> None:
     service.clear_structure_cache()
     try:
         sample = _sample_structure("lock-check")
-        entered_copy = threading.Event()
-        release_copy = threading.Event()
-        orig_copy = ModelStructure.model_copy
+        entered = threading.Event()
+        release = threading.Event()
+        orig_validate = ModelStructure.model_validate_json
 
-        def slow_copy(self, *args, **kwargs):
-            if getattr(self, "_trigger_slow_copy", False):
-                entered_copy.set()
-                assert release_copy.wait(timeout=2.0), "lock remained held during deepcopy"
-            return orig_copy(self, *args, **kwargs)
+        @classmethod
+        def slow_validate(cls, data, *args, **kwargs):
+            entered.set()
+            assert release.wait(timeout=2.0), "lock remained held during model_validate_json"
+            return orig_validate.__func__(cls, data, *args, **kwargs)
 
         service._put_cached_structure("k1", sample)
-        stored = service._STRUCTURE_CACHE["k1"][0]
-        object.__setattr__(stored, "_trigger_slow_copy", True)
+        assert isinstance(service._STRUCTURE_CACHE["k1"], bytes)
 
         results: list[ModelStructure | None] = []
-        orig_cls_copy = ModelStructure.model_copy
-        ModelStructure.model_copy = slow_copy  # type: ignore[method-assign]
+        ModelStructure.model_validate_json = slow_validate  # type: ignore[method-assign]
         try:
             reader = threading.Thread(target=lambda: results.append(service._get_cached_structure("k1")))
             reader.start()
-            assert entered_copy.wait(timeout=2.0)
+            assert entered.wait(timeout=2.0)
 
-            # While reader is deep-copying k1, another thread must acquire the lock immediately!
+            # While reader is deserializing k1, another thread must acquire the lock immediately!
             acquired = service._STRUCTURE_CACHE_LOCK.acquire(timeout=0.5)
             try:
-                assert acquired, "_STRUCTURE_CACHE_LOCK must not be held during model_copy(deep=True)"
+                assert acquired, "_STRUCTURE_CACHE_LOCK must not be held during model_validate_json"
             finally:
                 if acquired:
                     service._STRUCTURE_CACHE_LOCK.release()
-                release_copy.set()
+                release.set()
             reader.join(timeout=2.0)
             assert len(results) == 1 and results[0] is not None
-            # Mutating returned copy must not affect cached entry.
+            # Mutating returned copy must not affect cached immutable bytes.
             results[0].summary["model_type"] = "mutated"
-            assert service._STRUCTURE_CACHE["k1"][0].summary["model_type"] == "lock-check"
+            assert json.loads(service._STRUCTURE_CACHE["k1"])["summary"]["model_type"] == "lock-check"
         finally:
-            ModelStructure.model_copy = orig_cls_copy  # type: ignore[method-assign]
+            ModelStructure.model_validate_json = orig_validate  # type: ignore[method-assign]
     finally:
         service.clear_structure_cache()
 
@@ -88,11 +91,6 @@ def test_put_cached_structure_respects_disable_during_insert(monkeypatch) -> Non
 
 
 def test_structure_cache_enforces_byte_budget_and_serves_zero_copy_json(monkeypatch) -> None:
-    import json
-    from unittest.mock import patch
-    from model_structure_viewer.schemas import StructureRequest
-    from model_structure_viewer.settings import AppSettings
-
     service.clear_structure_cache()
     try:
         s1 = _sample_structure("entry-1")
@@ -106,7 +104,7 @@ def test_structure_cache_enforces_byte_budget_and_serves_zero_copy_json(monkeypa
         assert "k1" not in service._STRUCTURE_CACHE
         assert "k2" in service._STRUCTURE_CACHE
 
-        # Zero-copy JSON cache hit serves exact UTF-8 bytes without calling model_copy
+        # Zero-copy JSON cache hit serves exact UTF-8 bytes
         cached_bytes = service._get_cached_structure_json("k2")
         assert cached_bytes is not None
         assert json.loads(cached_bytes)["summary"]["model_type"] == "entry-2"
@@ -123,5 +121,76 @@ def test_structure_cache_enforces_byte_budget_and_serves_zero_copy_json(monkeypa
             second = service.build_structure_json_response(req, AppSettings())
             assert build_mock.call_count == 1
             assert first == second
+    finally:
+        service.clear_structure_cache()
+
+
+def test_single_flight_coalesces_concurrent_misses_and_propagates_errors() -> None:
+    service.clear_structure_cache()
+    try:
+        req = StructureRequest(source="config", config_json={"model_type": "single-flight"})
+        sample = _sample_structure("single-flight")
+        started = threading.Event()
+        release = threading.Event()
+        call_count = 0
+
+        def slow_build(*_args, **_kwargs):
+            nonlocal call_count
+            call_count += 1
+            started.set()
+            assert release.wait(timeout=2.0)
+            return sample
+
+        results: list[object] = [None, None, None]
+        with patch.object(service, "_build_layered_structure", side_effect=slow_build):
+            t0 = threading.Thread(target=lambda: results.__setitem__(0, service.build_structure_json_response(req, AppSettings())))
+            t1 = threading.Thread(target=lambda: results.__setitem__(1, service.build_structure_response(req, AppSettings())))
+            t2 = threading.Thread(target=lambda: results.__setitem__(2, service.build_structure_json_response(req, AppSettings())))
+            t0.start()
+            assert started.wait(timeout=2.0)
+            t1.start()
+            t2.start()
+            # Give followers a moment to block on the in-flight event before releasing.
+            threading.Event().wait(0.05)
+            release.set()
+            for thread in (t0, t1, t2):
+                thread.join(timeout=2.0)
+
+        assert call_count == 1
+        assert isinstance(results[0], bytes)
+        assert isinstance(results[1], ModelStructure)
+        assert results[0] == results[2]
+        assert results[1].summary["model_type"] == "single-flight"
+
+        # Error propagation to all waiting callers without leaking in-flight entries
+        service.clear_structure_cache()
+        err_started = threading.Event()
+        err_release = threading.Event()
+        errors: list[BaseException] = []
+
+        def failing_build(*_args, **_kwargs):
+            err_started.set()
+            assert err_release.wait(timeout=2.0)
+            raise RuntimeError("boom-single-flight")
+
+        def run_expect_error() -> None:
+            try:
+                service.build_structure_json_response(req, AppSettings())
+            except RuntimeError as exc:
+                errors.append(exc)
+
+        with patch.object(service, "_build_layered_structure", side_effect=failing_build):
+            e0 = threading.Thread(target=run_expect_error)
+            e1 = threading.Thread(target=run_expect_error)
+            e0.start()
+            assert err_started.wait(timeout=2.0)
+            e1.start()
+            threading.Event().wait(0.05)
+            err_release.set()
+            e0.join(timeout=2.0)
+            e1.join(timeout=2.0)
+
+        assert len(errors) == 2
+        assert len(service._IN_FLIGHT_BUILDS) == 0
     finally:
         service.clear_structure_cache()

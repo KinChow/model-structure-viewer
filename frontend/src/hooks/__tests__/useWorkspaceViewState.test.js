@@ -3,7 +3,7 @@ import test from "node:test";
 import { mountHook } from "../../__tests__/mountHook.js";
 import { PRESET_VIEWS, useWorkspaceViewState } from "../useWorkspaceViewState.js";
 
-test("useWorkspaceViewState applies presets, persists custom transitions, and resets focusPath on structure change", () => {
+test("useWorkspaceViewState applies presets and persists custom transitions without owning focusPath", () => {
   const storage = new Map();
   const prevLocalStorage = globalThis.localStorage;
   globalThis.localStorage = {
@@ -13,20 +13,13 @@ test("useWorkspaceViewState applies presets, persists custom transitions, and re
 
   try {
     storage.set("msv-view-preset", "planning");
-    const s1 = { graph: { nodes: [] } };
-    const s2 = { graph: { nodes: [{ id: "root" }] } };
-    const hook = mountHook((props) => useWorkspaceViewState(props), { structure: s1 });
+    const hook = mountHook(() => useWorkspaceViewState());
 
     // Restores saved preset on mount
     assert.equal(hook.result().viewPreset, "planning");
     assert.equal(hook.result().costOpen, PRESET_VIEWS.planning.cost);
     assert.deepEqual([...hook.result().activeLenses], ["vram"]);
-
-    // Focus path sets and resets when structure identity changes
-    hook.result().setFocusPath("root.0");
-    assert.equal(hook.result().focusPath, "root.0");
-    hook.render({ structure: s2 });
-    assert.equal(hook.result().focusPath, null);
+    assert.equal("focusPath" in hook.result(), false);
 
     // Apply perf preset
     hook.result().applyViewPreset("perf");

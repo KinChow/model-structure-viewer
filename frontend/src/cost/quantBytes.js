@@ -66,8 +66,12 @@ export function quantLinearWeightBytes({ out, inn, quant, path } = {}) {
     return out * inn * FP8 + ceilDiv(out, b0) * ceilDiv(inn, b1) * scaleBytes;
   }
   if (method === "gptq") {
-    const bits = quant.bits || 4;
-    const groupSize = quant.group_size || 128;
+    const rawBits = quant.bits;
+    const bits = rawBits === undefined ? 4 : rawBits;
+    if (!Number.isSafeInteger(bits) || bits <= 0 || bits > 32) return null;
+    const rawGroup = quant.group_size;
+    const groupSize = rawGroup === undefined ? 128 : (rawGroup === -1 ? inn : rawGroup);
+    if (!Number.isSafeInteger(groupSize) || groupSize <= 0) return null;
     const groups = ceilDiv(inn, groupSize);
     return out * inn * (bits / 8) + out * groups * (FP16 + (bits / 8));
   }
@@ -79,14 +83,17 @@ export function quantLinearWeightBytes({ out, inn, quant, path } = {}) {
     const weights = resolved.group.weights;
     if (weights.type === "float" && weights.num_bits === 8 && weights.strategy === "block") {
       const [b0, b1] = weights.block_structure || [];
-      if (!b0 || !b1) return null;
+      if (!(b0 > 0) || !(b1 > 0)) return null;
       const scaleBytes = String(weights.scale_dtype || "").toLowerCase().includes("uint8") ? 1 : FP32;
       return out * inn * FP8 + ceilDiv(out, b0) * ceilDiv(inn, b1) * scaleBytes;
     }
-    const groupSize = weights.group_size || 128;
+    const rawGroup = weights.group_size;
+    const groupSize = rawGroup === undefined ? 128 : rawGroup;
+    if (!Number.isSafeInteger(groupSize) || groupSize <= 0) return null;
     if (weights.type === "int" && weights.strategy === "group") {
       if (!weights.symmetric) return null;
-      const bits = weights.num_bits || 4;
+      const bits = weights.num_bits === undefined ? 4 : weights.num_bits;
+      if (!Number.isSafeInteger(bits) || bits <= 0 || bits > 32) return null;
       return out * inn * (bits / 8) + out * ceilDiv(inn, groupSize) * FP16;
     }
     if (weights.type === "float" && weights.num_bits === 4) {

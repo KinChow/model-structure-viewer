@@ -31,6 +31,7 @@ export function usePrimaryLens({
       config,
       nodeCosts,
       phase: lensPhase,
+      availableGpus,
     }),
     [
       load.batch,
@@ -46,6 +47,7 @@ export function usePrimaryLens({
       config,
       nodeCosts,
       lensPhase,
+      availableGpus,
     ],
   );
 
@@ -95,5 +97,5 @@ export function usePrimaryLens({
       nodeLensOptions.commLatencySeconds,
     ],
   );
-  return { nodeLensOptions, nodeLensResult };
+  return { nodeLensOptions, nodeLensResult, primaryPreparedRows };
 }

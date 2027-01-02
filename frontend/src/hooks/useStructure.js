@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { buildStructureFromArtifacts } from "../structure/buildStructure.js";
 import { loadModelArtifacts, resolveDeferredCheckpointTruth } from "../model/loadModelArtifacts.js";
+import { createRetryableLoader } from "../shared/retryableLoader.js";
+
+const loadStructureBuilder = createRetryableLoader(() => import("../structure/buildStructure.js"));
 
 export async function buildStructureForPayload(payload, {
   fetchHfConfig,
@@ -13,7 +15,7 @@ export async function buildStructureForPayload(payload, {
   frameworkProfile,
   signal,
 } = {}) {
-  const artifacts = await loadModelArtifacts(payload, {
+  const artifactsPromise = loadModelArtifacts(payload, {
     fetchHfConfig,
     fetchBuiltinConfig,
     fetchTruth,
@@ -22,6 +24,8 @@ export async function buildStructureForPayload(payload, {
     onProgress,
     signal,
   });
+  const builderLoad = loadStructureBuilder();
+  const [artifacts, { buildStructureFromArtifacts }] = await Promise.all([artifactsPromise, builderLoad]);
   signal?.throwIfAborted();
   onProgress?.("building");
   const structure = buildStructureFromArtifacts(artifacts, { frameworkProfile });

@@ -31,24 +31,80 @@ export function quantizationConfigOf(config) {
     ?? null;
 }
 
-function escapeRegex(text) {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function simplifyRedundantWildcards(source) {
+  // Strip redundant unanchored leading/trailing `.*` on single-line module paths
+  // (only when there is no top-level alternation `|` that would change precedence).
+  let depth = 0;
+  let inClass = false;
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i];
+    if (ch === "\\") { i += 1; continue; }
+    if (inClass) { if (ch === "]") inClass = false; continue; }
+    if (ch === "[") inClass = true;
+    else if (ch === "(") depth += 1;
+    else if (ch === ")" && depth > 0) depth -= 1;
+    else if (ch === "|" && depth === 0) return source;
+  }
+  let out = source;
+  if (out.startsWith(".*") && !out.startsWith(".*?")) out = out.slice(2);
+  if (out.endsWith(".*") && !out.endsWith("\\.*")) out = out.slice(0, -2);
+  return out || source;
 }
 
-function compilePathRegex(entry) {
-  if (typeof entry !== "string" || !entry) return null;
-  const isRegex = entry.startsWith("re:");
-  const source = isRegex ? entry.slice(3) : entry;
-  try {
+function compilePathMatcher(entries) {
+  const literals = new Set();
+  const regexes = [];
+  let maxLiteralSegments = 0;
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (typeof entry !== "string" || !entry) continue;
+    const isRegex = entry.startsWith("re:");
+    const source = isRegex ? entry.slice(3) : entry;
     if (!isRegex && LITERAL_PATH.test(source)) {
       const normalized = canonicalModulePath(source);
-      if (!normalized) return null;
-      return new RegExp(`(?:^|\\.)${escapeRegex(normalized)}(?:\\.|$)`);
+      if (normalized) {
+        literals.add(normalized);
+        const segCount = normalized.split(".").length;
+        if (segCount > maxLiteralSegments) maxLiteralSegments = segCount;
+      }
+      continue;
     }
-    return new RegExp(source);
-  } catch {
-    return null;
+    try {
+      regexes.push(new RegExp(simplifyRedundantWildcards(source)));
+    } catch {
+      /* ignore invalid regex entries */
+    }
   }
+  return { literals, maxLiteralSegments, regexes, empty: literals.size === 0 && regexes.length === 0 };
+}
+
+function matchesLiteralSet(candidate, literals, maxLiteralSegments) {
+  if (literals.has(candidate)) return true;
+  if (candidate.indexOf(".") === -1) return false;
+  const segments = candidate.split(".");
+  const len = segments.length;
+  for (let start = 0; start < len; start += 1) {
+    let slice = segments[start];
+    if (literals.has(slice)) return true;
+    const endLimit = Math.min(len, start + maxLiteralSegments);
+    for (let end = start + 1; end < endLimit; end += 1) {
+      slice += `.${segments[end]}`;
+      if (literals.has(slice)) return true;
+    }
+  }
+  return false;
+}
+
+function matchesPathMatcher(candidates, matcher) {
+  if (!matcher || matcher.empty) return false;
+  if (matcher.literals.size > 0) {
+    for (const candidate of candidates) {
+      if (matchesLiteralSet(candidate, matcher.literals, matcher.maxLiteralSegments)) return true;
+    }
+  }
+  for (const re of matcher.regexes) {
+    if (candidates.some((candidate) => re.test(candidate))) return true;
+  }
+  return false;
 }
 
 function directMatchPaths(rawPath) {
@@ -89,56 +145,46 @@ const compiledQuantCache = new WeakMap();
 
 function compiledQuantInfo(quant) {
   if (!quant || typeof quant !== "object") {
-    return { excludeRegexes: [], groups: [], packedFallback: { status: "unmatched", group: null } };
+    return { excludeMatcher: null, groups: [], packedFallback: { status: "unmatched", group: null } };
   }
   const cached = compiledQuantCache.get(quant);
   if (cached) return cached;
   const excluded = quant.modules_to_not_convert ?? quant.ignore;
-  const excludeRegexes = Array.isArray(excluded)
-    ? excluded.map(compilePathRegex).filter(Boolean)
-    : [];
+  const excludeMatcher = compilePathMatcher(excluded);
   const rawGroups = collectCompressedTensorGroups(quant);
   const groups = rawGroups.map((group) => {
     const targets = group.targets || [];
-    const targetRegexes = [];
+    const specificTargets = [];
     let hasGeneric = targets.length === 0;
     for (const target of targets) {
       if (isGenericTarget(target)) {
         hasGeneric = true;
         continue;
       }
-      const re = compilePathRegex(target);
-      if (re) targetRegexes.push(re);
+      specificTargets.push(target);
     }
     return {
       group,
       signature: weightSpecSignature(group),
-      targetRegexes,
+      targetMatcher: compilePathMatcher(specificTargets),
       hasGeneric,
       isPacked: isPackQuantizedGroup(group),
     };
   });
   const packedEntries = groups.filter((entry) => entry.isPacked).map((entry) => entry.group);
   const packedFallback = resolveUniqueGroup(packedEntries);
-  const info = { excludeRegexes, groups, packedFallback };
+  const info = { excludeMatcher, groups, packedFallback, resolvedByPath: new Map() };
   compiledQuantCache.set(quant, info);
   return info;
-}
-
-function matchesRegexList(candidates, regexes) {
-  for (const re of regexes) {
-    if (candidates.some((candidate) => re.test(candidate))) return true;
-  }
-  return false;
 }
 
 /** Whether `modulePath` is excluded by `modules_to_not_convert` or `ignore`. */
 export function isExcludedByQuant(modulePath, quant, { expandFused = true } = {}) {
   if (!modulePath || !quant) return false;
-  const { excludeRegexes } = compiledQuantInfo(quant);
-  if (excludeRegexes.length === 0) return false;
+  const { excludeMatcher } = compiledQuantInfo(quant);
+  if (!excludeMatcher || excludeMatcher.empty) return false;
   const candidates = expandFused ? candidateMatchPaths(modulePath) : directMatchPaths(modulePath);
-  return matchesRegexList(candidates, excludeRegexes);
+  return matchesPathMatcher(candidates, excludeMatcher);
 }
 
 /**
@@ -208,16 +254,23 @@ function resolveUniqueGroup(matches) {
  */
 export function resolveCompressedTensorGroup(modulePath, quant) {
   const info = compiledQuantInfo(quant);
+  if (modulePath && info.resolvedByPath?.has(modulePath)) {
+    return info.resolvedByPath.get(modulePath);
+  }
+  const cacheResult = (res) => {
+    if (modulePath && info.resolvedByPath) info.resolvedByPath.set(modulePath, res);
+    return res;
+  };
   if (info.groups.length === 0) {
-    if (modulePath && isExcludedByQuant(modulePath, quant)) return { status: "ignored", group: null };
-    return { status: "unmatched", group: null };
+    if (modulePath && isExcludedByQuant(modulePath, quant)) return cacheResult({ status: "ignored", group: null });
+    return cacheResult({ status: "unmatched", group: null });
   }
   if (!modulePath) {
     return resolveUniqueGroup(info.groups.map((entry) => entry.group));
   }
   // Direct exclusion on the literal/canonical fused path ignores the whole tensor.
   if (isExcludedByQuant(modulePath, quant, { expandFused: false })) {
-    return { status: "ignored", group: null };
+    return cacheResult({ status: "ignored", group: null });
   }
   // Fused gate_up_proj represents both gate_proj and up_proj; resolve each
   // half independently so single-side exclusion or differing weight specs
@@ -228,35 +281,35 @@ export function resolveCompressedTensorGroup(modulePath, quant) {
     const gateRes = resolveCompressedTensorGroup(`${prefix}.0.gate_proj`, quant);
     const upRes = resolveCompressedTensorGroup(`${prefix}.0.up_proj`, quant);
     if (gateRes.status === "ignored" && upRes.status === "ignored") {
-      return { status: "ignored", group: null };
+      return cacheResult({ status: "ignored", group: null });
     }
     if (gateRes.status === "unmatched" && upRes.status === "unmatched") {
-      return { status: "unmatched", group: null };
+      return cacheResult({ status: "unmatched", group: null });
     }
     if (gateRes.status === "matched" && upRes.status === "matched") {
       if (weightSpecSignature(gateRes.group) !== weightSpecSignature(upRes.group)) {
-        return { status: "conflict", group: null };
+        return cacheResult({ status: "conflict", group: null });
       }
-      return gateRes;
+      return cacheResult(gateRes);
     }
-    return { status: "conflict", group: null };
+    return cacheResult({ status: "conflict", group: null });
   }
   if (isExcludedByQuant(modulePath, quant, { expandFused: true })) {
-    return { status: "ignored", group: null };
+    return cacheResult({ status: "ignored", group: null });
   }
   const candidates = candidateMatchPaths(modulePath);
   const specificMatches = [];
   const genericMatches = [];
   for (const entry of info.groups) {
-    if (matchesRegexList(candidates, entry.targetRegexes)) {
+    if (matchesPathMatcher(candidates, entry.targetMatcher)) {
       specificMatches.push(entry.group);
     } else if (entry.hasGeneric) {
       genericMatches.push(entry.group);
     }
   }
-  if (specificMatches.length > 0) return resolveUniqueGroup(specificMatches);
-  if (genericMatches.length > 0) return resolveUniqueGroup(genericMatches);
-  return { status: "unmatched", group: null };
+  if (specificMatches.length > 0) return cacheResult(resolveUniqueGroup(specificMatches));
+  if (genericMatches.length > 0) return cacheResult(resolveUniqueGroup(genericMatches));
+  return cacheResult({ status: "unmatched", group: null });
 }
 
 function isPackQuantizedGroup(group) {

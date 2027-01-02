@@ -56,7 +56,9 @@ export default function CostStagesCard({
             >
               {t(language, "cost.stageLine", {
                 stage: stage.stage,
-                weights: formatBytes(stage.weightBytes),
+                weights: stage.weightWorstBytes != null && stage.weightWorstBytes !== stage.weightBytes
+                  ? `${formatBytes(stage.weightBytes)} (${english ? "avg" : "均"} / ${english ? "peak" : "最重卡"} ${formatBytes(stage.weightWorstBytes)})`
+                  : formatBytes(stage.weightBytes),
                 kv: formatBytes(stage.kvBytes),
                 state: formatBytes(stage.stateBytes || 0),
                 scratch: stage.speculativeStateBytes > 0

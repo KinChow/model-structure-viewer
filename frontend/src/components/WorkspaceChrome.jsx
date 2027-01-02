@@ -3,6 +3,7 @@ import { structureStatus } from "../diagnostics";
 import { graphShallowChildren } from "../structure/graph/selectors.js";
 import { formatBytes } from "../formatters.js";
 import { buildModelSummaryRows } from "./workspaceViewModel.js";
+import StructureSearchBox from "./StructureSearchBox";
 
 export function ModelSummaryPanel({ structure, sourceLabel, language, onSelectPath, parameterTotal }) {
   const summary = structure?.summary || {};
@@ -141,6 +142,87 @@ export function WorkspaceAnswerBar({ costFitStatus, fitLabel, fitClass, labels }
             {costFitStatus.totalGpus != null ? ` / ${costFitStatus.totalGpus}` : ""}
           </b>
         </span>
+      )}
+    </div>
+  );
+}
+
+export function WorkspaceControlsBar({
+  searchTerm,
+  onSearchChange,
+  matchedCount,
+  matchResults,
+  onSelectSearchResult,
+  language,
+  forwardSupported,
+  view,
+  labels,
+}) {
+  const presetItems = [
+    ["structure", labels.vStructure],
+    ["planning", labels.vPlanning],
+    ["perf", labels.vPerf],
+    ["custom", labels.vCustom],
+  ];
+  const panelToggles = [
+    ["cost", labels.pCost, view.costOpen, () => { view.setCostOpen((v) => !v); view.markViewCustom(); }],
+    ["inspector", labels.pInspector, view.showInspector, () => { view.setShowInspector((v) => !v); view.markViewCustom(); }],
+    ["diagnostics", labels.pDiagnostics, view.showDiagnostics, () => { view.setShowDiagnostics((v) => !v); view.markViewCustom(); }],
+  ];
+  return (
+    <div className="detail-controls-bar">
+      <div className="detail-search-row">
+        <StructureSearchBox
+          value={searchTerm}
+          onChange={onSearchChange}
+          hitCount={matchedCount}
+          results={matchResults}
+          onSelect={onSelectSearchResult}
+          language={language}
+        />
+        <div className="detail-aux-actions">
+          <button
+            type="button"
+            className={view.auxView === "export" ? "active" : ""}
+            onClick={() => view.setAuxView(view.auxView === "export" ? null : "export")}
+          >
+            {labels.export}
+          </button>
+          <button
+            type="button"
+            className={view.auxView === "raw" ? "active" : ""}
+            onClick={() => view.setAuxView(view.auxView === "raw" ? null : "raw")}
+          >
+            {labels.raw}
+          </button>
+        </div>
+      </div>
+
+      {forwardSupported && (
+        <div className="detail-view-presets" role="group" aria-label={labels.view}>
+          <span className="detail-view-label">{labels.view}</span>
+          {presetItems.map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={view.viewPreset === id ? "active" : ""}
+              aria-pressed={view.viewPreset === id}
+              onClick={() => view.applyViewPreset(id)}
+            >
+              {label}
+            </button>
+          ))}
+          {view.viewPreset === "custom" ? (
+            <span className="detail-view-panels" role="group" aria-label={labels.panels}>
+              <span className="detail-view-panels-label">{labels.panels}</span>
+              {panelToggles.map(([id, label, on, toggle]) => (
+                <button key={id} type="button" className={on ? "active" : ""} aria-pressed={on} onClick={toggle}>
+                  {label}
+                </button>
+              ))}
+            </span>
+          ) : null}
+        </div>
       )}
     </div>
   );

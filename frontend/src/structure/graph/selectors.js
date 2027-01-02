@@ -181,9 +181,16 @@ export function isUnsupportedArchitectureGraph(graph) {
   return root?.attributes?.structure_scope === "unsupported-architecture";
 }
 
-/** True when a Graph IR represents a forward-analyzable model (not skeleton or unsupported). */
+/** Partial graph built from a supported architecture whose config lacks valid required dimensions. */
+export function isIncompleteConfigGraph(graph) {
+  const root = graphNodeAt(graph, graph?.root_id ?? "root");
+  return root?.attributes?.structure_scope === "incomplete-config";
+}
+
+/** True when a Graph IR represents a forward-analyzable model (not skeleton, unsupported, or incomplete). */
 export function graphSupportsForwardAnalysis(graph) {
   return Boolean(graph?.nodes?.length)
     && !isCheckpointSkeletonGraph(graph)
-    && !isUnsupportedArchitectureGraph(graph);
+    && !isUnsupportedArchitectureGraph(graph)
+    && !isIncompleteConfigGraph(graph);
 }

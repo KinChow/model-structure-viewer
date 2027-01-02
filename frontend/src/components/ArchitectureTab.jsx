@@ -1,19 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ModelTree from "../diagram/ModelTree";
-import ExplorerPane from "../diagram/renderers/ExplorerPane";
 import StructureDiagram from "../diagram/ReactFlowStructureDiagram";
-import { useSharedDiagramLayout } from "../diagram/useSharedDiagramLayout.js";
+import { isLayoutGraphReady, useSharedDiagramLayout } from "../diagram/useSharedDiagramLayout.js";
 import EmptyState from "./EmptyState";
 import { PUBLIC_CHIPS } from "../cost/chips/public.js";
 import { collectFormulaLinks } from "../diagram/formulaLinks.js";
 import { boundFlips, COMPARISON_MODE, resolveComparisonScenario } from "../diagram/compare.js";
-import { buildNodeLens } from "../diagram/lens.js";
-import { buildCompareNodeLensOptions, buildNodeLensOptions } from "./workspaceViewModel.js";
-import ManualChipForm from "./ManualChipForm.jsx";
+import { buildNodeLens, classifyNodeLensForChip } from "../diagram/lens.js";
+import { buildCompareNodeLensOptions, buildNodeLensOptions, buildScenarioPaneLabel } from "./workspaceViewModel.js";
 import { getChipCoverage } from "../cost/chips/coverage.js";
 import { DEFAULT_COMPARE_PLAN, DEFAULT_PLAN } from "../cost/defaults.js";
 import { DEFAULT_EFFICIENCY } from "../cost/efficiency.js";
-import { etaDisclosureModel } from "../cost/ui.js";
 import { formatIssues, t } from "../i18n/format.js";
 import { focusTopLevelPath } from "../diagram/focusGraph.js";
 import { renderLayoutGraphToSvg } from "../diagram/exportSvg.js";
@@ -34,30 +31,12 @@ function downloadSvg(structure, layoutGraph, options = {}) {
     document.body.appendChild(link);
     link.click();
     link.remove();
-    // 下载是异步写盘。此前在下一帧（~16ms）就 revoke blob URL，在慢速/高负载环境
-    // （如 2 核 CI runner 导出 K3 这种 10MB+ 的 SVG）里浏览器可能还没读完数据源，
-    // 导致下载永不完成——E2E 的 download.saveAs 会一直卡到用例超时。延后回收消除竞态；
-    // blob 读完后短暂的 URL 泄漏可接受，切模型/刷新即释放。
+    // Delay blob URL revocation so large SVGs finish flushing on slow disks/CI runners.
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
     return "ok";
   } catch {
     return "error";
   }
-}
-
-function chipLinkText(chip, language = "zh") {
-  const bandwidth = chip?.interconnect?.intra_node?.bandwidth;
-  return Number.isFinite(bandwidth) ? `${bandwidth / 1e9} GB/s` : language === "en" ? "link unknown" : "链路未知";
-}
-
-function chipOptionText(chip) {
-  return `${chip.name}${chip.confidence === "local" ? " (local)" : ""}`;
-}
-
-function scenarioLabel(prefix, scenario, language = "zh") {
-  if (!scenario) return prefix;
-  const { chip, plan } = scenario;
-  return `${prefix} · ${chip?.name || (language === "en" ? "unknown GPU" : "未知芯片")} · TP ${plan.tp} / EP ${plan.ep} / Attention ${String(plan.attnMode).toUpperCase()} · ${chipLinkText(chip, language)}`;
 }
 
 function DiagramPane({ label, syncId, onExportSvg, exportLabel, exportDisabled, ...diagramProps }) {
@@ -97,10 +76,7 @@ function ArchitectureTab({
   frameworkProfile = "neutral",
   language = "zh",
   chips = PUBLIC_CHIPS,
-  onAddChip,
-  compactControls = false,
   costAvailable = true,
-  // M10-E：props 收敛——diagram 聚合画布/分组联动透传，cost 聚合部署与对比分析的状态及 setter。
   diagram = {},
   cost = {},
 }) {
@@ -122,28 +98,22 @@ function ArchitectureTab({
   const {
     activeLenses = new Set(["vram"]),
     activePhase,
-    onPhaseChange,
     activeMode = "centralized",
     activePlans,
-    onPlanChange,
     activeNodes,
     gpusPerNode = 1,
     activeMachineId,
-    onMachineChange,
     activeLoads,
     assumptions,
     nodeLensOptions,
     nodeLensResult,
+    primaryPreparedRows,
     config,
     nodeCosts,
     comparisonMode: controlledComparisonMode,
-    onComparisonModeChange,
     compareChipId: controlledCompareChipId,
-    onCompareChipIdChange,
     comparePlan: controlledComparePlan,
-    onComparePlanChange,
     efficiency: controlledEfficiency,
-    onEfficiencyChange,
   } = cost;
   const hitCount = matchedPaths?.size;
   const english = language === "en";
@@ -157,13 +127,12 @@ function ArchitectureTab({
   const [diagramHoveredPath, setDiagramHoveredPath] = useState(null);
   const [formulaOpen, setFormulaOpen] = useState(false);
   const scrollSync = useMemo(() => ({ group: new Map() }), []);
-  const advancedOpen = !compactControls;
   const [treeOpen, setTreeOpen] = useState(false);
-  const [explorerOpen, setExplorerOpen] = useState(false);
   const [canvasFocus, setCanvasFocus] = useState(false);
   const exitCanvasFocus = useCallback(() => setCanvasFocus(false), []);
   const [exportStatus, setExportStatus] = useState(null);
   const exportTimer = useRef(null);
+
   useEffect(() => () => { if (exportTimer.current) clearTimeout(exportTimer.current); }, []);
   useEffect(() => {
     if (!canvasFocus) return undefined;
@@ -171,21 +140,12 @@ function ArchitectureTab({
     document.body.style.overflow = "hidden";
     return () => { document.body.style.overflow = previousOverflow; };
   }, [canvasFocus]);
-  const changePhase = (next) => onPhaseChange?.(next);
+
   const plan = activePlans?.[phase] || DEFAULT_PLAN;
-  const updatePlan = (next) => onPlanChange?.({ ...(activePlans || {}), [phase]: next });
-  const changeChip = (next) => onMachineChange?.(next);
-  const changeComparisonMode = (next) => onComparisonModeChange?.(next);
-  const changeCompareChip = (next) => onCompareChipIdChange?.(next);
-  const changeComparePlan = (next) => onComparePlanChange?.(next);
-  const changeEfficiency = (next) => onEfficiencyChange?.(next);
   const formulaLinks = useMemo(() => collectFormulaLinks(structure?.graph), [structure]);
   const chip = costAvailable ? (chips.find((entry) => entry.id === chipId) || chips[0]) : null;
   const candidateChip = chips.find((entry) => entry.id === compareChipId) || chips[1] || chips[0];
-  const primaryScenario = useMemo(
-    () => ({ chip, plan }),
-    [chip, plan],
-  );
+  const primaryScenario = useMemo(() => ({ chip, plan }), [chip, plan]);
   const load = activeLoads?.[phase] || { batch: 1, sequence: 2048 };
   const candidateScenario = useMemo(
     () => ({ chip: candidateChip, plan: comparePlan }),
@@ -197,9 +157,11 @@ function ArchitectureTab({
   );
   const coverage = useMemo(() => getChipCoverage(chip, "bf16"), [chip]);
   const compareCoverage = useMemo(
-    () => compareScenario?.chip ? getChipCoverage(compareScenario.chip, "bf16") : null,
+    () => (compareScenario?.chip ? getChipCoverage(compareScenario.chip, "bf16") : null),
     [compareScenario],
   );
+  const availableGpus = Math.max(0, activeNodes?.[activeMode === "pd" ? phase : "centralized"] ?? 1)
+    * Math.max(0, gpusPerNode);
   const effectiveBaseLensOptions = useMemo(
     () => nodeLensOptions ?? buildNodeLensOptions({
       load,
@@ -210,49 +172,65 @@ function ArchitectureTab({
       config,
       nodeCosts,
       phase,
+      availableGpus,
     }),
-    [nodeLensOptions, load, plan, efficiency, frameworkProfile, assumptions, config, nodeCosts, phase],
+    [nodeLensOptions, load, plan, efficiency, frameworkProfile, assumptions, config, nodeCosts, phase, availableGpus],
   );
-  const compareLensResult = useMemo(
-    () => compareScenario
-      ? buildNodeLens(
-        structure,
-        compareScenario.chip,
-        buildCompareNodeLensOptions(effectiveBaseLensOptions, compareScenario, {
-          basePlan: plan,
-          baseLensResult: nodeLensResult,
-        }),
-      )
-      : null,
-    [structure, compareScenario, effectiveBaseLensOptions, plan, nodeLensResult],
-  );
-  // M10-E：基准 lens 派生上移至 DetailWorkspace（与其输入 state 同址），经 cost.nodeLensResult 传入，
-  // 消除原先「useMemo 计算 → effect 回写父组件 state」的双份状态。
+  const compareLensResult = useMemo(() => {
+    if (!compareScenario) return null;
+    // Chip comparison shares identical model/plan/load: reuse primaryPreparedRows
+    // directly to skip duplicate per-card projection, aggregation, and comm walks.
+    if (comparisonMode === COMPARISON_MODE.CHIP && primaryPreparedRows?.ok) {
+      return classifyNodeLensForChip(primaryPreparedRows, compareScenario.chip, {
+        efficiency,
+        interNode: effectiveBaseLensOptions.interNode,
+        interNodeBandwidth: effectiveBaseLensOptions.interNodeBandwidth,
+        commLatencySeconds: effectiveBaseLensOptions.commLatencySeconds,
+      });
+    }
+    return buildNodeLens(
+      structure,
+      compareScenario.chip,
+      buildCompareNodeLensOptions(effectiveBaseLensOptions, compareScenario, {
+        basePlan: plan,
+        baseLensResult: nodeLensResult,
+      }),
+    );
+  }, [structure, comparisonMode, primaryPreparedRows, compareScenario, efficiency, effectiveBaseLensOptions, plan, nodeLensResult]);
   const nodeLens = nodeLensResult?.nodes;
   const compareNodeLens = compareLensResult?.nodes || {};
   const flips = useMemo(
-    () => compareLensResult?.ok ? boundFlips(nodeLens, compareNodeLens) : [],
+    () => (compareLensResult?.ok ? boundFlips(nodeLens, compareNodeLens) : []),
     [nodeLens, compareNodeLens, compareLensResult?.ok],
   );
   const flipPaths = useMemo(() => new Set(flips.map((flip) => flip.path)), [flips]);
   const sharedHoveredPath = formulaHoveredPath ?? diagramHoveredPath;
   const activeFormulaPath = sharedHoveredPath ?? selectedPath;
   const ui = diagramLabels(language);
-  // M11-P1-3：η 披露——vector/SFU 路固定 1.0，滑块不作用于它（见 ui.js 注释）
-  const etaNote = etaDisclosureModel({ english });
 
-  const primaryLabel = scenarioLabel(ui.base, primaryScenario, language);
+  const primaryLabel = buildScenarioPaneLabel(ui.base, primaryScenario, { language, lensResult: nodeLensResult });
   const compareActive = Boolean(compareScenario && compareLensResult?.ok);
-  const showingExplorer = explorerOpen && !compareActive;
-  const sharedLayout = useSharedDiagramLayout({ structure: showingExplorer ? null : structure, expandedGroups, focusPath });
+  const sharedLayout = useSharedDiagramLayout({ structure, expandedGroups, focusPath });
+  const layoutReady = isLayoutGraphReady(sharedLayout);
   const compareLabel = compareActive
-    ? scenarioLabel(comparisonMode === COMPARISON_MODE.CHIP ? ui.chipComparison : ui.planComparison, compareScenario, language)
+    ? buildScenarioPaneLabel(
+      comparisonMode === COMPARISON_MODE.CHIP ? ui.chipComparison : ui.planComparison,
+      compareScenario,
+      { language, lensResult: compareLensResult },
+    )
     : "";
+
   const exportPaneSvg = ({ paneNodeLens, label, filenameSuffix = "" }) => {
+    if (!isLayoutGraphReady(sharedLayout)) {
+      setExportStatus("empty");
+      if (exportTimer.current) clearTimeout(exportTimer.current);
+      exportTimer.current = setTimeout(() => setExportStatus(null), 2600);
+      return;
+    }
     const theme = typeof document !== "undefined" && document.querySelector(".detail-page.theme-dark")
       ? "dark"
       : "light";
-    const status = downloadSvg(structure, sharedLayout?.graph, {
+    const status = downloadSvg(structure, sharedLayout.graph, {
       title: structure?.summary?.model_family || structure?.summary?.model_type || "model",
       scenarioLabel: label,
       theme,
@@ -294,6 +272,7 @@ function ArchitectureTab({
     focusPath,
     onFocusPathChange,
   };
+
   return (
     <section className={`diagram-panel${canvasFocus ? " canvas-focus" : ""}`}>
       <div className="panel-toolbar">
@@ -307,53 +286,15 @@ function ArchitectureTab({
           <button type="button" aria-label={english ? "Back" : "后退"} disabled={!diagram.back} onClick={diagram.back}>←</button>
           <button type="button" aria-label={english ? "Forward" : "前进"} disabled={!diagram.forward} onClick={diagram.forward}>→</button>
           <button type="button" aria-expanded={treeOpen} onClick={() => setTreeOpen(!treeOpen)}>{english ? "Model tree" : "模型树"}</button>
-          {!compareActive && <button type="button" aria-pressed={explorerOpen} onClick={() => setExplorerOpen(!explorerOpen)}>{explorerOpen ? "React Flow" : "Model Explorer β"}</button>}
           <button type="button" onClick={() => setCanvasFocus((value) => !value)}>{canvasFocus ? ui.exitFocus : ui.focus}</button>
-          {!showingExplorer && (focusPath || focusTopLevelPath(selectedPath, structure?.graph)) && <button type="button" onClick={() => onFocusPathChange?.(focusPath ? null : focusTopLevelPath(selectedPath, structure?.graph))}>{focusPath ? ui.closeModule : ui.openModule}</button>}
-          {costAvailable && advancedOpen && <div className="toolbar-analysis" aria-label={ui.analysis}>
-          {!compactControls && <label className="lens-control">GPU<select value={chip?.id || ""} onChange={(event) => changeChip(event.target.value)}>{chips.map((entry) => <option key={entry.id} value={entry.id}>{chipOptionText(entry)}</option>)}</select></label>}
-          {!compactControls && <>
-            {activeMode === "pd" && <label className="lens-control">{ui.phase}<select value={phase} onChange={(event) => changePhase(event.target.value)}><option value="prefill">Prefill</option><option value="decode">Decode</option></select></label>}
-            <label className="lens-control">TP<input type="number" min="1" value={plan.tp} onChange={(event) => updatePlan({ ...plan, tp: Math.max(1, Number(event.target.value) || 1) })} /></label>
-            <label className="lens-control">EP<input type="number" min="1" value={plan.ep} onChange={(event) => updatePlan({ ...plan, ep: Math.max(1, Number(event.target.value) || 1) })} /></label>
-            <label className="lens-control">{ui.attention}<select value={plan.attnMode} onChange={(event) => updatePlan({ ...plan, attnMode: event.target.value })}><option value="tp">TP</option><option value="dp">DP</option></select></label>
-          </>}
-          <div className="lens-mode-switch" role="group" aria-label={ui.compare}>
-            <span>{ui.compare}</span>
-            {[
-              [COMPARISON_MODE.OFF, ui.off],
-              [COMPARISON_MODE.CHIP, ui.chip],
-              [COMPARISON_MODE.PLAN, ui.plan],
-            ].map(([mode, label]) => (
-              <button
-                key={mode}
-                type="button"
-                className={comparisonMode === mode ? "active" : ""}
-                aria-pressed={comparisonMode === mode}
-                onClick={() => {
-                  changeComparisonMode(mode);
-                  setDiagramHoveredPath(null);
-                }}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          {comparisonMode === COMPARISON_MODE.CHIP && <label className="lens-control">{ui.compareChip}<select value={candidateChip?.id || ""} onChange={(event) => changeCompareChip(event.target.value)}>{chips.map((entry) => <option key={entry.id} value={entry.id}>{chipOptionText(entry)}</option>)}</select></label>}
-          {comparisonMode === COMPARISON_MODE.PLAN && <label className="lens-control">{ui.compareTp}<input type="number" min="1" value={comparePlan.tp} onChange={(event) => changeComparePlan({ ...comparePlan, tp: Math.max(1, Number(event.target.value) || 1) })} /></label>}
-          {comparisonMode === COMPARISON_MODE.PLAN && <label className="lens-control">{ui.compareEp}<input type="number" min="1" value={comparePlan.ep} onChange={(event) => changeComparePlan({ ...comparePlan, ep: Math.max(1, Number(event.target.value) || 1) })} /></label>}
-          {comparisonMode === COMPARISON_MODE.PLAN && <label className="lens-control">{ui.compareAttention}<select value={comparePlan.attnMode} onChange={(event) => changeComparePlan({ ...comparePlan, attnMode: event.target.value })}><option value="tp">TP</option><option value="dp">DP</option></select></label>}
-          <label className="lens-control">{ui.flops}<input type="number" min="0.1" max="1" step="0.05" value={efficiency.flops} onChange={(event) => changeEfficiency({ ...efficiency, flops: Math.min(1, Math.max(0.1, Number(event.target.value) || 0.7)) })} /></label>
-          <label className="lens-control">{ui.hbm}<input type="number" min="0.1" max="1" step="0.05" value={efficiency.hbm} onChange={(event) => changeEfficiency({ ...efficiency, hbm: Math.min(1, Math.max(0.1, Number(event.target.value) || 0.9)) })} /></label>
-          <label className="lens-control">{ui.comm}<input type="number" min="0.1" max="1" step="0.05" value={efficiency.intra_node_comm} onChange={(event) => changeEfficiency({ ...efficiency, intra_node_comm: Math.min(1, Math.max(0.1, Number(event.target.value) || 0.8)) })} /></label>
-          <span className="lens-eta-note" title={etaNote.detail}>{etaNote.short}</span>
-          {!compactControls && <ManualChipForm language={language} onAdd={(entry) => { onAddChip?.(entry); changeChip(entry.id); }} />}
-          </div>}
-          {compactControls && !showingExplorer && <>
-            <button type="button" onClick={onExpandAllGroups}>{ui.expandAll}</button>
-            <button type="button" onClick={onCollapseAllGroups}>{ui.collapseAll}</button>
-          </>}
-          <button type="button" title={ui.exportSvg} aria-label={ui.exportSvg} onClick={runExport} disabled={!sharedLayout?.graph}>
+          {(focusPath || focusTopLevelPath(selectedPath, structure?.graph)) && (
+            <button type="button" onClick={() => onFocusPathChange?.(focusPath ? null : focusTopLevelPath(selectedPath, structure?.graph))}>
+              {focusPath ? ui.closeModule : ui.openModule}
+            </button>
+          )}
+          <button type="button" onClick={onExpandAllGroups}>{ui.expandAll}</button>
+          <button type="button" onClick={onCollapseAllGroups}>{ui.collapseAll}</button>
+          <button type="button" title={ui.exportSvg} aria-label={ui.exportSvg} onClick={runExport} disabled={!layoutReady}>
             {ui.exportSvg}
           </button>
           {exportStatus && <span className="export-status" role="status" aria-live="polite">{exportStatus === "ok" ? ui.exportOk : exportStatus === "empty" ? ui.exportEmpty : ui.exportFail}</span>}
@@ -368,7 +309,7 @@ function ArchitectureTab({
           label={primaryLabel}
           syncId="primary"
           exportLabel={`${ui.exportSvg} (${ui.base})`}
-          exportDisabled={!sharedLayout?.graph}
+          exportDisabled={!layoutReady}
           onExportSvg={() => exportPaneSvg({
             paneNodeLens: nodeLens,
             label: primaryLabel,
@@ -383,7 +324,7 @@ function ArchitectureTab({
           label={compareLabel}
           syncId="compare"
           exportLabel={`${ui.exportSvg} (${comparisonMode === COMPARISON_MODE.CHIP ? ui.chipComparison : ui.planComparison})`}
-          exportDisabled={!sharedLayout?.graph}
+          exportDisabled={!layoutReady}
           onExportSvg={() => exportPaneSvg({
             paneNodeLens: compareNodeLens,
             label: compareLabel,
@@ -394,8 +335,7 @@ function ArchitectureTab({
           comparisonPaths={flipPaths}
           onHoverPathChange={setDiagramHoveredPath}
         />
-      </div> : explorerOpen ? <ExplorerPane graph={structure.graph} selectedPath={selectedPath}
-          onSelectNode={onSelectNode} nodeLens={nodeLens} language={language}/> : <StructureDiagram
+      </div> : <StructureDiagram
           {...diagramProps}
           nodeLens={nodeLens}
           onHoverPathChange={setDiagramHoveredPath}
@@ -436,26 +376,8 @@ export default ArchitectureTab;
 function diagramLabels(language) {
   return language === "en" ? {
     architecture: "Architecture",
-    analysis: "Analysis",
-    hideAnalysis: "Hide analysis",
     focus: "Focus canvas",
     exitFocus: "Exit focus",
-    phase: "Phase",
-    attention: "Attention",
-    compare: "Compare",
-    off: "Off",
-    chip: "Chip",
-    plan: "Plan",
-    compareChip: "Compare GPU",
-    compareTp: "Compare TP",
-    compareEp: "Compare EP",
-    compareAttention: "Compare Attention",
-    flops: "eta FLOPs",
-    hbm: "eta HBM",
-    comm: "eta Comm",
-    zoomOut: "Zoom out",
-    fit: "Fit",
-    zoomIn: "Zoom in",
     exportSvg: "SVG",
     exportOk: "SVG exported",
     exportEmpty: "Nothing to export",
@@ -467,29 +389,10 @@ function diagramLabels(language) {
     base: "Base",
     chipComparison: "Chip comparison",
     planComparison: "Plan comparison",
-    edges: "Edges",
   } : {
     architecture: "架构",
-    analysis: "分析配置",
-    hideAnalysis: "收起分析",
     focus: "专注画布",
     exitFocus: "退出专注",
-    phase: "阶段",
-    attention: "Attention",
-    compare: "对比",
-    off: "关闭",
-    chip: "芯片",
-    plan: "方案",
-    compareChip: "对比芯片",
-    compareTp: "对比 TP",
-    compareEp: "对比 EP",
-    compareAttention: "对比 Attention",
-    flops: "ηF",
-    hbm: "ηHBM",
-    comm: "ηComm",
-    zoomOut: "缩小",
-    fit: "适应画布",
-    zoomIn: "放大",
     exportSvg: "SVG",
     exportOk: "已导出 SVG",
     exportEmpty: "无可导出内容",

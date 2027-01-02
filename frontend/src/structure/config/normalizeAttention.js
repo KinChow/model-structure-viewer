@@ -1,4 +1,10 @@
 // Attention, MLA, linear-attention/SSM, and sparse-indexer field normalization.
+import {
+  LINEAR_KEY_DIM_KEYS,
+  LINEAR_KEY_HEADS_KEYS,
+  LINEAR_VALUE_DIM_KEYS,
+  LINEAR_VALUE_HEADS_KEYS,
+} from "./primitives.js";
 
 const KV_LORA_RANK_KEYS = ["kv_lora_rank", "kv_lora_dim"];
 const Q_LORA_RANK_KEYS = ["q_lora_rank", "q_lora_dim"];
@@ -6,10 +12,6 @@ const O_LORA_RANK_KEYS = ["o_lora_rank", "o_lora_dim"];
 const O_GROUP_KEYS = ["o_groups", "output_groups"];
 const QK_ROPE_HEAD_DIM_KEYS = ["qk_rope_head_dim", "rope_head_dim"];
 const VALUE_HEAD_DIM_KEYS = ["v_head_dim", "value_head_dim"];
-const LINEAR_KEY_HEADS_KEYS = ["linear_num_key_heads", "linear_key_heads"];
-const LINEAR_VALUE_HEADS_KEYS = ["linear_num_value_heads", "linear_value_heads"];
-const LINEAR_KEY_DIM_KEYS = ["linear_key_head_dim", "linear_head_dim"];
-const LINEAR_VALUE_DIM_KEYS = ["linear_value_head_dim", "linear_head_dim"];
 const MAMBA_SSM_DTYPE_KEYS = ["mamba_ssm_dtype", "ssm_dtype", "mamba2_state_dtype"];
 
 /** Extract normalized attention, sparse indexer, linear attention, and RoPE fields. */

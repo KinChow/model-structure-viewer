@@ -188,16 +188,21 @@ export function prepareNodeLensRows(structure, {
   const shapeOptions = { batch, sequence, phase, attentionHeads: config.attentionHeads };
   const visionShapeOptions = { ...shapeOptions, vision: true, visionTokens: config.visionTokens || 1 };
   const rowsForLoad = nodeCosts ?? computeNodeCosts(structure.graph, config, { batch, sequence, phase, frameworkProfile });
+  const untrustedCheckpoint = structure?.source?.checkpoint_trust?.capacityUsable === false;
   const ownPerCard = rowsForLoad.map((row) => {
     const nodeShapeOptions = row.node.attributes?.modality === "vision" ? visionShapeOptions : shapeOptions;
-    const actInBytes = row.actions ? row.actions.bytes.actIn
+    const effectiveWeightBytes = untrustedCheckpoint && row.weightBytes ? null : row.weightBytes;
+    const effectiveActions = untrustedCheckpoint && row.actions?.bytes?.weights
+      ? { ...row.actions, bytes: { ...row.actions.bytes, weights: null } }
+      : row.actions;
+    const actInBytes = effectiveActions ? effectiveActions.bytes.actIn
       : activationTensorBytes(row.node.input_shape, nodeShapeOptions, bytesPerElement) * row.multiplier;
-    const actOutBytes = row.actions ? row.actions.bytes.actOut
+    const actOutBytes = effectiveActions ? effectiveActions.bytes.actOut
       : activationTensorBytes(row.node.output_shape, nodeShapeOptions, bytesPerElement) * row.multiplier;
     const perCard = nodeCostPerCard({
       macs: row.compute_macs,
-      weightBytes: row.weightBytes,
-      actions: row.actions,
+      weightBytes: effectiveWeightBytes,
+      actions: effectiveActions,
       actInBytes,
       actOutBytes,
     }, row.node, checked.plan);
@@ -277,6 +282,8 @@ export function prepareNodeLensRows(structure, {
     ok: true,
     errors: [],
     plan: checked.plan,
+    requiredGpus,
+    availableGpus: availableGpus ?? null,
     planValid,
     topologyFit,
     planExecutable,
@@ -368,6 +375,8 @@ export function classifyNodeLensForChip(prepared, chip, {
     errors: [],
     nodes,
     plan: prepared.plan,
+    requiredGpus: prepared.requiredGpus ?? null,
+    availableGpus: prepared.availableGpus ?? null,
     planValid: prepared.planValid ?? true,
     topologyFit: prepared.topologyFit ?? true,
     planExecutable: prepared.planExecutable ?? true,

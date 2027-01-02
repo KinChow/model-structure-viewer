@@ -2,6 +2,7 @@ export {
   attentionKindOf,
   attentionScheduleOf,
   csa2ModeForLayer,
+  expandScheduleToLayers,
   indexerScheduleOf,
   indexShareSourceLayerOf,
   isIndexShareConfig,

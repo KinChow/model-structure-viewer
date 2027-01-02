@@ -1,0 +1,13 @@
+{
+  "name": "msv-me-compare",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Standalone developer-only Model Explorer comparison harness (isolated from MSV production build and dependencies).",
+  "scripts": {
+    "compare:parity": "node ./compare-parity.mjs"
+  },
+  "optionalDependencies": {
+    "ai-edge-model-explorer-visualizer": "0.2.0"
+  }
+}

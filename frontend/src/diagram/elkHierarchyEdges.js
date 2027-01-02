@@ -7,17 +7,25 @@ function parentPath(path) {
   return index < 0 ? null : path.slice(0, index);
 }
 
+function resolveParent(id, parentByPath) {
+  return parentByPath.has(id) ? parentByPath.get(id) : parentPath(id);
+}
+
 function commonAncestor(left, right, parentByPath) {
   const ancestors = new Set();
+  const seenLeft = new Set();
   let current = left;
-  while (current) {
+  while (current && !seenLeft.has(current)) {
+    seenLeft.add(current);
     ancestors.add(current);
-    current = parentByPath.get(current) ?? parentPath(current);
+    current = resolveParent(current, parentByPath);
   }
+  const seenRight = new Set();
   current = right;
-  while (current) {
+  while (current && !seenRight.has(current)) {
     if (ancestors.has(current)) return current;
-    current = parentByPath.get(current) ?? parentPath(current);
+    seenRight.add(current);
+    current = resolveParent(current, parentByPath);
   }
   return null;
 }
@@ -46,8 +54,8 @@ export function buildElkHierarchyEdges(graph, options = {}) {
   for (const edge of graph.edges) {
     if (edge.kind !== "dataflow" || !visible.has(edge.source) || !visible.has(edge.target)) continue;
     if (edge.source === edge.target) continue;
-    const sourceParent = parentByPath.get(edge.source) ?? parentPath(edge.source);
-    const targetParent = parentByPath.get(edge.target) ?? parentPath(edge.target);
+    const sourceParent = resolveParent(edge.source, parentByPath);
+    const targetParent = resolveParent(edge.target, parentByPath);
     // Sibling edges are already supplied to ELK by their common owner.
     if (sourceParent === targetParent) continue;
     const ancestor = commonAncestor(edge.source, edge.target, parentByPath);
@@ -59,8 +67,8 @@ export function buildElkHierarchyEdges(graph, options = {}) {
     let sourceRef = sourcePath === ancestor
       ? port(ancestor, edge.id, "out")
       : `${sourcePath}::out`;
-    while (sourcePath !== ancestor && (parentByPath.get(sourcePath) ?? parentPath(sourcePath)) !== ancestor) {
-      const owner = parentByPath.get(sourcePath) ?? parentPath(sourcePath);
+    while (sourcePath !== ancestor && resolveParent(sourcePath, parentByPath) !== ancestor) {
+      const owner = resolveParent(sourcePath, parentByPath);
       if (!owner) break;
       const boundary = port(owner, edge.id, "out");
       const id = `${edge.id}::out::${owner}`;
@@ -80,8 +88,8 @@ export function buildElkHierarchyEdges(graph, options = {}) {
         ? { side: "EAST" }
         : {})
       : `${targetPath}::in`;
-    while (targetPath !== ancestor && (parentByPath.get(targetPath) ?? parentPath(targetPath)) !== ancestor) {
-      const owner = parentByPath.get(targetPath) ?? parentPath(targetPath);
+    while (targetPath !== ancestor && resolveParent(targetPath, parentByPath) !== ancestor) {
+      const owner = resolveParent(targetPath, parentByPath);
       if (!owner) break;
       const boundary = port(owner, edge.id, "in");
       const id = `${edge.id}::in::${owner}`;

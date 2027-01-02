@@ -34,6 +34,7 @@ export function buildAnalysisScenario({
   config,
   nodeCosts,
   phase = "prefill",
+  availableGpus,
   dtype,
   bytesPerElement,
 } = {}) {
@@ -53,6 +54,7 @@ export function buildAnalysisScenario({
     config,
     nodeCosts,
   };
+  if (availableGpus !== undefined) scenario.availableGpus = availableGpus;
   if (dtype !== undefined) scenario.dtype = dtype;
   if (bytesPerElement !== undefined) scenario.bytesPerElement = bytesPerElement;
   return scenario;
@@ -74,15 +76,19 @@ function plansMatchForProjection(planA, planB) {
  * comparison), attaches the base prepared per-card rows so projection and
  * aggregation are reused instead of recomputed.
  */
-export function deriveComparisonScenario(baseScenario, { plan, basePlan, baseLensResult } = {}) {
+export function deriveComparisonScenario(baseScenario, { plan, basePlan, baseLensResult, availableGpus } = {}) {
   const nextPlan = plan ?? baseScenario?.plan;
+  const nextAvailableGpus = availableGpus !== undefined ? availableGpus : baseScenario?.availableGpus;
+  const baseAvailableGpus = baseLensResult?.availableGpus ?? baseScenario?.availableGpus;
   const canReusePrepared = Boolean(
     baseLensResult?.ok
     && baseLensResult?.prepared
-    && plansMatchForProjection(basePlan ?? baseScenario?.plan, nextPlan),
+    && plansMatchForProjection(basePlan ?? baseScenario?.plan, nextPlan)
+    && baseAvailableGpus === nextAvailableGpus,
   );
   return {
     ...baseScenario,
+    ...(nextAvailableGpus !== undefined ? { availableGpus: nextAvailableGpus } : {}),
     plan: nextPlan,
     preparedRows: canReusePrepared ? baseLensResult.prepared : undefined,
   };

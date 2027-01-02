@@ -1,4 +1,4 @@
-import { indexShareSourceLayerOf, layerScheduleOf } from "./schedule.js";
+import { expandScheduleToLayers, indexShareSourceLayerOf, layerScheduleOf } from "./schedule.js";
 
 export function compactRanges(kinds) {
   if (!Array.isArray(kinds) || kinds.length === 0) return [];
@@ -14,10 +14,7 @@ export function compactRanges(kinds) {
 }
 
 export function layerKinds(normalized, defaultKind) {
-  const schedule = layerScheduleOf(normalized);
-  if (schedule?.length) return schedule;
-  if (!normalized.layers) return [];
-  return Array.from({ length: normalized.layers }, () => defaultKind);
+  return expandScheduleToLayers(layerScheduleOf(normalized), normalized.layers, defaultKind);
 }
 
 /** Folding signature suffix for QSA/DSA indexer mode and IndexShare source boundaries. */

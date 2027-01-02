@@ -65,8 +65,13 @@ export function stageFractionForScope(scope, stage, layers, pp = 1) {
  * Runs in O(touched stages) instead of scanning all PP stages when PP is large.
  */
 export function stageOverlapsForSpan(layerSpan, layerCount, pp = 1) {
-  if (!layerSpan || !Number.isFinite(layerCount) || layerCount <= 0 || pp <= 1) {
-    return layerSpan ? [{ stage: 0, overlap: Math.max(1, layerSpan.end - layerSpan.start + 1) }] : [];
+  if (!layerSpan) return [];
+  if (!Number.isFinite(layerCount) || layerCount <= 0) {
+    return [{ stage: 0, overlap: Math.max(1, layerSpan.end - layerSpan.start + 1) }];
+  }
+  if (pp <= 1) {
+    const overlap = Math.max(0, Math.min(layerSpan.end, layerCount - 1) - Math.max(layerSpan.start, 0) + 1);
+    return overlap > 0 ? [{ stage: 0, overlap }] : [];
   }
   const firstStage = Math.max(0, Math.min(pp - 1, Math.floor((layerSpan.start * pp) / layerCount)));
   const lastStage = Math.max(firstStage, Math.min(pp - 1, Math.floor(((layerSpan.end + 1) * pp) / layerCount)));
@@ -77,4 +82,21 @@ export function stageOverlapsForSpan(layerSpan, layerCount, pp = 1) {
     if (overlap > 0) overlaps.push({ stage, overlap });
   }
   return overlaps;
+}
+
+/**
+ * Sparse stage shares `[{ stage, share }]` for an accounting pool or buffer `scope`.
+ * Shared by parallel stage projection and PD KV/state transfer so both skip disjoint
+ * stages identically and avoid O(PP) scans per pool when PP is large.
+ */
+export function stageSharesForScope(scope, layers, pp = 1) {
+  if (pp <= 1) return [{ stage: 0, share: 1 }];
+  if (scope?.placement === "last") return [{ stage: pp - 1, share: 1 }];
+  if (!scope || scope.placement === "first") return [{ stage: 0, share: 1 }];
+  const totalLayers = Number.isFinite(layers) && layers > 0 ? layers : (scope.end + 1);
+  if (!Number.isFinite(totalLayers) || totalLayers <= 0) return [{ stage: 0, share: 1 }];
+  const spanLen = scope.end - scope.start + 1;
+  if (!Number.isFinite(spanLen) || spanLen <= 0) return [];
+  return stageOverlapsForSpan({ start: scope.start, end: scope.end }, totalLayers, pp)
+    .map(({ stage, overlap }) => ({ stage, share: overlap / spanLen }));
 }

@@ -41,11 +41,6 @@ export function useWorkspaceCost({
   const [speculativeMaxRequests, setSpeculativeMaxRequests] = useState(0);
 
   const graph = structure?.graph;
-  const parameterCount = structure?.summary?.parameters_by_dtype;
-  const logicalParameterTotal = structure?.summary?.parameters_total;
-  const storageBytes = structure?.summary?.parameters_storage_bytes;
-  const checkpointTruthStatus = structure?.source?.checkpoint_truth;
-
   const config = useMemo(() => resolveCostStageConfig(structure), [structure?.extra_config]);
   const load = loads[phase] ?? DEFAULT_LOADS[phase];
   const rawPlan = plans[phase] ?? DEFAULT_PLAN;

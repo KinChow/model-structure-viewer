@@ -13,22 +13,23 @@ function knownElements(shape) {
 }
 
 // evidence → 展示语义。declared = builder 声明的事实边；module-order = 兄弟顺序
-// 推断；shape-match = 输出形状匹配推测（内置模型已声明化后仅未来模块出现）。
+// 推断；shape-match = 输出形状匹配推测；unknown = 未标注来源（禁止静默升格为 declared）。
 const PRESENTATION = {
   declared: { hintZh: "builder 声明的数据流边", hintEn: "builder-declared dataflow edge" },
   "module-order": { hintZh: "此边由兄弟顺序推断（非声明数据流）", hintEn: "inferred from sibling order (not declared dataflow)" },
   "shape-match": { hintZh: "此边由输出形状匹配推测", hintEn: "inferred from output shape matching" },
+  unknown: { hintZh: "数据流边证据未知（未标注来源）", hintEn: "dataflow edge evidence unknown (unannotated)" },
 };
 
 /**
  * @returns {{width: number, className: string, hint: string, evidence: string}}
  */
 export function edgePresentation(edge, source, { english = false } = {}) {
-  const evidence = PRESENTATION[edge?.evidence] ? edge.evidence : "module-order";
-  const meta = PRESENTATION[evidence] || PRESENTATION.declared;
+  const evidence = PRESENTATION[edge?.evidence] ? edge.evidence : "unknown";
+  const meta = PRESENTATION[evidence];
   let width;
-  if (evidence === "module-order") {
-    width = 1.5; // §2.2：推断边弱化层级——声明边 > 形状匹配 > 兄弟顺序
+  if (evidence === "module-order" || evidence === "unknown") {
+    width = 1.5; // §2.2：推断/未知边弱化层级——声明边 > 形状匹配 > 兄弟顺序/未知
   } else if (evidence === "shape-match") {
     width = 1.6;
   } else {

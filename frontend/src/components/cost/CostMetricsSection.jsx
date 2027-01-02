@@ -113,6 +113,7 @@ export default function CostMetricsSection({
         cost={cost}
         accounting={accounting}
         available={available}
+        projected={projected}
         language={language}
         english={english}
         memoryBreakdownRows={memoryBreakdownRows}

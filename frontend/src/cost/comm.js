@@ -2,7 +2,7 @@
 // 公式见 details/modules.md §9.5 与 details/parallel_protocol.md Q6。不再参考 llm-analysis。
 
 import { kvBytesPerCard, stateBytesPerCard, validatePdPlan } from "./parallel.js";
-import { stageFractionForScope, stageLayerBounds } from "./stagePlacement.js";
+import { stageLayerBounds, stageSharesForScope } from "./stagePlacement.js";
 import { addNullable } from "./nullable.js";
 import { isDiagnosticNode, walkStructure } from "./traverse.js";
 import { getFrameworkRuntimeProfile } from "../frameworkProfiles.js";
@@ -163,6 +163,8 @@ export function pdKvTransferBytes({
   pdPlan = {},
   prefillChip,
   decodeChip,
+  interNode,
+  interNodeBandwidth,
 } = {}) {
   const checked = validatePdPlan(pdPlan, config);
   if (!checked.ok) return { ok: false, errors: checked.errors, perDecodeRankBytes: null, aggregateBytes: null };
@@ -183,23 +185,37 @@ export function pdKvTransferBytes({
       ? (hasLayerCount ? "layer-proportional" : "uniform-no-ledger")
       : "single-stage";
 
+  let stageAccumulators = null;
+  if (hasPoolLedger) {
+    stageAccumulators = Array.from({ length: pp }, () => ({ kvBytesPerRank: 0, stateBytesPerRank: 0 }));
+    for (const pool of prefillAccounting.pools) {
+      const shares = stageSharesForScope(pool.scope, config.layers || (pool.scope?.end ?? 0) + 1, pp);
+      for (const { stage: stageIndex, share } of shares) {
+        if (!(share > 0)) continue;
+        const acc = stageAccumulators[stageIndex];
+        if (!acc) continue;
+        acc.kvBytesPerRank = addNullable(
+          acc.kvBytesPerRank,
+          pool.kvBytes == null || kvShard.shardFactor == null
+            ? null
+            : (pool.kvBytes * share / kvShard.shardFactor) * kvShard.keepRatio,
+        );
+        acc.stateBytesPerRank = addNullable(
+          acc.stateBytesPerRank,
+          pool.stateBytes == null || stateShard.shardFactor == null
+            ? null
+            : (pool.stateBytes * share / stateShard.shardFactor),
+        );
+      }
+    }
+  }
+
   const stages = Array.from({ length: pp }, (_, stage) => {
     let kvBytesPerRank;
     let stateBytesPerRank;
-    if (hasPoolLedger) {
-      kvBytesPerRank = 0;
-      stateBytesPerRank = 0;
-      for (const pool of prefillAccounting.pools) {
-        const share = stageFractionForScope(pool.scope, stage, config.layers || (pool.scope?.end ?? 0) + 1, pp);
-        kvBytesPerRank = addNullable(
-          kvBytesPerRank,
-          pool.kvBytes == null ? null : (pool.kvBytes * share / kvShard.shardFactor) * kvShard.keepRatio,
-        );
-        stateBytesPerRank = addNullable(
-          stateBytesPerRank,
-          pool.stateBytes == null ? null : (pool.stateBytes * share / stateShard.shardFactor),
-        );
-      }
+    if (stageAccumulators) {
+      kvBytesPerRank = stageAccumulators[stage].kvBytesPerRank;
+      stateBytesPerRank = stageAccumulators[stage].stateBytesPerRank;
     } else if (pp > 1 && hasLayerCount) {
       const bounds = stageLayerBounds(stage, config.layers, pp);
       const frac = Math.max(0, bounds.end - bounds.start + 1) / config.layers;
@@ -246,12 +262,36 @@ export function pdKvTransferBytes({
     || prefillPlan.pp !== decodePlan.pp
     || prefillPlan.attnMode !== decodePlan.attnMode;
 
-  const prefillLink = prefillChip?.interconnect?.inter_node?.bandwidth || prefillChip?.interconnect?.intra_node?.bandwidth;
-  const decodeLink = decodeChip?.interconnect?.inter_node?.bandwidth || decodeChip?.interconnect?.intra_node?.bandwidth;
-  const linkBandwidth = prefillLink && decodeLink ? Math.min(prefillLink, decodeLink) : prefillLink || decodeLink || null;
-  const linkSourceCode = prefillChip?.interconnect?.inter_node?.bandwidth && decodeChip?.interconnect?.inter_node?.bandwidth
-    ? "comm.bothInterNode"
-    : "comm.minAvailable";
+  const pInter = prefillChip?.interconnect?.inter_node?.bandwidth;
+  const dInter = decodeChip?.interconnect?.inter_node?.bandwidth;
+  const pIntra = prefillChip?.interconnect?.intra_node?.bandwidth;
+  const dIntra = decodeChip?.interconnect?.intra_node?.bandwidth;
+  let linkBandwidth = null;
+  let linkSourceCode = "comm.missingLink";
+  if (Number.isFinite(interNodeBandwidth) && interNodeBandwidth > 0) {
+    linkBandwidth = interNodeBandwidth;
+    linkSourceCode = "comm.interNodeOverride";
+  } else if (interNode === true) {
+    if (pInter > 0 && dInter > 0) {
+      linkBandwidth = Math.min(pInter, dInter);
+      linkSourceCode = "comm.bothInterNode";
+    } else {
+      linkBandwidth = null;
+      linkSourceCode = "comm.missingInterNode";
+    }
+  } else if (interNode === false) {
+    const pLink = pIntra || pInter;
+    const dLink = dIntra || dInter;
+    linkBandwidth = pLink && dLink ? Math.min(pLink, dLink) : pLink || dLink || null;
+    if (pIntra > 0 && dIntra > 0) linkSourceCode = "comm.intraNode";
+    else if (linkBandwidth) linkSourceCode = "comm.minAvailable";
+  } else {
+    const pLink = pInter || pIntra;
+    const dLink = dInter || dIntra;
+    linkBandwidth = pLink && dLink ? Math.min(pLink, dLink) : pLink || dLink || null;
+    if (pInter > 0 && dInter > 0) linkSourceCode = "comm.bothInterNode";
+    else if (linkBandwidth) linkSourceCode = "comm.minAvailable";
+  }
   return {
     ok: true,
     errors: [],
@@ -266,7 +306,7 @@ export function pdKvTransferBytes({
     aggregateStateBytes,
     aggregateBytes,
     linkBandwidth,
-    linkSourceCode: linkBandwidth ? linkSourceCode : "comm.missingLink",
+    linkSourceCode,
     // P10（协议 Q7②）：传输时间 = 最重接收 rank 字节 / 链路带宽（闭式，不建模 overlap/协议开销）。
     transferSeconds: linkBandwidth && peakDecodeRankTotalBytes != null
       ? peakDecodeRankTotalBytes / linkBandwidth

@@ -1,6 +1,7 @@
 import {
   graphSupportsForwardAnalysis,
   isCheckpointSkeletonGraph,
+  isIncompleteConfigGraph,
   isUnsupportedArchitectureGraph,
 } from "../structure/graph/selectors.js";
 import { bytesPerDtype, graphWeightLedger, memoryBreakdown } from "./memory.js";
@@ -14,7 +15,7 @@ const PACKED_OR_SCALE_DTYPES = new Set([
 ]);
 
 /** 仅供部署默认策略使用的内存入口；与 Cost 复用同一份驻留账本。 */
-export function aggregateModelMemory({ graph, config, parameterCount, logicalParameterTotal, storageBytes, checkpointTruthStatus, batch = 1, sequence = 1,
+export function aggregateModelMemory({ graph, config, parameterCount, logicalParameterTotal, storageBytes, checkpointTruthStatus, checkpointCapacityUsable = true, batch = 1, sequence = 1,
   kvBytes = 2, weightBytesPerParameter, frameworkProfile = "neutral", speculative = {} } = {}) {
   const truthAuthoritative = checkpointTruthStatus == null || checkpointTruthStatus === "available";
   const counts = truthAuthoritative
@@ -30,7 +31,10 @@ export function aggregateModelMemory({ graph, config, parameterCount, logicalPar
   const quant = quantizationConfigOf(config);
   let weightBytes = 0;
   let weightSource;
-  if (hasWeightOverride && Number.isFinite(effectiveLogicalTotal) && effectiveLogicalTotal > 0) {
+  if (hasCheckpoint && checkpointCapacityUsable === false) {
+    weightBytes = null;
+    weightSource = "unknown";
+  } else if (hasWeightOverride && Number.isFinite(effectiveLogicalTotal) && effectiveLogicalTotal > 0) {
     weightBytes = effectiveLogicalTotal * weightBytesPerParameter;
     weightSource = "what-if";
   } else if (hasWeightOverride && hasCheckpoint) {
@@ -81,20 +85,26 @@ export function aggregateModelMemory({ graph, config, parameterCount, logicalPar
   const memory = memoryBreakdown({
     weightBytes, graph, batch, tokens: sequence, kvBytes, frameworkProfile, config, speculative,
   });
+  if (hasCheckpoint && checkpointCapacityUsable === false && effectiveStorageBytes != null) {
+    memory.observedStorageBytes = effectiveStorageBytes;
+  }
   if (hasWeightOverride) memory.accounting.targetPrecision = weightBytesPerParameter;
   return { memory, weightSource };
 }
 
-export function aggregateCost({ graph, config, parameterCount, logicalParameterTotal, storageBytes, checkpointTruthStatus, batch = 1, sequence = 1, phase = "prefill", visionTokens,
+export function aggregateCost({ graph, config, parameterCount, logicalParameterTotal, storageBytes, checkpointTruthStatus, checkpointCapacityUsable = true, batch = 1, sequence = 1, phase = "prefill", visionTokens,
   kvBytes = 2, weightBytesPerParameter, frameworkProfile = "neutral", speculative = {}, nodeCosts } = {}) {
   const skeleton = isCheckpointSkeletonGraph(graph);
   const unsupported = isUnsupportedArchitectureGraph(graph);
-  if (skeleton || unsupported || (!graphSupportsForwardAnalysis(graph) && !nodeCosts?.length)) {
+  const incompleteConfig = isIncompleteConfigGraph(graph);
+  if (skeleton || unsupported || incompleteConfig || (!graphSupportsForwardAnalysis(graph) && !nodeCosts?.length)) {
     const capabilityReason = skeleton
       ? "checkpoint-skeleton"
       : unsupported
         ? "unsupported-architecture"
-        : "empty-graph";
+        : incompleteConfig
+          ? "incomplete-config"
+          : "empty-graph";
     const truthAuthoritative = checkpointTruthStatus == null || checkpointTruthStatus === "available";
     const physicalStorageBytes = truthAuthoritative && Number.isFinite(storageBytes) && storageBytes > 0
       ? storageBytes
@@ -120,7 +130,7 @@ export function aggregateCost({ graph, config, parameterCount, logicalParameterT
     };
   }
   const { memory, weightSource } = aggregateModelMemory({
-    graph, config, parameterCount, logicalParameterTotal, storageBytes, checkpointTruthStatus, batch, sequence, kvBytes, weightBytesPerParameter, frameworkProfile, speculative,
+    graph, config, parameterCount, logicalParameterTotal, storageBytes, checkpointTruthStatus, checkpointCapacityUsable, batch, sequence, kvBytes, weightBytesPerParameter, frameworkProfile, speculative,
   });
   const rawNodes = nodeCosts ?? computeNodeCosts(graph, config, { batch, sequence, phase, visionTokens: visionTokens ?? undefined, frameworkProfile });
   const nodes = projectWeightRows(graph, config, rawNodes, memory.weightBytes, weightBytesPerParameter);

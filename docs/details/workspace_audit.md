@@ -4,13 +4,9 @@
 
 在架构工具栏打开「模型树」，展开分支并选中节点。树顶部列出已选节点的直接数据流输入和输出，可以逐跳查看。使用左右箭头回到之前的选择。历史按图隔离，最多保留 100 次选择。模块聚焦状态下，跨模块选择会先退出当前范围。返回目录会取消之前的模型请求，并复用已加载的目录。
 
-默认画布使用 React Flow 和 ELK。对比模式使用共享布局。桌面端成本配置收起时，单画布最小高度为 70vh 且至少 420px。工具栏、诊断和成本行仍占空间，短视口可滚动或进入「专注画布」。
+默认画布统一使用 React Flow 和 ELK。对比模式使用共享布局。桌面端成本配置收起时，单画布最小高度为 70vh 且至少 420px。工具栏、诊断和成本行仍占空间，短视口可滚动或进入「专注画布」。
 
-单画布可切换到 **Model Explorer β**。图适配器通过 Graph v2 原始 ID 关联 Inspector，层次由 parent_id 产生，输入连线仅采用 dataflow。VRAM、MAC 和通信时间可作为节点附加数据。Google 组件的分组、展开层次和缩放独立管理，回到 React Flow 后重新布局。双图对比、模块聚焦及 MSV 的 SVG 导出使用 React Flow。选择 β 不会将模型发往外部服务。
-
-切换到 β 时会创建独立的同源 iframe。切回默认画布会移除整个文档，释放组件注册的全局监听器与 Worker，重新打开需要再次初始化。生产包复测会检查切回后没有残留子框架。
-
-浏览器按需加载 `ai-edge-model-explorer-visualizer` 0.2.0。Vite 对此版本关闭后端扩展发现，保留原始源码包。升级时检查 `offlineExplorer` 的替换目标，运行浏览器网络约束和生产包切换测试。静态服务器应允许本地脚本和 blob Worker，设备需支持 WebGL。
+Model Explorer 已从正式产品与发布包中剥离（`frontend/package.json` 与 `dist/` 零依赖、零注入脚本、零 iframe），仅保留在仓库根目录 `tools/me-compare/` 下作为独立开发对照环境，用于发现并驱动 React Flow + ELK 的图身份、分组、边证据与路由修正。
 
 ## 成本解释
 
@@ -36,12 +32,11 @@ npm ci
 npx playwright install chromium
 npm run test:coverage
 npm run verify:models
+node ../scripts/check-release-isolation.mjs
 node audit/ui.mjs
 npm run test:e2e -- --retries=0
 npm run build
-node audit/renderers.mjs
+node ../tools/me-compare/compare-parity.mjs
 ```
 
 JS 门禁按定义位置、名称和 V8 调用次数检查具名导出函数声明。JSX 审计单独记录 Chromium 中导出组件和辅助函数的执行，main.jsx 为应用入口。正常工作区没有直接入口的回退状态由 audit/fallbacks.jsx 隔离挂载。Python 的 pytest 插件仅在带覆盖率的全量命令中启用，要求应用路由有 2xx 记录、CLI 命令函数体有执行记录。执行覆盖不等于所有参数、异常和分支都验证过。
-
-生产包复测通过本地预览服务依次打开 Hy、GLM、Kimi 和 Ling。每个模型各切换三轮，保存截图、到渲染器就绪后两个动画帧的时间、主动 GC 后主线程 JS 堆和 DOM 计数。首轮包含加载和预热，后两轮用于观察重复打开。两种渲染器的层次粒度不同，数据不代表 GPU 推理速度，也不能直接推导 GPU 显存或内存泄漏。

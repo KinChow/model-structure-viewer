@@ -17,21 +17,11 @@ import {
   loopRegionGateCounts, lseMergeCounts,
   dsv4WindowReduceCounts, dsv4PositionBiasCounts, dsv4CompressionRopeCounts,
 } from "./counts.js";
+import { sumActions as sumCounts } from "./atoms.js";
 import { sparseIndexerCounts } from "./modules.js";
 import { gatedResidualCounts } from "./gatedResidual.js";
 import { qsaIndexerCounts, qsaSparseAttentionCounts } from "./qsa.js";
 import { FROM_NODE } from "./fromNode.js";
-
-const sumCounts = (...parts) => parts.reduce((total, part) => ({
-  matrix: total.matrix + part.matrix,
-  vector: total.vector + part.vector,
-  sfu: total.sfu + part.sfu,
-  bytes: {
-    weights: total.bytes.weights + part.bytes.weights,
-    actIn: total.bytes.actIn + part.bytes.actIn,
-    actOut: total.bytes.actOut + part.bytes.actOut,
-  },
-}));
 
 export const FORMULAS = {
   multimodal_fusion: {

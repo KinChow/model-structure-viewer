@@ -1,4 +1,5 @@
 import {
+  graphChildren,
   graphIsDescendant,
   graphParentId,
   graphTopLevelAncestor,
@@ -35,16 +36,44 @@ function nearestIncluded(path, included, graph = null) {
   return current;
 }
 
-function syntheticBoundaryPath(index) {
-  return `root.${9000 + index}`;
+function syntheticBoundaryPath(rootId, index) {
+  return `${rootId}.${9000 + index}`;
+}
+
+/**
+ * Restrict expanded group set to the focused top-level subtree so layoutGraph
+ * only expands the active subtree while keeping all external top-level siblings
+ * collapsed to O(1) boundary representatives.
+ */
+function focusedExpandedSet(graph, rootId, focusRoot, expandedGroups) {
+  const expanded = new Set([rootId, focusRoot]);
+  if (!(expandedGroups instanceof Set) || expandedGroups.size === 0) return expanded;
+  if (graph?.nodes) {
+    const stack = [focusRoot];
+    while (stack.length > 0) {
+      const current = stack.pop();
+      for (const child of graphChildren(graph, current)) {
+        if (expandedGroups.has(child.id)) {
+          expanded.add(child.id);
+          stack.push(child.id);
+        }
+      }
+    }
+    return expanded;
+  }
+  for (const path of expandedGroups) {
+    if (isDescendant(path, focusRoot, null)) expanded.add(path);
+  }
+  return expanded;
 }
 
 /**
  * Build a bounded detail graph for one top-level module.
  *
  * The overview remains the complete ELK graph. Focus mode deliberately keeps
- * only the selected module subtree plus synthetic boundary terminals. Thus a
- * deep expansion is solved locally and cannot move unrelated overview nodes.
+ * only the selected module subtree plus synthetic boundary terminals. Sibling
+ * subtrees are never expanded during projection, so deep global expansions stay
+ * O(focused subtree) instead of laying out unrelated subtrees.
  */
 export function buildFocusedLayoutGraph(structure, expandedGroups, focusPath) {
   const graph = structure?.graph ?? null;
@@ -52,9 +81,7 @@ export function buildFocusedLayoutGraph(structure, expandedGroups, focusPath) {
   const focusRoot = focusTopLevelPath(focusPath, graph);
   if (!focusRoot) return layoutGraph(structure, expandedGroups);
 
-  const expanded = new Set(expandedGroups instanceof Set ? expandedGroups : []);
-  expanded.add(rootId);
-  expanded.add(focusRoot);
+  const expanded = focusedExpandedSet(graph, rootId, focusRoot, expandedGroups);
   const laidOut = layoutGraph(structure, expanded);
   const topLevelNodes = laidOut.nodes.filter((node) => (
     graph?.nodes ? graphParentId(graph, node.path) === rootId : node.path.split(".").length === 2
@@ -75,10 +102,13 @@ export function buildFocusedLayoutGraph(structure, expandedGroups, focusPath) {
     const key = `${topLevel}:${direction}`;
     if (!boundaryNodes.has(key)) {
       const source = topLevelNodes.find((node) => node.path === topLevel);
-      const path = syntheticBoundaryPath(boundaryIndex++);
+      const order = 9000 + boundaryIndex;
+      const path = syntheticBoundaryPath(rootId, boundaryIndex++);
       boundaryNodes.set(key, {
         ...source,
         path,
+        parentId: rootId,
+        order,
         fullName: source?.fullName || source?.displayName || topLevel,
         displayName: `${direction === "in" ? "input" : "output"} · ${source?.displayName || topLevel}`,
         metaLines: ["external module boundary"],
@@ -141,6 +171,7 @@ export function buildFocusedLayoutGraph(structure, expandedGroups, focusPath) {
   );
   return {
     ...laidOut,
+    rootId,
     nodes,
     edges: [...projected.values()],
     containerFrames,
@@ -154,9 +185,21 @@ const FOCUS_FRAME_Y = 120;
 const FOCUS_INPUT_X = 80;
 const FOCUS_OUTPUT_X = 1240;
 const FOCUS_BOUNDARY_Y = 180;
+const FOCUS_BOUNDARY_GAP_X = 64;
+const FOCUS_BOUNDARY_GAP_Y = 26;
 
 function shiftPoints(points, dx, dy) {
   return points?.map((point) => ({ x: point.x + dx, y: point.y + dy }));
+}
+
+function stackBoundaryColumn(nodes, x, startY) {
+  const map = new Map();
+  let cursorY = startY;
+  for (const node of nodes) {
+    map.set(node.path, { x, y: cursorY });
+    cursorY += Math.max(64, node.height || 64) + FOCUS_BOUNDARY_GAP_Y;
+  }
+  return map;
 }
 
 /**
@@ -164,29 +207,30 @@ function shiftPoints(points, dx, dy) {
  *
  * This is a viewport normalization, not a second layout algorithm: the local
  * ELK geometry and routes are preserved, while the focused shell and external
- * terminals get stable canvas anchors. Expanding a descendant therefore does
- * not translate the final-norm/output terminal.
+ * terminals get non-overlapping canvas anchors derived from actual frame and
+ * terminal dimensions.
  */
 export function normalizeFocusedElkGraph(graph) {
   if (!graph.focusMode) return graph;
+  const rootId = graph.rootId || graph.root_id || "root";
   const frame = graph.containerFrames.find((candidate) => candidate.id === graph.focusPath);
   if (!frame) return graph;
-  const dx = FOCUS_FRAME_X - frame.x;
-  const dy = FOCUS_FRAME_Y - frame.y;
   const boundaryNodes = graph.nodes.filter((node) => node.synthetic);
   const incoming = boundaryNodes.filter((node) => node.boundaryDirection === "in");
   const outgoing = boundaryNodes.filter((node) => node.boundaryDirection === "out");
-  const positions = new Map();
-  incoming.forEach((node, index) => positions.set(node.path, {
-    x: FOCUS_INPUT_X,
-    y: FOCUS_BOUNDARY_Y + index * 90,
-  }));
-  outgoing.forEach((node, index) => positions.set(node.path, {
-    x: FOCUS_OUTPUT_X,
-    y: FOCUS_BOUNDARY_Y + index * 90,
-  }));
+  const maxInputWidth = incoming.reduce((max, node) => Math.max(max, node.width || 220), 0);
+  const anchoredFrameX = incoming.length > 0
+    ? Math.max(FOCUS_FRAME_X, FOCUS_INPUT_X + maxInputWidth + FOCUS_BOUNDARY_GAP_X)
+    : FOCUS_FRAME_X;
+  const anchoredOutputX = Math.max(FOCUS_OUTPUT_X, anchoredFrameX + frame.width + FOCUS_BOUNDARY_GAP_X);
+  const dx = anchoredFrameX - frame.x;
+  const dy = FOCUS_FRAME_Y - frame.y;
+  const positions = new Map([
+    ...stackBoundaryColumn(incoming, FOCUS_INPUT_X, FOCUS_BOUNDARY_Y),
+    ...stackBoundaryColumn(outgoing, anchoredOutputX, FOCUS_BOUNDARY_Y),
+  ]);
   const nodes = graph.nodes
-    .filter((node) => node.path !== "root")
+    .filter((node) => node.path !== rootId)
     .map((node) => {
       const fixed = positions.get(node.path);
       return fixed
@@ -194,7 +238,7 @@ export function normalizeFocusedElkGraph(graph) {
         : { ...node, x: (node.x || 0) + dx, y: (node.y || 0) + dy };
     });
   const frames = graph.containerFrames
-    .filter((candidate) => candidate.id !== "root")
+    .filter((candidate) => candidate.id !== rootId)
     .map((candidate) => ({
       ...candidate,
       x: candidate.x + dx,

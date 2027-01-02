@@ -1,6 +1,9 @@
 // Pure structure analysis capabilities contract shared by structure, cost, and UI.
+// Single authoritative source for deciding whether a structure supports forward cost,
+// structural exploration, and physical checkpoint storage reporting.
 import {
   isCheckpointSkeletonGraph,
+  isIncompleteConfigGraph,
   isUnsupportedArchitectureGraph,
 } from "./graph/selectors.js";
 
@@ -32,23 +35,21 @@ function hasPhysicalStorageEvidence(structure) {
 }
 
 /**
- * Determine what analysis capabilities a materialized model structure supports:
- * - forward: verified forward computation graph (compute, roofline, deployment fit, max context)
- * - structure: meaningful module hierarchy (forward model or checkpoint skeleton)
- * - physicalStorage: authoritative checkpoint physical storage / parameter evidence
- * - reason: null when forward is supported, or a machine-readable capability limit code
+ * Derive capabilities directly from materialized graph, builder availability,
+ * config validation contract, and checkpoint physical storage evidence.
  */
-export function resolveStructureCapabilities(structure) {
-  if (structure?.capabilities && typeof structure.capabilities === "object") {
-    return structure.capabilities;
-  }
-  const graph = structure?.graph;
-  const physicalStorage = hasPhysicalStorageEvidence(structure);
+export function deriveStructureCapabilities({
+  graph,
+  hasBuilder = true,
+  configValidation = null,
+  physicalStorage = false,
+  diagnostics = null,
+} = {}) {
   if (!graph?.nodes?.length) {
     return {
       forward: false,
       structure: false,
-      physicalStorage,
+      physicalStorage: Boolean(physicalStorage),
       reason: "empty-graph",
     };
   }
@@ -56,27 +57,75 @@ export function resolveStructureCapabilities(structure) {
     return {
       forward: false,
       structure: true,
-      physicalStorage,
+      physicalStorage: Boolean(physicalStorage),
       reason: "checkpoint-skeleton",
     };
   }
-  const diagnostics = structure?.source?.diagnostics || {};
-  const unsupported = isUnsupportedArchitectureGraph(graph)
-    || (Array.isArray(diagnostics.unsupported) && diagnostics.unsupported.length > 0 && !hasForwardChildren(graph));
+  const hasChildren = hasForwardChildren(graph);
+  const unsupported = !hasBuilder
+    || isUnsupportedArchitectureGraph(graph)
+    || (Array.isArray(diagnostics?.unsupported) && diagnostics.unsupported.length > 0 && !hasChildren);
   if (unsupported) {
     return {
       forward: false,
       structure: false,
-      physicalStorage,
+      physicalStorage: Boolean(physicalStorage),
+      reason: "unsupported-architecture",
+    };
+  }
+  const incompleteConfig = isIncompleteConfigGraph(graph)
+    || (configValidation != null && configValidation.valid === false)
+    || (diagnostics?.config_validation != null && diagnostics.config_validation.valid === false);
+  if (incompleteConfig) {
+    return {
+      forward: false,
+      structure: hasChildren,
+      physicalStorage: Boolean(physicalStorage),
+      reason: "incomplete-config",
+    };
+  }
+  if (diagnostics?.layer_conservation?.conserved === false) {
+    return {
+      forward: false,
+      structure: hasChildren,
+      physicalStorage: Boolean(physicalStorage),
+      reason: "layer-conservation-mismatch",
+    };
+  }
+  if (!hasChildren) {
+    return {
+      forward: false,
+      structure: false,
+      physicalStorage: Boolean(physicalStorage),
       reason: "unsupported-architecture",
     };
   }
   return {
     forward: true,
     structure: true,
-    physicalStorage,
+    physicalStorage: Boolean(physicalStorage),
     reason: null,
   };
+}
+
+/**
+ * Determine what analysis capabilities a materialized model structure supports:
+ * - forward: verified forward computation graph (compute, roofline, deployment fit, max context)
+ * - structure: meaningful module hierarchy (forward model, partial config model, or checkpoint skeleton)
+ * - physicalStorage: authoritative checkpoint physical storage / parameter evidence
+ * - reason: null when forward is supported, or a machine-readable capability limit code
+ */
+export function resolveStructureCapabilities(structure) {
+  if (structure?.capabilities && typeof structure.capabilities === "object") {
+    return structure.capabilities;
+  }
+  return deriveStructureCapabilities({
+    graph: structure?.graph,
+    hasBuilder: true,
+    configValidation: structure?.source?.diagnostics?.config_validation ?? null,
+    physicalStorage: hasPhysicalStorageEvidence(structure),
+    diagnostics: structure?.source?.diagnostics || {},
+  });
 }
 
 /** Convenience predicate: true iff forward cost, roofline, and deployment fit are valid. */

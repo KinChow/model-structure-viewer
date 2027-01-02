@@ -1,7 +1,16 @@
 {
   "diag": {
     "missingLayerCount": "config 中未找到文本层数",
-    "unsupportedArchitecture": "config 未映射到受支持的架构。受支持架构：{supported}"
+    "missingRequiredConfig": "缺少必需的 config 字段：{field}",
+    "invalidConfigDimension": "config 字段 {field} 的值无效（{value}）",
+    "layerConservationMismatch": "物化的物理层数（{materialized}）与声明的 num_hidden_layers（{declared}）不一致",
+    "unsupportedArchitecture": "config 未映射到受支持的架构。受支持架构：{supported}",
+    "checkpointUnknownDtype": "checkpoint 含未验证的数据类型；已保留观测物理字节，但整模部署容量与适配结论未知。",
+    "checkpointShapeConflict": "checkpoint 张量形状或汇总规模与模型 config 冲突；已保留观测物理字节，但整模部署容量与适配结论未知。",
+    "checkpointUnverifiedOffsets": "checkpoint 字节偏移未通过验证；已保留观测物理字节，但整模部署容量与适配结论未知。",
+    "checkpointRevisionMismatch": "checkpoint 版本与 config commit 不一致；已保留观测物理字节，但整模部署容量与适配结论未知。",
+    "checkpointUnverifiedSummary": "checkpoint 汇总证据缺少可信来源；已保留观测物理字节，但整模部署容量与适配结论未知。",
+    "checkpointIncompleteForCapacity": "checkpoint 未覆盖完整模型必需权重组或全部层；已保留观测物理字节，但整模部署容量与适配结论未知。"
   },
   "diagnostics": {
     "checkpointPartial": "checkpoint 真值不完整；权重为 config 推导估算。"
@@ -291,6 +300,9 @@
   },
   "comm": {
     "bothInterNode": "两侧 inter_node",
+    "intraNode": "同机 intra_node",
+    "interNodeOverride": "手动跨节点带宽覆盖",
+    "missingInterNode": "缺少跨节点 inter_node 带宽",
     "minAvailable": "可用节点内/跨节点带宽的较小值",
     "missingLink": "缺少链路带宽"
   },

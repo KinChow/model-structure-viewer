@@ -1,4 +1,5 @@
 import { t as translate } from "../i18n/format.js";
+import { peakCardVramForStages } from "../cost/parallel.js";
 import { buildAnalysisScenario, deriveComparisonScenario } from "../cost/scenario.js";
 
 function phaseFitText(value, labels) {
@@ -44,10 +45,7 @@ export function buildWorkspaceFitView({
 
   const resolvedPeakCardVram = peakCardVram !== undefined
     ? peakCardVram
-    : (projected?.ok && projected.stages?.length > 0
-      && projected.stages.every((stage) => Number.isFinite(stage.totalBytes))
-      ? Math.max(...projected.stages.map((stage) => stage.totalBytes))
-      : null);
+    : (projected?.ok ? peakCardVramForStages(projected.stages) : null);
 
   const costFitStatus = {
     fit: overallFit === true,
@@ -120,6 +118,33 @@ export function buildCompareNodeLensOptions(baseOptions, compareScenario, { base
     basePlan,
     baseLensResult,
   });
+}
+
+/**
+ * Format a diagram pane / exported SVG scenario label with chip, parallelism,
+ * intra-node bandwidth, and explicit hypothetical/infeasible GPU notice.
+ */
+export function buildScenarioPaneLabel(prefix, scenario, { language = "zh", lensResult = null } = {}) {
+  if (!scenario) return prefix;
+  const { chip, plan } = scenario;
+  const bandwidth = chip?.interconnect?.intra_node?.bandwidth;
+  const linkText = Number.isFinite(bandwidth)
+    ? `${bandwidth / 1e9} GB/s`
+    : (language === "en" ? "link unknown" : "链路未知");
+  const base = `${prefix} · ${chip?.name || (language === "en" ? "unknown GPU" : "未知芯片")} · TP ${plan.tp} / EP ${plan.ep} / Attention ${String(plan.attnMode).toUpperCase()} · ${linkText}`;
+  if (lensResult?.ok && lensResult.planExecutable === false) {
+    const req = lensResult.requiredGpus;
+    const avail = lensResult.availableGpus;
+    const note = language === "en"
+      ? (lensResult.topologyFit === false && req != null && avail != null
+        ? `Hypothetical: needs ${req} GPUs (${avail} available)`
+        : "Hypothetical: not executable")
+      : (lensResult.topologyFit === false && req != null && avail != null
+        ? `假设参考：需 ${req} 卡（当前 ${avail} 卡）`
+        : "假设参考：不可执行");
+    return `${base} · ${note}`;
+  }
+  return base;
 }
 
 /**

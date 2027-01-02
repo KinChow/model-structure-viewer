@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createServer } from "vite";
-import { relatedDataflowEdgeIds } from "../hover.js";
+import { relatedDataflowEdgeIds } from "./hoverReference.js";
 
 let diagramMod;
 let viteServer;

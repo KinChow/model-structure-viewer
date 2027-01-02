@@ -1,6 +1,12 @@
 // Vision config field normalization (pure helper for normalizeConfig).
 import { recipeVisionInternalMerger } from "../archs/index.js";
-import { derivedHeadDim, firstNumber as firstNum } from "./primitives.js";
+import {
+  HEAD_DIM_KEYS,
+  VISION_HEAD_KEYS,
+  VISION_INTERMEDIATE_KEYS,
+  derivedHeadDim,
+  firstNumber as firstNum,
+} from "./primitives.js";
 
 function visionPatchTokenCount(config) {
   const imageSize = firstNum(config, ["image_size"]);
@@ -72,19 +78,19 @@ export function normalizeVisionFields(config, { hiddenSize, layerKeys, hiddenKey
     visionHiddenSize: visionConfig ? firstNum(visionConfig, [...hiddenKeys, "vt_hidden_size"]) : undefined,
     visionOutputSize,
     visionFusionInputSize,
-    visionAttentionHeads: visionConfig ? firstNum(visionConfig, ["num_heads", "num_attention_heads", "vt_num_attention_heads"]) : undefined,
+    visionAttentionHeads: visionConfig ? firstNum(visionConfig, VISION_HEAD_KEYS) : undefined,
     visionQkvHiddenSize: visionConfig ? firstNum(visionConfig, ["qkv_hidden_size"]) : undefined,
     visionProjectorType: visionConfig?.mm_projector_type || visionConfig?.projector_type || undefined,
     visionDownsampleRatio: firstNum(visionConfig, ["downsample_ratio"])
       ?? firstNum(config, ["vision_downsample_ratio"]),
     visionHeadDim: visionConfig
-      ? firstNum(visionConfig, ["head_dim", "attention_head_dim"])
+      ? firstNum(visionConfig, HEAD_DIM_KEYS)
         ?? derivedHeadDim(
           firstNum(visionConfig, ["qkv_hidden_size"]) ?? firstNum(visionConfig, [...hiddenKeys, "vt_hidden_size"]),
-          firstNum(visionConfig, ["num_heads", "num_attention_heads", "vt_num_attention_heads"]),
+          firstNum(visionConfig, VISION_HEAD_KEYS),
         )
       : undefined,
-    visionIntermediateSize: visionConfig ? firstNum(visionConfig, ["intermediate_size", "vt_intermediate_size"]) : undefined,
+    visionIntermediateSize: visionConfig ? firstNum(visionConfig, VISION_INTERMEDIATE_KEYS) : undefined,
     visionPatchSize: visionConfig ? firstNum(visionConfig, ["patch_size"]) : undefined,
     visionTemporalPatchSize: visionConfig
       ? firstNum(visionConfig, ["temporal_patch_size"])

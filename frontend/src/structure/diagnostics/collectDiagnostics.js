@@ -6,7 +6,7 @@ function countOperatorSpecs(spec) {
   return own + (spec.children || []).reduce((total, child) => total + countOperatorSpecs(child), 0);
 }
 
-export function collectDiagnostics({ network, normalized, resolved }) {
+export function collectDiagnostics({ network, normalized, resolved, configValidation, layerConservation }) {
   const warnings = [];
   const unsupported = [];
 
@@ -17,6 +17,30 @@ export function collectDiagnostics({ network, normalized, resolved }) {
       // message 保留为英文回退，不参与分派。
       params: {},
       message: "No text layer count was found in config",
+    });
+  }
+  if (resolved.resolution === "architecture-alias" && configValidation && !configValidation.valid) {
+    for (const issue of configValidation.issues || []) {
+      if (issue.code === "missing-required-config" && issue.field === "num_hidden_layers") continue;
+      warnings.push({
+        code: issue.code,
+        field: issue.field,
+        params: issue.params || { field: issue.field },
+        message: issue.message,
+      });
+    }
+  }
+  if (resolved.resolution === "architecture-alias"
+    && (!configValidation || configValidation.valid)
+    && layerConservation
+    && layerConservation.conserved === false) {
+    warnings.push({
+      code: "layer-conservation-mismatch",
+      params: {
+        declared: layerConservation.declaredPhysicalLayers,
+        materialized: layerConservation.physicalLayers,
+      },
+      message: `Materialized physical decoder layers (${layerConservation.physicalLayers}) do not match declared num_hidden_layers (${layerConservation.declaredPhysicalLayers})`,
     });
   }
   if (resolved.resolution === "unsupported") {
@@ -34,6 +58,8 @@ export function collectDiagnostics({ network, normalized, resolved }) {
     resolution: resolved.resolution,
     architecture: resolved.architecture,
     operator_count: countOperatorSpecs(network),
+    ...(configValidation ? { config_validation: configValidation } : {}),
+    ...(layerConservation ? { layer_conservation: layerConservation } : {}),
     warnings,
     unsupported,
   };

@@ -1928,7 +1928,6 @@ label {
 .diagram-panel .toolbar-actions button:disabled { opacity: .45; }
 .diagram-panel .toolbar-actions button[aria-expanded="true"],
 .model-tree button[aria-current="true"] { color: #df962c; }
-.explorer-host, .explorer-host iframe { border: 0; display: block; width: 100%; min-height: 480px; height: 70vh; }
 .model-tree { position: absolute; top: 58px; left: 0; width: min(310px, 95%); max-height: 52vh; overflow: auto;
   z-index: 8; padding: 10px; border: 1px solid #526277; border-radius: 8px; background: #162231; box-shadow: 0 8px 24px #0003; }
 .theme-light .model-tree { background: #fff; }

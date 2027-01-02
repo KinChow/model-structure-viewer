@@ -4,6 +4,7 @@ import {
   buildDeploymentSummaryText,
   buildModelSummaryRows,
   buildNodeLensOptions,
+  buildScenarioPaneLabel,
   buildWorkspaceFitView,
 } from "../workspaceViewModel.js";
 
@@ -307,4 +308,34 @@ test("buildModelSummaryRows formats derived and checkpoint parameters in zh and 
     language: "en",
   });
   assert.equal(emptyRows[2][1], "-");
+});
+
+test("buildScenarioPaneLabel formats chip/plan labels and hypothetical GPU notices in zh and en", () => {
+  assert.equal(buildScenarioPaneLabel("Base", null), "Base");
+  const scenario = {
+    chip: { name: "A100 80GB", interconnect: { intra_node: { bandwidth: 600e9 } } },
+    plan: { tp: 8, ep: 1, attnMode: "tp" },
+  };
+  const normal = buildScenarioPaneLabel("Base", scenario, { language: "en" });
+  assert.match(normal, /A100 80GB · TP 8 \/ EP 1 \/ Attention TP · 600 GB\/s/);
+
+  const hypoEn = buildScenarioPaneLabel("Plan comparison", scenario, {
+    language: "en",
+    lensResult: { ok: true, planExecutable: false, topologyFit: false, requiredGpus: 8, availableGpus: 1 },
+  });
+  assert.match(hypoEn, /Hypothetical: needs 8 GPUs \(1 available\)/);
+
+  const hypoZh = buildScenarioPaneLabel("方案对比", scenario, {
+    language: "zh",
+    lensResult: { ok: true, planExecutable: false, topologyFit: false, requiredGpus: 8, availableGpus: 1 },
+  });
+  assert.match(hypoZh, /假设参考：需 8 卡（当前 1 卡）/);
+
+  const unknownLink = buildScenarioPaneLabel("基准", { chip: {}, plan: { tp: 1, ep: 1, attnMode: "tp" } }, {
+    language: "zh",
+    lensResult: { ok: true, planExecutable: false, topologyFit: true },
+  });
+  assert.match(unknownLink, /未知芯片/);
+  assert.match(unknownLink, /链路未知/);
+  assert.match(unknownLink, /假设参考：不可执行/);
 });

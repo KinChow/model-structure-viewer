@@ -17,7 +17,7 @@ export default function ModelTree({ graph, selected, onSelect, english }) {
     {links.map((edge) => {
       const input = edge.target === selected;
       const id = input ? edge.source : edge.target;
-      const evidence = edge.evidence || "declared";
+      const evidence = edge.evidence || "unknown";
       const inferred = evidence !== "declared";
       return (
         <button

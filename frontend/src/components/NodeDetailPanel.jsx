@@ -6,24 +6,20 @@ import { nodeBadges } from "../diagram/nodeBadges.js";
 import { formulaExplanation } from "../i18n/formulaExplanations.js";
 import { formulaTex } from "../i18n/formulaTex.js";
 import { formulaForOperator } from "../structure/operators/formulas/index.js";
+import { createRetryableLoader } from "../shared/retryableLoader.js";
 
 let katexModule = null;
-let katexPromise = null;
+const loadKatexModule = createRetryableLoader(() => Promise.all([
+  import("katex"),
+  import("katex/dist/katex.min.css"),
+]).then(([mod]) => {
+  katexModule = mod.default || mod;
+  return katexModule;
+}));
 
 function loadKatex() {
   if (katexModule) return Promise.resolve(katexModule);
-  if (!katexPromise) {
-    katexPromise = Promise.all([
-      import("katex"),
-      import("katex/dist/katex.min.css"),
-    ])
-      .then(([mod]) => {
-        katexModule = mod.default || mod;
-        return katexModule;
-      })
-      .catch(() => null);
-  }
-  return katexPromise;
+  return loadKatexModule().catch(() => null);
 }
 
 // 公式以数学式（KaTeX）展示；tex 源自 formulaTex.js 的忠实转写（本仓自有、非用户输入）。

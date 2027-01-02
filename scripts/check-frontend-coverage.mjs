@@ -16,7 +16,7 @@ const frontendDir = path.join(repoRoot, "frontend");
 const srcDir = path.join(frontendDir, "src");
 
 const MIN_LINE = Number(process.env.MSV_MIN_JS_LINE ?? 95);
-const MIN_BRANCH = Number(process.env.MSV_MIN_JS_BRANCH ?? 90);
+const MIN_BRANCH = Number(process.env.MSV_MIN_JS_BRANCH ?? 95);
 const MIN_FUNC = Number(process.env.MSV_MIN_JS_FUNC ?? 95);
 
 function listProductionJsFiles(dir) {

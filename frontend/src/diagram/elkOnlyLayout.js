@@ -1,23 +1,23 @@
 import { buildElkHierarchyEdges } from "./elkHierarchyEdges.js";
 import { buildLayoutProjection } from "./layoutProjection.js";
 import { layoutWithSubgraphReuse } from "./elkSubgraphReuse.js";
+import { createRetryableLoader } from "../shared/retryableLoader.js";
 
-let elkPromise;
-
-function getElk() {
-  if (!elkPromise) {
-    elkPromise = (typeof Worker === "undefined"
-      ? import("elkjs/lib/elk.bundled.js")
-      : import("elkjs/lib/elk-api.js")).then(({ default: Elk }) => {
-      if (typeof Worker === "undefined") return new Elk({ algorithms: ["layered"] });
-      return new Elk({
-        algorithms: ["layered"],
-        workerFactory: () => new Worker(new URL("./elkLayoutWorker.js", import.meta.url), { type: "module" }),
-      });
+const getElk = createRetryableLoader(() => {
+  // In browser production bundles (__MSV_BROWSER_BUILD__ === true), Vite tree-shakes
+  // the Node-only elk.bundled.js fallback so dist ships a single ELK worker copy.
+  const useBundledNodeElk = !(typeof __MSV_BROWSER_BUILD__ !== "undefined" && __MSV_BROWSER_BUILD__)
+    && typeof Worker === "undefined";
+  return (useBundledNodeElk
+    ? import("elkjs/lib/elk.bundled.js")
+    : import("elkjs/lib/elk-api.js")).then(({ default: Elk }) => {
+    if (useBundledNodeElk) return new Elk({ algorithms: ["layered"] });
+    return new Elk({
+      algorithms: ["layered"],
+      workerFactory: () => new Worker(new URL("./elkLayoutWorker.js", import.meta.url), { type: "module" }),
     });
-  }
-  return elkPromise;
-}
+  });
+});
 
 const PORT_LAYOUT = {
   "elk.portConstraints": "FIXED_SIDE",
@@ -59,12 +59,11 @@ function isAuxiliaryNode(node) {
  *
  * Project the visible Graph IR and layout-only lanes into an ELK compound
  * graph. ELK supplies both local geometry and the routes between compounds.
- * The old compatibility layout remains available in elkLayout.js for
- * comparison and rollback, but is no longer used by the UI.
  */
 export async function layoutGraphWithElkOnly(graph) {
   const elk = await getElk();
   const projection = buildLayoutProjection(graph, { topLevelFlow: "linear" });
+  const graphRootId = projection.graphRootId || graph.rootId || graph.root_id || "root";
   const nodeByPath = projection.nodeByPath;
   const virtualById = new Map(projection.virtualNodes.map((node) => [node.id, node]));
   const parentByPath = projection.layoutParentByPath;
@@ -74,11 +73,11 @@ export async function layoutGraphWithElkOnly(graph) {
     virtualNodeIds: projection.virtualNodes.map((node) => node.id),
   });
 
-  const rawParent = (path) => parentByPath.get(path) ?? parentPath(path);
+  const rawParent = (path) => (parentByPath.has(path) ? parentByPath.get(path) : parentPath(path));
   const childrenOf = (owner) => childrenByParent.get(owner) || [];
   const isVirtual = (id) => virtualById.has(id);
   const directionOf = (id) => {
-    if (id === "root") return "RIGHT";
+    if (id === graphRootId) return "RIGHT";
     if (isVirtual(id)) return "RIGHT";
     return "DOWN";
   };
@@ -174,14 +173,14 @@ export async function layoutGraphWithElkOnly(graph) {
       "elk.direction": directionOf(id),
       "elk.padding": virtual ? "[top=28,left=28,bottom=28,right=28]" : "[top=54,left=40,bottom=40,right=40]",
     } : PORT_LAYOUT;
-    if (id !== "root" && !virtual && rawParent(id) === "root") {
+    if (id !== graphRootId && !virtual && rawParent(id) === graphRootId) {
       options = { ...options, "elk.partitioning.partition": isAuxiliaryNode(node) ? "1" : "0" };
     }
     shape.layoutOptions = options;
     return shape;
   }
 
-  const model = shapeFor("root");
+  const model = shapeFor(graphRootId);
   const input = {
     id: "__elk_only_root__",
     layoutOptions: {
@@ -209,10 +208,10 @@ export async function layoutGraphWithElkOnly(graph) {
     const node = nodeByPath.get(id);
     frames.push({
       id, x, y, width: boxes[offset + 2], height: boxes[offset + 3],
-      label: id === "root"
+      label: id === graphRootId
         ? "model"
         : `${node.displayName} · ${node.node?.type || "module"}${node.repeat > 1 ? ` · ×${node.repeat}` : ""}`,
-      classLabel: id === "root" ? (node.node?.attributes?.class || node.node?.name || null) : null,
+      classLabel: id === graphRootId ? (node.node?.attributes?.class || node.node?.name || null) : null,
       depth: node.depth,
       edgeAnchorOffset: node.depth === 1 ? 70 : null,
       kind: "graph-group",
@@ -237,6 +236,7 @@ export async function layoutGraphWithElkOnly(graph) {
 
   return {
     ...graph,
+    rootId: graphRootId,
     layoutReady: true,
     nodes: graph.nodes.map((node) => ({ ...node, ...(positions.get(node.path) || {}) })),
     edges: graph.edges.map((edge) => {

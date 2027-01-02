@@ -115,6 +115,19 @@ export function createSharedLayoutController({
   };
 }
 
+/** True iff the layout graph is settled for the current baseGraph with no layout error. */
+export function isLayoutGraphReady(layoutState) {
+  const graph = layoutState?.graph;
+  const baseGraph = layoutState?.baseGraph;
+  return Boolean(
+    graph
+    && baseGraph
+    && graph.layoutReady === true
+    && graph.layoutSource === baseGraph
+    && !layoutState.layoutError,
+  );
+}
+
 /**
  * Compute and share one ELK layout across single and compare diagram panes.
  *

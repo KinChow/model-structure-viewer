@@ -1,4 +1,5 @@
 import { normalizeConfig } from "./config/normalize.js";
+import { validateNormalizedConfig } from "./config/validateConfig.js";
 import { resolveArchitecture } from "./registry/resolveArchitecture.js";
 import { buildNetwork } from "./models/index.js";
 import { createStructureIr } from "./ir/createStructureIr.js";
@@ -56,8 +57,9 @@ export function buildStructureFromConfig(config, options = {}) {
     ? { ...normalizedBase, checkpointMtpTensorCount }
     : normalizedBase;
   const resolved = resolveArchitecture(normalized, options);
+  const configValidation = validateNormalizedConfig(normalized, resolved);
   const network = buildNetwork(resolved, normalized);
-  const ir = createStructureIr({ network, normalized, resolved, options });
+  const ir = createStructureIr({ network, normalized, resolved, configValidation, options });
   return materializeModelStructure(ir);
 }
 

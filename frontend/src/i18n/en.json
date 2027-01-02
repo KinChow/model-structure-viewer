@@ -1,7 +1,16 @@
 {
   "diag": {
     "missingLayerCount": "No text layer count was found in config",
-    "unsupportedArchitecture": "Config does not map to a supported architecture. Supported architectures: {supported}"
+    "missingRequiredConfig": "Missing required config field: {field}",
+    "invalidConfigDimension": "Invalid config dimension for {field} ({value})",
+    "layerConservationMismatch": "Materialized physical decoder layers ({materialized}) do not match declared num_hidden_layers ({declared})",
+    "unsupportedArchitecture": "Config does not map to a supported architecture. Supported architectures: {supported}",
+    "checkpointUnknownDtype": "Checkpoint contains unverified dtype(s); observed physical bytes are preserved, while whole-model deployment capacity and fit are unknown.",
+    "checkpointShapeConflict": "Checkpoint tensor shapes or summary size conflict with model config; observed physical bytes are preserved, while whole-model deployment capacity and fit are unknown.",
+    "checkpointUnverifiedOffsets": "Checkpoint byte offsets are unverified; observed physical bytes are preserved, while whole-model deployment capacity and fit are unknown.",
+    "checkpointRevisionMismatch": "Checkpoint revision does not match config commit; observed physical bytes are preserved, while whole-model deployment capacity and fit are unknown.",
+    "checkpointUnverifiedSummary": "Checkpoint summary lacks verified provenance; observed physical bytes are preserved, while whole-model deployment capacity and fit are unknown.",
+    "checkpointIncompleteForCapacity": "Checkpoint does not cover all required weight groups or layers; observed physical bytes are preserved, while whole-model deployment capacity and fit are unknown."
   },
   "diagnostics": {
     "checkpointPartial": "Checkpoint truth is incomplete; weights shown are config-derived estimates."
@@ -291,6 +300,9 @@
   },
   "comm": {
     "bothInterNode": "both sides inter_node",
+    "intraNode": "same-node intra_node",
+    "interNodeOverride": "manual inter-node bandwidth override",
+    "missingInterNode": "missing inter_node link bandwidth",
     "minAvailable": "min of available intra-node / inter-node bandwidth",
     "missingLink": "missing link bandwidth"
   },

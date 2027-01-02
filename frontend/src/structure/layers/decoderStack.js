@@ -3,7 +3,14 @@ import { decoderLayerModule } from "./decoderLayer.js";
 import { compactRanges, indexShareFoldSuffix, layerKinds, resolveLayerIndexSource } from "./ranges.js";
 import { shapeFlow, tensorShapes } from "../operators/shapes.js";
 import { tensorDims } from "../config/dims.js";
-import { attentionScheduleOf, indexerScheduleOf, attentionKindOf, csa2ModeForLayer, isIndexShareConfig } from "./schedule.js";
+import {
+  attentionScheduleOf,
+  expandScheduleToLayers,
+  indexerScheduleOf,
+  attentionKindOf,
+  csa2ModeForLayer,
+  isIndexShareConfig,
+} from "./schedule.js";
 import { hfAttentionAttr, hfNamedClass } from "../archs/index.js";
 import { foldedLayerName } from "./foldedLayerName.js";
 import { attentionResidualStage } from "./residual.js";
@@ -37,10 +44,7 @@ export function decoderStackNetwork(id, normalized, opts = {}) {
   const defaultLayerKind = normalized.experts ? "moe" : "dense";
   const defaultAttentionKind = attentionKindOf(normalized);
   const kinds = layerKinds(normalized, defaultLayerKind);
-  const attentionSchedule = attentionScheduleOf(normalized);
-  const attentionKinds = attentionSchedule?.length
-    ? attentionSchedule
-    : Array.from({ length: layers }, () => defaultAttentionKind);
+  const attentionKinds = expandScheduleToLayers(attentionScheduleOf(normalized), layers, defaultAttentionKind);
   const indexerSchedule = indexerScheduleOf(normalized);
   const indexShare = isIndexShareConfig(normalized);
   const indexerId = (index) => `${id}.${index}.${hfAttentionAttr(normalized, "qsa")}.indexer`;
@@ -114,7 +118,8 @@ export function decoderStackNetwork(id, normalized, opts = {}) {
     return layer;
   });
 
-  const segmentLayers = end - start + 1;
+  const segmentLayers = Math.max(0, end - start + 1);
+  const lastChild = children.at(-1);
   const rootName = opts.name || (id.startsWith("language_model") ? "Text Decoder Layers" : "Decoder Layers");
   const rootType = opts.type || "decoder";
   const sequenceEdges = children.slice(0, -1).map((child, index) => [
@@ -153,9 +158,9 @@ export function decoderStackNetwork(id, normalized, opts = {}) {
       class: hfNamedClass(normalized, "modelClass", "Model"),
       num_hidden_layers: segmentLayers,
       sequence: true,
-      ...(normalized.attnResBlockSize ? {
-        attnres_final_prefix: `${children.at(-1).id}.prefix_out`,
-        attnres_final_bank: `${children.at(-1).id}.bank_out`,
+      ...(normalized.attnResBlockSize && lastChild ? {
+        attnres_final_prefix: `${lastChild.id}.prefix_out`,
+        attnres_final_bank: `${lastChild.id}.bank_out`,
       } : {}),
       ...(indexShareEdges.length || normalized.attnResBlockSize
         ? {

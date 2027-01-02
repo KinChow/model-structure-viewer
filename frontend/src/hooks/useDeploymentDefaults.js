@@ -27,6 +27,7 @@ export function useDeploymentDefaults({ structure, chip, frameworkProfile }) {
       logicalParameterTotal: structure?.summary?.parameters_total,
       storageBytes: structure?.summary?.parameters_storage_bytes,
       checkpointTruthStatus: structure?.source?.checkpoint_truth,
+      checkpointCapacityUsable: structure?.source?.checkpoint_trust?.capacityUsable !== false,
       ...DEFAULT_LOADS.prefill, frameworkProfile,
     });
     return { config, accounting: memory.accounting };

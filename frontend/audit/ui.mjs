@@ -53,11 +53,7 @@ try {
   await page.locator(".model-tree button").filter({hasText:"Vision Tower"}).first().click();
   await click("模型树");
   await expect(page.locator(".detail-breadcrumb .current")).toHaveText("Vision Tower");
-  await click("Model Explorer β");
-  await page.locator('.explorer-host[data-ready="true"]').waitFor();
-  await page.getByLabel("Model Explorer metric").selectOption("macs");
-  await click("React Flow");
-  await flow.waitFor();
+  assert.equal(page.frames().length, 1);
   await page.getByRole("button", { name: /Model Structure Viewer v/ }).click();
   await page.getByLabel("model id").fill("Qwen/Qwen3.5-122B-A10B");
   await click("打开模型");

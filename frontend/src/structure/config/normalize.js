@@ -3,13 +3,19 @@
 import { normalizeAttentionFields } from "./normalizeAttention.js";
 import { normalizeMoeAndSpecialFields } from "./normalizeMoe.js";
 import { normalizeVisionFields } from "./normalizeVision.js";
-import { HIDDEN_KEYS, LAYER_KEYS, derivedHeadDim, firstNumber } from "./primitives.js";
+import {
+  HEAD_DIM_KEYS,
+  HEAD_KEYS,
+  HIDDEN_KEYS,
+  INTERMEDIATE_KEYS,
+  KV_HEAD_KEYS,
+  LAYER_KEYS,
+  derivedHeadDim,
+  firstNumber,
+  strictBoolean,
+} from "./primitives.js";
 
 export { LAYER_KEYS, firstNumber };
-const HEAD_KEYS = ["num_attention_heads", "n_heads", "attention_heads"];
-const KV_HEAD_KEYS = ["num_key_value_heads", "n_kv_heads", "kv_heads"];
-const HEAD_DIM_KEYS = ["head_dim", "attention_head_dim"];
-const INTERMEDIATE_KEYS = ["intermediate_size", "ffn_hidden_size"];
 const VOCAB_KEYS = ["vocab_size"];
 const CONTEXT_KEYS = ["max_position_embeddings", "seq_length", "max_sequence_length"];
 
@@ -85,7 +91,10 @@ export function normalizeConfig(config) {
     denseIntermediateSize: pick(["dense_intermediate_size"]),
     vocabSize: pick(VOCAB_KEYS),
     contextLength: pick(CONTEXT_KEYS),
-    tieWordEmbeddings: textConfig?.tie_word_embeddings ?? config?.tie_word_embeddings ?? false,
+    tieWordEmbeddings: strictBoolean(
+      textConfig?.tie_word_embeddings !== undefined ? textConfig.tie_word_embeddings : config?.tie_word_embeddings,
+      false,
+    ),
     ...quantization,
     ...vision,
     ...attention,

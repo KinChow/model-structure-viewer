@@ -105,9 +105,37 @@ try {
   await expect(page.locator("#component-probe")).toContainText("groups");
   const entries = await page.coverage.stopJSCoverage();
   const misses = [];
+  let jsxFunctionsTotal = 0;
+  let jsxFunctionsHit = 0;
+  let jsxBytesTotal = 0;
+  let jsxBytesHit = 0;
   for (const file of readdirSync("src", { recursive: true }).filter(f => f.endsWith(".jsx"))) {
     const modules = entries.filter(e => new URL(e.url).pathname === "/src/" + file);
     const hits = new Set(modules.flatMap(m => m.functions.filter(f => f.ranges[0].count > 0).map(f => f.functionName)));
+    let fileBytesTotal = 0;
+    let fileBytesHit = 0;
+    for (const mod of modules) {
+      const fns = mod.functions.filter(f => f.functionName && !f.functionName.startsWith("$Refresh"));
+      jsxFunctionsTotal += fns.length;
+      jsxFunctionsHit += fns.filter(f => f.ranges.some(r => r.count > 0)).length;
+      const len = mod.source?.length || 0;
+      if (len > 0) {
+        const mask = new Uint8Array(len);
+        for (const fn of mod.functions) {
+          for (const range of fn.ranges) {
+            const start = Math.max(0, range.startOffset);
+            const end = Math.min(len, range.endOffset);
+            mask.fill(range.count > 0 ? 1 : 0, start, end);
+          }
+        }
+        let hit = 0;
+        for (let i = 0; i < len; i += 1) hit += mask[i];
+        fileBytesTotal += len;
+        fileBytesHit += hit;
+      }
+    }
+    jsxBytesTotal += fileBytesTotal;
+    jsxBytesHit += fileBytesHit;
     const body = parse(readFileSync("src/" + file, "utf8"), { sourceType: "module", plugins: ["jsx"] }).program.body;
     const names = body.filter(n => n.type.startsWith("Export") && n.declaration).map(n => {
       const d = n.declaration;
@@ -115,11 +143,36 @@ try {
     });
     if (!modules.length) misses.push(file);
     for (const name of names) if (!hits.has(name)) misses.push(file + "#" + name);
-    report[file] = { names, executed: names.filter(n => hits.has(n)) };
+    report[file] = {
+      names,
+      executed: names.filter(n => hits.has(n)),
+      byteCoveragePct: fileBytesTotal ? +((100 * fileBytesHit) / fileBytesTotal).toFixed(1) : 100,
+    };
   }
-  console.log(JSON.stringify({ report, misses, errors }, null, 2));
+  const jsxFunctionCoveragePct = jsxFunctionsTotal ? +((100 * jsxFunctionsHit) / jsxFunctionsTotal).toFixed(2) : 100;
+  const jsxByteCoveragePct = jsxBytesTotal ? +((100 * jsxBytesHit) / jsxBytesTotal).toFixed(2) : 100;
+  const minJsxByteCoverage = Number(process.env.MSV_MIN_JSX_BYTES ?? 60);
+  console.log(JSON.stringify({
+    summary: {
+      jsxFiles: Object.keys(report).length,
+      jsxFunctionsHit,
+      jsxFunctionsTotal,
+      jsxFunctionCoveragePct,
+      jsxBytesHit,
+      jsxBytesTotal,
+      jsxByteCoveragePct,
+      minJsxByteCoverage,
+    },
+    report,
+    misses,
+    errors,
+  }, null, 2));
   assert.deepEqual(errors, []);
   assert.deepEqual(misses, []);
+  assert.ok(
+    jsxByteCoveragePct >= minJsxByteCoverage,
+    `JSX byte coverage ${jsxByteCoveragePct}% < ${minJsxByteCoverage}%`,
+  );
 } finally {
   await browser.close();
   await server?.close();

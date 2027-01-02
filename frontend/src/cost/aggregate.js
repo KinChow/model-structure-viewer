@@ -77,10 +77,21 @@ export function aggregateModelMemory({ graph, config, parameterCount, logicalPar
     }
   } else {
     const ledger = graphWeightLedger(graph);
-    weightBytes = hasWeightOverride ? ledger.withMtp.elements * weightBytesPerParameter
-      : quantCapacityBytes(graph, quant, config);
-    weightSource = hasWeightOverride ? "what-if"
-      : (ledger.shapedBytes > 0 || ledger.withMtp.bytes > 0) ? (quant ? "derived-quantized" : "node") : "empty";
+    if (hasWeightOverride) {
+      weightBytes = ledger.withMtp.elements * weightBytesPerParameter;
+      weightSource = "what-if";
+    } else {
+      const quantResult = quantCapacityResult(graph, quant, config);
+      if (quantResult.incomplete) {
+        weightBytes = null;
+        weightSource = "unknown";
+      } else {
+        weightBytes = quantResult.bytes;
+        weightSource = (ledger.shapedBytes > 0 || ledger.withMtp.bytes > 0)
+          ? (quant ? "derived-quantized" : "node")
+          : "empty";
+      }
+    }
   }
   const memory = memoryBreakdown({
     weightBytes, graph, batch, tokens: sequence, kvBytes, frameworkProfile, config, speculative,
@@ -191,10 +202,14 @@ function summarizeMacsSources(nodes) {
  *（M2.7 实测 lm_head/gate 排除后出现 -150,048 的反常下降，2026-09-09 修正）。
  * 无图 → 0，不编造闭式（原则 §3.8）。
  */
-function quantCapacityBytes(graph, quant, config) {
+function quantCapacityResult(graph, quant, config) {
   const scalarBytes = config?.quantizationBytesPerParameter || 2;
   const fallbackBytes = !quant && scalarBytes !== 2 ? scalarBytes : 2;
-  return graphWeightLedger(graph, { fallbackBytes, quant }).withMtp.bytes;
+  const ledger = graphWeightLedger(graph, { fallbackBytes, quant });
+  return {
+    bytes: ledger.withMtp.bytes,
+    incomplete: Boolean(quant && ledger.quantEstimateIncomplete),
+  };
 }
 
 // Keep the checkpoint total authoritative. Matrix declarations determine

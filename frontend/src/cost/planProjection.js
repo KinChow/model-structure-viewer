@@ -1,8 +1,8 @@
 // Per-card and per-stage TP/PP/EP/DP resource projection with cached weight-ledger
 // projections and sparse stage-scope scanning.
-import { graphChildren, graphNodeAt, graphSupportsForwardAnalysis } from "../structure/graph/selectors.js";
+import { graphSupportsForwardAnalysis } from "../structure/graph/selectors.js";
 import { graphWeightLedger } from "./memory.js";
-import { childResidentRepeat, graphNodeToNode, isDiagnosticNode, walkStructure } from "./traverse.js";
+import { childResidentRepeat, isDiagnosticNode, walkStructure } from "./traverse.js";
 import { LAYER_INDEX_RE } from "../shared/modulePath.js";
 import { declaredWeightBytesPerCard, expertShardDivisor, resolveFrameworkPlan } from "./sharding.js";
 import { normalizeParallelPlan } from "./parallelPlan.js";
@@ -40,7 +40,7 @@ export function kvBytesPerCard(totalKvBytes, config = {}, plan = {}) {
     ? 1
     : Math.min(tp, config.kvHeads || config.attentionHeads || 1);
   const keepRatio = checked.plan.kvKeepRatio ?? 1;
-  const bytes = typeof totalKvBytes === "number" && Number.isFinite(totalKvBytes)
+  const bytes = typeof totalKvBytes === "number" && Number.isFinite(totalKvBytes) && totalKvBytes >= 0
     ? (totalKvBytes / shardFactor) * keepRatio
     : null;
   return { bytes, shardFactor, keepRatio, errors: [] };
@@ -51,7 +51,7 @@ export function stateBytesPerCard(totalStateBytes, config = {}, plan = {}) {
   const checked = validatePlan(plan, config);
   if (!checked.ok) return { bytes: null, shardFactor: null, errors: checked.errors };
   const shardFactor = checked.plan.attnMode === "dp" ? 1 : checked.plan.tp;
-  const bytes = typeof totalStateBytes === "number" && Number.isFinite(totalStateBytes)
+  const bytes = typeof totalStateBytes === "number" && Number.isFinite(totalStateBytes) && totalStateBytes >= 0
     ? totalStateBytes / shardFactor
     : null;
   return { bytes, shardFactor, errors: [] };
@@ -190,57 +190,65 @@ function weightStagesForPlan(graph, targetWeightBytes, layerCount, plan, quant =
     expertWeightBytes: 0, expertCount: null,
   }));
 
-  function accountNode(node, ownBytes, inheritedRepeat, inheritedLayerSpan, children, visitChild) {
-    if (isDiagnosticNode(node) || node?.attributes?.weight_resident === false) return;
-    const nodeForScope = children.length ? { ...node, children } : node;
-    const path = String(node?.id || "").toLowerCase();
-    const ownLayerSpan = layerSpanForNode(nodeForScope);
-    const layerSpan = ownLayerSpan || inheritedLayerSpan;
-    const rawWeight = ownBytes * inheritedRepeat * weightScale;
-    const projected = rawWeight === 0 ? 0 : weightBytesPerCard(rawWeight, node, plan).bytes;
-    const epGroups = Array.isArray(node?.attributes?.weightMatrices)
-      ? node.attributes.weightMatrices.filter((group) => group.class === "ep")
-      : [];
-    const isExpert = epGroups.length > 0;
-    const declaredCount = isExpert
-      ? Math.max(...epGroups.map((group) => group.count ?? 1))
-      : null;
-    if (layerSpan && layerCount) {
-      for (const { stage: stageIdx, overlap } of stageOverlapsForSpan(layerSpan, layerCount, pp)) {
-        const stage = stages[stageIdx];
-        stage.weightBytes += projected * overlap;
-        if (isExpert) {
-          stage.expertWeightBytes += rawWeight * overlap;
-          if (declaredCount) stage.expertCount = declaredCount;
+  if (graph?.nodes?.length) {
+    walkStructure(graph, ({ node, path: nodeId, diagnostic, parentContext }) => {
+      if (diagnostic || isDiagnosticNode(node) || node?.attributes?.weight_resident === false) {
+        return { skip: true, repeat: 0, layerSpan: null };
+      }
+      if (parentContext?.skip) return parentContext;
+      const inheritedRepeat = parentContext ? parentContext.repeat : 1;
+      const inheritedLayerSpan = parentContext ? parentContext.layerSpan : null;
+      const path = String(node?.id || "").toLowerCase();
+      const ownLayerSpan = layerSpanForNode(node);
+      const layerSpan = ownLayerSpan || inheritedLayerSpan;
+      const ownBytes = weights.byPath.get(nodeId) ?? 0;
+      const epGroups = Array.isArray(node?.attributes?.weightMatrices)
+        ? node.attributes.weightMatrices.filter((group) => group.class === "ep")
+        : [];
+      const isExpert = epGroups.length > 0;
+      const declaredCount = isExpert
+        ? Math.max(...epGroups.map((group) => group.count ?? 1))
+        : null;
+      const foldedSpans = weights.byPathSpans?.get(nodeId);
+      if (foldedSpans && layerSpan && layerCount) {
+        for (const span of foldedSpans) {
+          const rawPerLayer = span.bytesPerLayer * weightScale;
+          const projectedPerLayer = rawPerLayer === 0 ? 0 : weightBytesPerCard(rawPerLayer, node, plan).bytes;
+          for (const { stage: stageIdx, overlap } of stageOverlapsForSpan(span, layerCount, pp)) {
+            const stage = stages[stageIdx];
+            stage.weightBytes += projectedPerLayer * overlap;
+            if (isExpert) {
+              stage.expertWeightBytes += rawPerLayer * overlap;
+              if (declaredCount) stage.expertCount = declaredCount;
+            }
+          }
+        }
+      } else {
+        const rawWeight = ownBytes * inheritedRepeat * weightScale;
+        const projected = rawWeight === 0 ? 0 : weightBytesPerCard(rawWeight, node, plan).bytes;
+        if (layerSpan && layerCount) {
+          for (const { stage: stageIdx, overlap } of stageOverlapsForSpan(layerSpan, layerCount, pp)) {
+            const stage = stages[stageIdx];
+            stage.weightBytes += projected * overlap;
+            if (isExpert) {
+              stage.expertWeightBytes += rawWeight * overlap;
+              if (declaredCount) stage.expertCount = declaredCount;
+            }
+          }
+        } else {
+          const stage = stageIndexForNonLayerPath(path, pp);
+          stages[stage].weightBytes += projected;
+          if (isExpert) {
+            stages[stage].expertWeightBytes += rawWeight;
+            if (declaredCount) stages[stage].expertCount = declaredCount;
+          }
         }
       }
-    } else {
-      const stage = stageIndexForNonLayerPath(path, pp);
-      stages[stage].weightBytes += projected;
-      if (isExpert) {
-        stages[stage].expertWeightBytes += rawWeight;
-        if (declaredCount) stages[stage].expertCount = declaredCount;
-      }
-    }
-    const layerRepeatHandled = Boolean(ownLayerSpan);
-    const childMultiplier = childResidentRepeat(nodeForScope, inheritedRepeat, { repeatHandled: layerRepeatHandled });
-    children.forEach((_, index) => visitChild(index, childMultiplier, layerSpan));
+      const layerRepeatHandled = Boolean(ownLayerSpan);
+      const childMultiplier = childResidentRepeat(node, inheritedRepeat, { repeatHandled: layerRepeatHandled });
+      return { skip: false, repeat: childMultiplier, layerSpan };
+    });
   }
-
-  function visitGraph(graphValue) {
-    function visitNode(nodeId, inheritedRepeat = 1, inheritedLayerSpan = null) {
-      const graphNode = graphNodeAt(graphValue, nodeId);
-      if (!graphNode) return;
-      const node = graphNodeToNode(graphNode);
-      const children = graphChildren(graphValue, nodeId);
-      const childNodes = children.map(graphNodeToNode);
-      accountNode(node, weights.byPath.get(nodeId) ?? 0, inheritedRepeat, inheritedLayerSpan, childNodes, (index, multiplier, layerSpan) => {
-        visitNode(children[index].id, multiplier, layerSpan);
-      });
-    }
-    visitNode(graphValue.root_id || graphValue.nodes.find((node) => node.parent_id == null)?.id || "root");
-  }
-  if (graph?.nodes?.length) visitGraph(graph);
   return remember(stages);
 }
 
@@ -318,21 +326,25 @@ export function projectPlan({ graph, accounting, weightBytes = 0, kvBytes = 0, s
         if (!(share > 0)) continue;
         const stage = projection.stages[stageIndex];
         if (!stage) continue;
+        const poolKv = pool.kvBytes != null && Number.isFinite(pool.kvBytes) && pool.kvBytes >= 0 ? pool.kvBytes : null;
+        const poolBounded = pool.boundedKvBytes != null && Number.isFinite(pool.boundedKvBytes) && pool.boundedKvBytes >= 0 ? pool.boundedKvBytes : null;
+        const poolState = pool.stateBytes != null && Number.isFinite(pool.stateBytes) && pool.stateBytes >= 0 ? pool.stateBytes : null;
+        const poolSpecState = pool.speculativeStateBytes != null && Number.isFinite(pool.speculativeStateBytes) && pool.speculativeStateBytes >= 0 ? pool.speculativeStateBytes : null;
         stage.kvBytes = addNullable(
           stage.kvBytes,
-          pool.kvBytes == null || kv.shardFactor == null ? null : (pool.kvBytes * share / kv.shardFactor) * kv.keepRatio,
+          poolKv == null || kv.shardFactor == null ? null : (poolKv * share / kv.shardFactor) * kv.keepRatio,
         );
         stage.boundedKvBytes = addNullable(
           stage.boundedKvBytes,
-          pool.boundedKvBytes == null || kv.shardFactor == null ? null : (pool.boundedKvBytes * share / kv.shardFactor) * kv.keepRatio,
+          poolBounded == null || kv.shardFactor == null ? null : (poolBounded * share / kv.shardFactor) * kv.keepRatio,
         );
         stage.stateBytes = addNullable(
           stage.stateBytes,
-          pool.stateBytes == null || state.shardFactor == null ? null : pool.stateBytes * share / state.shardFactor,
+          poolState == null || state.shardFactor == null ? null : poolState * share / state.shardFactor,
         );
         stage.speculativeStateBytes = addNullable(
           stage.speculativeStateBytes,
-          pool.speculativeStateBytes == null || state.shardFactor == null ? null : pool.speculativeStateBytes * share / state.shardFactor,
+          poolSpecState == null || state.shardFactor == null ? null : poolSpecState * share / state.shardFactor,
         );
       }
     }
@@ -342,9 +354,10 @@ export function projectPlan({ graph, accounting, weightBytes = 0, kvBytes = 0, s
         if (!(share > 0)) continue;
         const stage = projection.stages[stageIndex];
         if (!stage) continue;
+        const bufBytes = buffer.bytes != null && Number.isFinite(buffer.bytes) && buffer.bytes >= 0 ? buffer.bytes : null;
         stage.bufferBytes = addNullable(
           stage.bufferBytes,
-          buffer.bytes == null ? null : buffer.bytes * share,
+          bufBytes == null ? null : bufBytes * share,
         );
       }
     }

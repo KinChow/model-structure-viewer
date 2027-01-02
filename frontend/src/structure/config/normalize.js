@@ -1,5 +1,6 @@
 // normalize.js —— config 字段归一层（§4.7：只供数，方案决定权归组网）。
 // 按关注点拆分为纯领域归一层：vision / attention / moe&special，本文件做核心维度编排。
+import { parseQuantizationSpec } from "../../shared/quantization.js";
 import { normalizeAttentionFields } from "./normalizeAttention.js";
 import { normalizeMoeAndSpecialFields } from "./normalizeMoe.js";
 import { normalizeVisionFields } from "./normalizeVision.js";
@@ -22,17 +23,14 @@ const CONTEXT_KEYS = ["max_position_embeddings", "seq_length", "max_sequence_len
 function quantizationEstimate(config, textConfig) {
   const quantization = config?.quantization_config || textConfig?.quantization_config;
   if (!quantization || typeof quantization !== "object") return {};
-  const method = String(quantization.quant_method || quantization.format || "").toLowerCase();
-  const group = Object.values(quantization.config_groups || {})[0];
-  const weights = group?.weights || {};
-  const bits = firstNumber(quantization, ["bits", "num_bits"])
-    ?? firstNumber(weights, ["num_bits"])
-    ?? (method.includes("fp8") || method === "fp8" ? 8 : undefined);
-  if (!bits || bits <= 0) return { quantizationMethod: method || "configured", quantizationBytesPerParameter: undefined };
+  const spec = parseQuantizationSpec(quantization);
+  if (!spec.valid || !spec.bits || spec.bits <= 0) {
+    return { quantizationMethod: spec.method || "configured", quantizationBytesPerParameter: undefined };
+  }
   return {
-    quantizationMethod: method || "configured",
-    quantizationBits: bits,
-    quantizationBytesPerParameter: bits / 8,
+    quantizationMethod: spec.method || "configured",
+    quantizationBits: spec.bits,
+    quantizationBytesPerParameter: spec.bits / 8,
   };
 }
 

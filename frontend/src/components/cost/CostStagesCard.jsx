@@ -60,7 +60,7 @@ export default function CostStagesCard({
                   ? `${formatBytes(stage.weightBytes)} (${english ? "avg" : "均"} / ${english ? "peak" : "最重卡"} ${formatBytes(stage.weightWorstBytes)})`
                   : formatBytes(stage.weightBytes),
                 kv: formatBytes(stage.kvBytes),
-                state: formatBytes(stage.stateBytes || 0),
+                state: formatBytes(stage.stateBytes),
                 scratch: stage.speculativeStateBytes > 0
                   ? ` · ${t(language, "cost.speculativeScratch")} ${formatBytes(stage.speculativeStateBytes)}`
                   : "",
@@ -110,7 +110,10 @@ export default function CostStagesCard({
           <b>{t(language, "cost.pdTransfer")}</b>
           <span>
             {formatBytes(pd.aggregateBytes)} total ·{" "}
-            {formatBytes(pd.peakDecodeRankTotalBytes ?? ((pd.perDecodeRankBytes ?? 0) + (pd.perDecodeRankStateBytes || 0)))}{" "}
+            {formatBytes(
+              pd.peakDecodeRankTotalBytes
+              ?? (pd.perDecodeRankBytes == null ? null : pd.perDecodeRankBytes + (pd.perDecodeRankStateBytes || 0)),
+            )}{" "}
             {t(language, "cost.pdPeakRank")}
             {pd.stages?.length > 1 && pd.bottleneckStage != null
               ? ` (${t(language, "cost.pdBottleneckStage", { stage: pd.bottleneckStage })})`

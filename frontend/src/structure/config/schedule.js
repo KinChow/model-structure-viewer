@@ -70,8 +70,42 @@ function parseIndexTopkPatternToken(token) {
   return null;
 }
 
+function parseBinaryFlag(value) {
+  if (value === 1 || value === true) return 1;
+  if (value === 0 || value === false) return 0;
+  return null;
+}
+
 function isBinaryFlag(value) {
-  return value === 0 || value === 1 || typeof value === "boolean";
+  return parseBinaryFlag(value) !== null;
+}
+
+function resolveLinearAttnLayerBase(kda, full, dsa, layers) {
+  const all = [...kda, ...full, ...dsa];
+  if (all.length === 0) return { ok: true, indexBase: 1, minIdx: 1, maxIdx: layers };
+  const hasZero = all.includes(0);
+  const hasLayers = all.includes(layers);
+  if (hasZero && hasLayers) {
+    return {
+      ok: false,
+      indexBase: null,
+      badValue: 0,
+      message: `Ambiguous attention layer indices: both 0 and ${layers} are present`,
+    };
+  }
+  const indexBase = hasZero ? 0 : 1;
+  const minIdx = indexBase;
+  const maxIdx = indexBase === 0 ? layers - 1 : layers;
+  const badLayer = all.find((n) => !Number.isSafeInteger(n) || n < minIdx || n > maxIdx);
+  if (badLayer !== undefined) {
+    return {
+      ok: false,
+      indexBase: null,
+      badValue: badLayer,
+      message: `Attention layer index ${badLayer} out of range [${minIdx}, ${maxIdx}]`,
+    };
+  }
+  return { ok: true, indexBase, minIdx, maxIdx };
 }
 
 function explicitLayerSchedule(config, layers) {
@@ -114,13 +148,19 @@ function dsaIndexerSchedule(config, layers) {
       parseIndexTopkPatternToken(pattern[index] ?? "F") ?? "compute");
   }
   const dsaConfig = typeof config?.dsa_config === "object" && config.dsa_config ? config.dsa_config : null;
-  const dsaLayers = Array.isArray(dsaConfig?.dsa_layers) ? new Set(dsaConfig.dsa_layers) : null;
+  const dsaLayersList = Array.isArray(dsaConfig?.dsa_layers) ? dsaConfig.dsa_layers : [];
+  const dsaLayers = dsaLayersList.length > 0 ? new Set(dsaLayersList) : null;
+  const linearCfg = typeof config?.linear_attn_config === "object" && config.linear_attn_config ? config.linear_attn_config : null;
+  const kdaList = Array.isArray(linearCfg?.kda_layers) ? linearCfg.kda_layers : [];
+  const fullList = Array.isArray(linearCfg?.full_attn_layers) ? linearCfg.full_attn_layers : [];
+  const baseInfo = layers ? resolveLinearAttnLayerBase(kdaList, fullList, dsaLayersList, layers) : { ok: true, indexBase: 1 };
+  const indexBase = baseInfo.ok ? baseInfo.indexBase : 1;
   const frequency = firstNumber(config, ["index_topk_freq"]) ?? firstNumber(dsaConfig, ["index_topk_freq"]) ?? 1;
   const offset = firstNumber(config, ["index_skip_topk_offset"]) ?? firstNumber(dsaConfig, ["index_skip_topk_offset"]) ?? 2;
   if (dsaLayers && dsaLayers.size > 0 && layers) {
     let rank = 0;
     return Array.from({ length: layers }, (_, index) => {
-      if (!dsaLayers.has(index + 1)) return null;
+      if (!dsaLayers.has(index + indexBase)) return null;
       const mode = Math.max(rank - offset + 1, 0) % frequency === 0 ? "compute" : "reuse";
       rank += 1;
       return mode;
@@ -143,7 +183,7 @@ function explicitAttentionSchedule(config, layers) {
   const hasLayerGroupSize = Array.isArray(config?.layer_group_size) && config.layer_group_size.length > 0;
   if (hasLayerGroupSize) {
     const useSparse = firstNumber(config, ["index_topk"]) != null && firstNumber(config, ["kv_lora_rank"]) != null;
-    return config.layer_group_size.map((flag) => (flag === 1 ? "linear" : (useSparse ? "qsa" : "mla")));
+    return config.layer_group_size.map((flag) => (parseBinaryFlag(flag) === 1 ? "linear" : (useSparse ? "qsa" : "mla")));
   }
   if (firstNumber(config, ["index_topk"]) != null
     && firstNumber(config, ["kv_lora_rank"]) != null
@@ -161,16 +201,21 @@ function explicitAttentionSchedule(config, layers) {
   }
   const linearConfig = config?.linear_attn_config;
   if (linearConfig && layers) {
-    const full = new Set(Array.isArray(linearConfig.full_attn_layers) ? linearConfig.full_attn_layers : []);
-    const linear = new Set(Array.isArray(linearConfig.kda_layers) ? linearConfig.kda_layers : []);
-    const dsa = new Set(Array.isArray(config?.dsa_config?.dsa_layers) ? config.dsa_config.dsa_layers : []);
+    const fullList = Array.isArray(linearConfig.full_attn_layers) ? linearConfig.full_attn_layers : [];
+    const linearList = Array.isArray(linearConfig.kda_layers) ? linearConfig.kda_layers : [];
+    const dsaList = Array.isArray(config?.dsa_config?.dsa_layers) ? config.dsa_config.dsa_layers : [];
+    const full = new Set(fullList);
+    const linear = new Set(linearList);
+    const dsa = new Set(dsaList);
+    const baseInfo = resolveLinearAttnLayerBase(linearList, fullList, dsaList, layers);
+    const indexBase = baseInfo.ok ? baseInfo.indexBase : 1;
     for (const layerNumber of dsa) {
       if (linear.has(layerNumber)) {
         throw new Error(`Invalid hybrid attention schedule: layer ${layerNumber} appears in both kda_layers and dsa_layers`);
       }
     }
     return Array.from({ length: layers }, (_, index) => {
-      const layerNumber = index + 1;
+      const layerNumber = index + indexBase;
       if (linear.has(layerNumber)) return "linear";
       if (dsa.has(layerNumber)) return "qsa";
       if (full.has(layerNumber)) return "mla";
@@ -337,14 +382,19 @@ export function validateLayerSchedules(normalized) {
     const kda = Array.isArray(linearCfg.value.kda_layers) ? linearCfg.value.kda_layers : [];
     const full = Array.isArray(linearCfg.value.full_attn_layers) ? linearCfg.value.full_attn_layers : [];
     const dsa = Array.isArray(dsaCfg.value?.dsa_layers) ? dsaCfg.value.dsa_layers : [];
-    const allIndices = [...kda, ...full, ...dsa];
-    if (allIndices.length > 0) {
-      const zeroBased = allIndices.includes(0);
-      const minIdx = zeroBased ? 0 : 1;
-      const maxIdx = zeroBased ? layers - 1 : layers;
-      const badLayer = allIndices.find((n) => !Number.isSafeInteger(n) || n < minIdx || n > maxIdx);
-      if (badLayer !== undefined) {
-        pushIssue("linear_attn_config", badLayer, `Attention layer index ${badLayer} out of range [${minIdx}, ${maxIdx}]`);
+    const baseInfo = resolveLinearAttnLayerBase(kda, full, dsa, layers);
+    if (!baseInfo.ok) {
+      pushIssue("linear_attn_config", baseInfo.badValue, baseInfo.message);
+    } else if (!layerTypes.present && (kda.length + full.length + dsa.length) > 0) {
+      const covered = new Set([...kda, ...full, ...dsa]);
+      const hasZero = covered.has(0);
+      const hasLayers = covered.has(layers);
+      if (!hasZero && !hasLayers && covered.size < layers) {
+        pushIssue(
+          "linear_attn_config",
+          `covered=${covered.size}/${layers}`,
+          `Attention layer indices have ambiguous index base and cover only ${covered.size} of ${layers} layers`,
+        );
       }
     }
     const kdaSet = new Set(kda);
@@ -458,7 +508,7 @@ export function indexerScheduleOf(config) {
     return compressRatios.map((value) => (Number(value) < 0 ? "compute" : null));
   }
   if (Array.isArray(text?.layer_group_size) && text.layer_group_size.length > 0) {
-    return text.layer_group_size.map((flag) => (flag === 0 ? "compute" : null));
+    return text.layer_group_size.map((flag) => (parseBinaryFlag(flag) === 0 ? "compute" : null));
   }
   if (Array.isArray(text?.layer_types) && text.layer_types.some((t) => String(t).toLowerCase().includes("sliding"))) {
     return text.layer_types.map((t) => (String(t).toLowerCase().includes("sliding") ? null : "compute"));

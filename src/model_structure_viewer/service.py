@@ -45,6 +45,24 @@ def _build_or_join_cached(
     return _CACHE.build_or_join(cache_key, builder)
 
 
+def _build_structure_cached(
+    payload: StructureRequest,
+    base_settings: AppSettings,
+) -> tuple[ModelStructure | None, bytes]:
+    """Resolve ``payload``, compute its cache key, and build or join the cached result."""
+    request_settings, resolved = _resolve_request(payload, base_settings)
+    cache_key = _structure_cache_key(payload, request_settings, resolved)
+    return _build_or_join_cached(
+        cache_key,
+        lambda: _build_layered_structure(
+            resolved.config,
+            source=resolved.source,
+            detail_level=payload.detail_level,
+            local_dir=resolved.local_dir,
+        ),
+    )
+
+
 def build_structure_response(
     payload: StructureRequest,
     base_settings: AppSettings,
@@ -55,17 +73,7 @@ def build_structure_response(
     command. Lives outside ``api`` so the CLI does not have to import the
     FastAPI app (which would trigger CORS / static-mount setup).
     """
-    request_settings, resolved = _resolve_request(payload, base_settings)
-    cache_key = _structure_cache_key(payload, request_settings, resolved)
-    structure, json_bytes = _build_or_join_cached(
-        cache_key,
-        lambda: _build_layered_structure(
-            resolved.config,
-            source=resolved.source,
-            detail_level=payload.detail_level,
-            local_dir=resolved.local_dir,
-        ),
-    )
+    structure, json_bytes = _build_structure_cached(payload, base_settings)
     if structure is not None:
         return structure
     return ModelStructure.model_validate_json(json_bytes)
@@ -81,17 +89,7 @@ def build_structure_json_response(
     or re-serializing large ModelStructure trees, while concurrent misses on the
     same key share a single worker build.
     """
-    request_settings, resolved = _resolve_request(payload, base_settings)
-    cache_key = _structure_cache_key(payload, request_settings, resolved)
-    _, json_bytes = _build_or_join_cached(
-        cache_key,
-        lambda: _build_layered_structure(
-            resolved.config,
-            source=resolved.source,
-            detail_level=payload.detail_level,
-            local_dir=resolved.local_dir,
-        ),
-    )
+    _, json_bytes = _build_structure_cached(payload, base_settings)
     return json_bytes
 
 

@@ -31,6 +31,129 @@ export function quantizationConfigOf(config) {
     ?? null;
 }
 
+function isStrictInt(value) {
+  return typeof value === "number" && Number.isSafeInteger(value);
+}
+
+function quantIssue(field, value, message) {
+  return {
+    code: "invalid-config-dimension",
+    field,
+    params: { field, value: String(value) },
+    message,
+  };
+}
+
+const parsedQuantCache = new WeakMap();
+
+/**
+ * Single-source parser and validator for quantization_config shared by config
+ * normalization, config validation, header unpacking, and per-matrix byte billing.
+ * Rejects non-integer strings, out-of-range bit widths/group sizes, and
+ * conflicting aliases (e.g. bits vs num_bits) so validation and billing never diverge.
+ */
+export function parseQuantizationSpec(quant) {
+  if (!quant || typeof quant !== "object") {
+    return {
+      present: false,
+      valid: true,
+      supported: false,
+      method: "",
+      bits: null,
+      groupSize: null,
+      weightBlockSize: null,
+      scaleFmt: null,
+      expertDtype: null,
+      issues: [],
+      invalidFields: [],
+    };
+  }
+  const cached = parsedQuantCache.get(quant);
+  if (cached) return cached;
+
+  const issues = [];
+  const invalidFields = [];
+  const addIssue = (field, raw, message) => {
+    invalidFields.push(field);
+    issues.push(quantIssue(field, raw, message));
+  };
+
+  const method = String(quant.quant_method || quant.format || "").trim().toLowerCase();
+  const explicitMethod = String(quant.quant_method || "").trim().toLowerCase();
+  const effectiveMethod = explicitMethod || method;
+  const supported = SUPPORTED_QUANT_METHODS.has(effectiveMethod);
+
+  const checkBits = (field, raw) => {
+    if (raw === undefined || raw === null) return null;
+    if (!isStrictInt(raw) || raw < 1 || raw > 32) {
+      addIssue(field, raw, `Quantization ${field} must be an integer in [1, 32], got ${raw}`);
+      return null;
+    }
+    return raw;
+  };
+  const checkGroupSize = (field, raw, { allowPerChannel = false } = {}) => {
+    if (raw === undefined || raw === null) return null;
+    if (!(isStrictInt(raw) && (raw > 0 || (allowPerChannel && raw === -1)))) {
+      addIssue(field, raw, `Quantization ${field} must be a positive integer, got ${raw}`);
+      return null;
+    }
+    return raw;
+  };
+  const checkBlockSize = (field, raw) => {
+    if (raw === undefined || raw === null) return null;
+    if (!Array.isArray(raw) || raw.length !== 2 || !raw.every((d) => isStrictInt(d) && d > 0)) {
+      addIssue(field, JSON.stringify(raw), `Quantization ${field} must be [positiveInt, positiveInt]`);
+      return null;
+    }
+    return [raw[0], raw[1]];
+  };
+
+  const isGptq = effectiveMethod === "gptq";
+  const rawBits = checkBits("quantization_config.bits", quant.bits);
+  const rawNumBits = checkBits("quantization_config.num_bits", quant.num_bits);
+  if (rawBits != null && rawNumBits != null && rawBits !== rawNumBits) {
+    addIssue(
+      "quantization_config.bits",
+      `bits=${rawBits},num_bits=${rawNumBits}`,
+      `Conflicting quantization bit widths: bits=${rawBits} vs num_bits=${rawNumBits}`,
+    );
+  }
+  const groupSize = checkGroupSize("quantization_config.group_size", quant.group_size, { allowPerChannel: isGptq });
+  const weightBlockSize = checkBlockSize("quantization_config.weight_block_size", quant.weight_block_size);
+
+  const groups = collectCompressedTensorGroups(quant);
+  let firstGroupBits = null;
+  for (const group of groups) {
+    const weights = group.weights || {};
+    const groupBits = checkBits(`quantization_config.${group.key}.num_bits`, weights.num_bits);
+    if (firstGroupBits == null && groupBits != null) firstGroupBits = groupBits;
+    checkGroupSize(`quantization_config.${group.key}.group_size`, weights.group_size);
+    checkBlockSize(`quantization_config.${group.key}.block_structure`, weights.block_structure);
+  }
+
+  let bits = rawBits ?? rawNumBits ?? firstGroupBits;
+  if (bits == null && issues.length === 0) {
+    if (isGptq) bits = 4;
+    else if (effectiveMethod.includes("fp8")) bits = 8;
+  }
+
+  const spec = {
+    present: true,
+    valid: issues.length === 0,
+    supported,
+    method: effectiveMethod,
+    bits: issues.length === 0 ? bits : null,
+    groupSize: issues.length === 0 ? (groupSize ?? (isGptq ? 128 : null)) : null,
+    weightBlockSize: issues.length === 0 ? weightBlockSize : null,
+    scaleFmt: typeof quant.scale_fmt === "string" ? quant.scale_fmt.toLowerCase() : null,
+    expertDtype: typeof quant.expert_dtype === "string" ? quant.expert_dtype.toLowerCase() : null,
+    issues,
+    invalidFields,
+  };
+  parsedQuantCache.set(quant, spec);
+  return spec;
+}
+
 function simplifyRedundantWildcards(source) {
   // Strip redundant unanchored leading/trailing `.*` on single-line module paths
   // (only when there is no top-level alternation `|` that would change precedence).
@@ -142,18 +265,36 @@ function candidateMatchPaths(rawPath) {
 }
 
 const compiledQuantCache = new WeakMap();
+const LAYER_PATTERN_RE = /(?:\d|\\d|layers|decoder)/i;
+
+function patternListMayVaryByLayer(entries) {
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (typeof entry === "string" && LAYER_PATTERN_RE.test(entry)) return true;
+  }
+  return false;
+}
 
 function compiledQuantInfo(quant) {
   if (!quant || typeof quant !== "object") {
-    return { excludeMatcher: null, groups: [], packedFallback: { status: "unmatched", group: null } };
+    return {
+      excludeMatcher: null,
+      groups: [],
+      packedFallback: { status: "unmatched", group: null },
+      mayVaryByLayer: false,
+    };
   }
   const cached = compiledQuantCache.get(quant);
   if (cached) return cached;
   const excluded = quant.modules_to_not_convert ?? quant.ignore;
   const excludeMatcher = compilePathMatcher(excluded);
   const rawGroups = collectCompressedTensorGroups(quant);
+  let mayVaryByLayer = patternListMayVaryByLayer(excluded);
+  if (!mayVaryByLayer && quant.dynamic && typeof quant.dynamic === "object") {
+    mayVaryByLayer = patternListMayVaryByLayer(Object.keys(quant.dynamic));
+  }
   const groups = rawGroups.map((group) => {
     const targets = group.targets || [];
+    if (!mayVaryByLayer && patternListMayVaryByLayer(targets)) mayVaryByLayer = true;
     const specificTargets = [];
     let hasGeneric = targets.length === 0;
     for (const target of targets) {
@@ -173,9 +314,14 @@ function compiledQuantInfo(quant) {
   });
   const packedEntries = groups.filter((entry) => entry.isPacked).map((entry) => entry.group);
   const packedFallback = resolveUniqueGroup(packedEntries);
-  const info = { excludeMatcher, groups, packedFallback, resolvedByPath: new Map() };
+  const info = { excludeMatcher, groups, packedFallback, mayVaryByLayer, resolvedByPath: new Map() };
   compiledQuantCache.set(quant, info);
   return info;
+}
+
+/** Whether quantization exclusion/targeting rules can vary across physical layer indices. */
+export function quantMayVaryByLayer(quant) {
+  return Boolean(compiledQuantInfo(quant).mayVaryByLayer);
 }
 
 /** Whether `modulePath` is excluded by `modules_to_not_convert` or `ignore`. */
@@ -320,8 +466,10 @@ function isPackQuantizedGroup(group) {
 
 function packedWeightBits(quant) {
   if (!quant) return 4;
-  if (quant.quant_method === "gptq") return quant.bits || 4;
-  if (quant.quant_method === "compressed-tensors") {
+  const spec = parseQuantizationSpec(quant);
+  if (!spec.valid) return null;
+  if (spec.method === "gptq") return spec.bits;
+  if (spec.method === "compressed-tensors") {
     const groups = collectCompressedTensorGroups(quant);
     const packedGroups = groups.filter(isPackQuantizedGroup);
     const resolved = resolveUniqueGroup(packedGroups.length > 0 ? packedGroups : groups);
@@ -418,10 +566,12 @@ export function logicalParameterSummaryFromTensors(tensors, quant) {
     }
     return hasScaleOnly && total > 0 ? { total, logicalParameterCount } : null;
   }
-  const method = quant.quant_method;
-  if (!SUPPORTED_QUANT_METHODS.has(method)) return null;
+  const spec = parseQuantizationSpec(quant);
+  const method = spec.method;
+  if (!spec.valid || !SUPPORTED_QUANT_METHODS.has(method)) return null;
   const mixedNvfp4 = method === "mxfp8" && quant.moe_quant_algo === "NVFP4";
-  const gptqBits = method === "gptq" ? (quant.bits || 4) : 4;
+  const gptqBits = method === "gptq" ? spec.bits : 4;
+  if (method === "gptq" && (!isStrictInt(gptqBits) || gptqBits <= 0)) return null;
   const gptqFactor = 32 / gptqBits;
   const uniquePackedFallback = method === "compressed-tensors"
     ? compiledQuantInfo(quant).packedFallback

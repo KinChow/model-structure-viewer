@@ -6,6 +6,29 @@ function positiveNumber(value) {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
 }
 
+function isValidOptionalNonNegative(value) {
+  return value === undefined || (typeof value === "number" && Number.isFinite(value) && value >= 0);
+}
+
+const STAGE_MEMORY_COMPONENTS = [
+  "weightBytes",
+  "weightWorstBytes",
+  "kvBytes",
+  "boundedKvBytes",
+  "stateBytes",
+  "speculativeStateBytes",
+  "bufferBytes",
+];
+
+function hasInvalidStageMemoryComponent(stage) {
+  for (const key of STAGE_MEMORY_COMPONENTS) {
+    const value = stage[key];
+    if (value === undefined) continue;
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return true;
+  }
+  return false;
+}
+
 /** Combine two three-valued fit outcomes (confirmed false beats unknown). */
 export function combineThreeValuedFit(left, right) {
   if (left === false || right === false) return false;
@@ -21,7 +44,7 @@ export function ranksAvailable(plan) {
 
 /** Worst-rank per-card VRAM for a single projected stage (consistent with Fit & Max Context). */
 export function stagePeakVramBytes(stage) {
-  if (!stage) return null;
+  if (!stage || hasInvalidStageMemoryComponent(stage)) return null;
   if (stage.worstTotalBytes !== undefined) {
     return Number.isFinite(stage.worstTotalBytes) && stage.worstTotalBytes >= 0 ? stage.worstTotalBytes : null;
   }
@@ -72,13 +95,16 @@ export function maxContextForStages(stages = [], { capacityBytes, sequence = 1, 
   // Strictly distinguish "not applicable" (undefined) / known zero (0) from
   // explicitly unknown (null) on any memory component that contributes to headroom.
   const hasUnknownComponent = stages.some((stage) => (
-    stage.weightBytes == null
-    || stage.weightWorstBytes === null
+    !stage
+    || stage.weightBytes == null
     || stage.kvBytes == null
-    || stage.boundedKvBytes === null
-    || stage.stateBytes === null
-    || stage.speculativeStateBytes === null
-    || stage.bufferBytes === null
+    || !isValidOptionalNonNegative(stage.weightBytes)
+    || !isValidOptionalNonNegative(stage.weightWorstBytes)
+    || !isValidOptionalNonNegative(stage.kvBytes)
+    || !isValidOptionalNonNegative(stage.boundedKvBytes)
+    || !isValidOptionalNonNegative(stage.stateBytes)
+    || !isValidOptionalNonNegative(stage.speculativeStateBytes)
+    || !isValidOptionalNonNegative(stage.bufferBytes)
     || stage.placementUncertainty > 0
   ));
   if (hasUnknownComponent) return null;

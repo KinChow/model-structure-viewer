@@ -6,8 +6,12 @@ import EmptyState from "./EmptyState";
 import { PUBLIC_CHIPS } from "../cost/chips/public.js";
 import { collectFormulaLinks } from "../diagram/formulaLinks.js";
 import { boundFlips, COMPARISON_MODE, resolveComparisonScenario } from "../diagram/compare.js";
-import { buildNodeLens, classifyNodeLensForChip } from "../diagram/lens.js";
-import { buildCompareNodeLensOptions, buildNodeLensOptions, buildScenarioPaneLabel } from "./workspaceViewModel.js";
+import { buildNodeLensOptions, buildScenarioPaneLabel } from "./workspaceViewModel.js";
+import {
+  buildSvgExportOptions,
+  computeCompareLensResult,
+  diagramLabels,
+} from "./diagram/architectureTabModel.js";
 import { getChipCoverage } from "../cost/chips/coverage.js";
 import { DEFAULT_COMPARE_PLAN, DEFAULT_PLAN } from "../cost/defaults.js";
 import { DEFAULT_EFFICIENCY } from "../cost/efficiency.js";
@@ -176,27 +180,16 @@ function ArchitectureTab({
     }),
     [nodeLensOptions, load, plan, efficiency, frameworkProfile, assumptions, config, nodeCosts, phase, availableGpus],
   );
-  const compareLensResult = useMemo(() => {
-    if (!compareScenario) return null;
-    // Chip comparison shares identical model/plan/load: reuse primaryPreparedRows
-    // directly to skip duplicate per-card projection, aggregation, and comm walks.
-    if (comparisonMode === COMPARISON_MODE.CHIP && primaryPreparedRows?.ok) {
-      return classifyNodeLensForChip(primaryPreparedRows, compareScenario.chip, {
-        efficiency,
-        interNode: effectiveBaseLensOptions.interNode,
-        interNodeBandwidth: effectiveBaseLensOptions.interNodeBandwidth,
-        commLatencySeconds: effectiveBaseLensOptions.commLatencySeconds,
-      });
-    }
-    return buildNodeLens(
-      structure,
-      compareScenario.chip,
-      buildCompareNodeLensOptions(effectiveBaseLensOptions, compareScenario, {
-        basePlan: plan,
-        baseLensResult: nodeLensResult,
-      }),
-    );
-  }, [structure, comparisonMode, primaryPreparedRows, compareScenario, efficiency, effectiveBaseLensOptions, plan, nodeLensResult]);
+  const compareLensResult = useMemo(() => computeCompareLensResult({
+    structure,
+    comparisonMode,
+    primaryPreparedRows,
+    compareScenario,
+    efficiency,
+    effectiveBaseLensOptions,
+    plan,
+    nodeLensResult,
+  }), [structure, comparisonMode, primaryPreparedRows, compareScenario, efficiency, effectiveBaseLensOptions, plan, nodeLensResult]);
   const nodeLens = nodeLensResult?.nodes;
   const compareNodeLens = compareLensResult?.nodes || {};
   const flips = useMemo(
@@ -230,19 +223,20 @@ function ArchitectureTab({
     const theme = typeof document !== "undefined" && document.querySelector(".detail-page.theme-dark")
       ? "dark"
       : "light";
-    const status = downloadSvg(structure, sharedLayout.graph, {
-      title: structure?.summary?.model_family || structure?.summary?.model_type || "model",
-      scenarioLabel: label,
+    const status = downloadSvg(structure, sharedLayout.graph, buildSvgExportOptions({
+      structure,
+      label,
       theme,
       language,
-      nodeLens: paneNodeLens,
+      paneNodeLens,
       activeLenses,
-      comparisonPaths: compareActive ? flipPaths : undefined,
+      compareActive,
+      flipPaths,
       selectedPath,
       matchedPaths,
       searchActive,
       filenameSuffix,
-    });
+    }));
     setExportStatus(status);
     if (exportTimer.current) clearTimeout(exportTimer.current);
     exportTimer.current = setTimeout(() => setExportStatus(null), 2600);
@@ -372,37 +366,3 @@ function ArchitectureTab({
 }
 
 export default ArchitectureTab;
-
-function diagramLabels(language) {
-  return language === "en" ? {
-    architecture: "Architecture",
-    focus: "Focus canvas",
-    exitFocus: "Exit focus",
-    exportSvg: "SVG",
-    exportOk: "SVG exported",
-    exportEmpty: "Nothing to export",
-    exportFail: "Export failed",
-    expandAll: "Expand all",
-    collapseAll: "Collapse all",
-    openModule: "Open module detail",
-    closeModule: "Close module detail",
-    base: "Base",
-    chipComparison: "Chip comparison",
-    planComparison: "Plan comparison",
-  } : {
-    architecture: "架构",
-    focus: "专注画布",
-    exitFocus: "退出专注",
-    exportSvg: "SVG",
-    exportOk: "已导出 SVG",
-    exportEmpty: "无可导出内容",
-    exportFail: "导出失败",
-    expandAll: "展开全部",
-    collapseAll: "收起全部",
-    openModule: "打开模块详情",
-    closeModule: "退出模块详情",
-    base: "基准",
-    chipComparison: "芯片对比",
-    planComparison: "方案对比",
-  };
-}

@@ -223,3 +223,104 @@ def test_minimax_normalizer_already_populated_and_semantics_summary_and_cache_re
     )
     cache.put_entry("k1", struct)
     assert "k1" not in cache.entries
+
+
+def test_python_branch_edge_targets(tmp_path, monkeypatch):
+    from model_structure_viewer.resolve.local_cache import LocalModelCache, _is_model_config_path
+    from model_structure_viewer.resolve.remote_code import RemoteCodeFetcher
+    from model_structure_viewer.resolve.resolver import ModelSourceResolver
+    from model_structure_viewer.settings import AppSettings
+    from model_structure_viewer.structure.fold import collapse
+    from model_structure_viewer.structure.semantics import display_name
+    from model_structure_viewer.structure.repair.strategies.deepseek_import_compat import (
+        _uses_deepseek_remote_code,
+        DeepSeekTorchFxCompatPatch,
+    )
+    from model_structure_viewer.structure.repair.context import RepairContext
+    from model_structure_viewer.structure.repair.errors import IntrospectionFailureKind
+    from model_structure_viewer.verification.compare_structure import _frontend_declared_elements
+
+    # local_cache: root-level config.json skipped, excluded filenames, duplicate resolved path, _is_model_config_path safetensors/excluded part
+    (tmp_path / "config.json").write_text('{"model_type": "root_skip"}', encoding="utf-8")
+    (tmp_path / "org").mkdir()
+    (tmp_path / "org" / "m").mkdir()
+    (tmp_path / "org" / "m" / "config.json").write_text('{"model_type": "demo", "num_hidden_layers": 2, "hidden_size": 16}', encoding="utf-8")
+    (tmp_path / "org" / "m" / "bad.json").write_text("{not valid json", encoding="utf-8")
+    (tmp_path / "org" / "m" / "nonmodel.json").write_text('{"foo": "bar"}', encoding="utf-8")
+    cache = LocalModelCache(tmp_path)
+    listed = cache.list_local_models()
+    assert [e.model_id for e in listed] == ["org/m"]
+    assert _is_model_config_path(tmp_path / "model.safetensors.index.json") is False
+    assert _is_model_config_path(tmp_path / "assets" / "config.json") is False
+
+    # remote_code: file ending with weight suffix inside metadata regex & already-existing target skipped
+    class FakeHf:
+        def list_tree(self, model_id, revision):
+            return [
+                {"path": "configuration_demo.py"},
+                {"path": "modeling_demo.py"},
+                {"path": "modeling_demo.safetensors"},
+                {"path": "config.json"},
+            ]
+
+        def download_text(self, model_id, filename, revision):
+            return "# code"
+
+    dest = tmp_path / "remote_dest"
+    dest.mkdir()
+    (dest / "modeling_demo.py").write_text("# existing", encoding="utf-8")
+    fetcher = RemoteCodeFetcher(FakeHf())
+    res = fetcher.ensure_remote_code(
+        config={"auto_map": {"AutoConfig": "configuration_demo.DemoConfig"}},
+        model_id="org/m",
+        revision="main",
+        local_dir=dest,
+    )
+    assert "configuration_demo.py" in res["fetched"]
+    assert "modeling_demo.py" not in res["fetched"]
+
+    # resolver: refresh policy bypasses local cache in _resolve_auto
+    settings = AppSettings(model_root=tmp_path, offline=False, cache_policy="refresh")
+    resolver = ModelSourceResolver(settings)
+    called_hf = []
+    monkeypatch.setattr(resolver, "_try_builtin_model", lambda *a, **kw: None)
+    monkeypatch.setattr(resolver, "_resolve_hf_model", lambda *a, **kw: called_hf.append(a) or "hf-res")
+    assert resolver._resolve_auto("org/m", "main", "refresh", "refresh", "compressed") == "hf-res"
+    assert len(called_hf) == 1
+
+    # collapse: module-list container with empty children list (fold_consecutive empty branch)
+    empty_graph = StructureGraph(
+        root_id="root",
+        nodes=[
+            _node("root", "Root", ntype="model", parent=None),
+            _node("root.0", "Layers", ntype="module-list", parent="root"),
+        ],
+        edges=[],
+    )
+    folded = collapse(empty_graph)
+    assert len(folded.nodes) == 2
+
+    # semantics.display_name with empty attribute_name
+    class TinyMod:
+        pass
+
+    assert display_name("", TinyMod()) == "TinyMod"
+
+    # deepseek_import_compat: non-dict auto_map & patch cleanup when attribute already removed
+    ctx = RepairContext(
+        config={"auto_map": ["not-a-dict"]},
+        source={},
+        local_dir=None,
+        failure_kind=IntrospectionFailureKind.REMOTE_IMPORT_COMPAT,
+        original_error="is_torch_fx_available",
+    )
+    assert _uses_deepseek_remote_code(ctx) is False
+    import transformers.utils.import_utils as import_utils
+
+    if not hasattr(import_utils, "is_torch_fx_available"):
+        with DeepSeekTorchFxCompatPatch().activate():
+            delattr(import_utils, "is_torch_fx_available")
+
+    # compare_structure._frontend_declared_elements: non-numeric out/in skipped
+    assert _frontend_declared_elements({"attributes": {"weightMatrices": [{"out": "bad", "in": 8}, {"out": 4, "in": 8}]}}) == 32
+

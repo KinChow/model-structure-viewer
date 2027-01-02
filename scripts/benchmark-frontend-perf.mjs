@@ -15,7 +15,8 @@ import { analyzeModel } from "../frontend/src/cost/analyzeModel.js";
 import { projectPlan } from "../frontend/src/cost/parallel.js";
 import { pdKvTransferBytes } from "../frontend/src/cost/comm.js";
 import { PUBLIC_CHIPS } from "../frontend/src/cost/chips/public.js";
-import { buildNodeLens } from "../frontend/src/diagram/lens.js";
+import { buildNodeLens, classifyNodeLensForChip } from "../frontend/src/diagram/lens.js";
+import { prepareNodeLensRows } from "../frontend/src/cost/nodeLens.js";
 import { buildFocusedLayoutGraph } from "../frontend/src/diagram/focusGraph.js";
 import { layoutGraphWithElkOnly } from "../frontend/src/diagram/elkOnlyLayout.js";
 import { renderLayoutGraphToSvg } from "../frontend/src/diagram/exportSvg.js";
@@ -123,17 +124,25 @@ async function run() {
   await layoutGraphWithElkOnly(focusedBase);
   const warmElkMs = +(performance.now() - tElkWarm).toFixed(3);
 
-  // 4. Dual-pane comparison lens + SVG export memory delta
+  // 4. Dual-pane comparison lens: real chip-reuse path vs full rebuild + SVG export
+  const preparedPrimary = prepareNodeLensRows(kimi.structure, { phase: "prefill", plan: { tp: 8, pp: 1 } });
   if (typeof globalThis.gc === "function") globalThis.gc();
-  const beforeDualHeapMiB = heapMiB();
-  const tDual = performance.now();
-  const lensA = buildNodeLens(kimi.structure, chipA, { phase: "prefill", plan: { tp: 8, pp: 1 } });
-  const lensB = buildNodeLens(kimi.structure, chipB, { phase: "prefill", plan: { tp: 8, pp: 1 } });
-  const dualLensMs = +(performance.now() - tDual).toFixed(3);
+  const beforeFreshHeapMiB = heapMiB();
+  const tFresh = performance.now();
+  const lensFresh = buildNodeLens(kimi.structure, chipB, { phase: "prefill", plan: { tp: 8, pp: 1 } });
+  const freshCompareMs = +(performance.now() - tFresh).toFixed(3);
+  const afterFreshHeapMiB = heapMiB();
+
+  if (typeof globalThis.gc === "function") globalThis.gc();
+  const beforeReuseHeapMiB = heapMiB();
+  const tReuse = performance.now();
+  const lensReused = classifyNodeLensForChip(preparedPrimary, chipB, {});
+  const reuseCompareMs = +(performance.now() - tReuse).toFixed(3);
+  const afterReuseHeapMiB = heapMiB();
+
   const tSvg = performance.now();
   const svg = renderLayoutGraphToSvg(coldLayout, { language: "en" });
   const svgMs = +(performance.now() - tSvg).toFixed(3);
-  const afterDualHeapMiB = heapMiB();
 
   // 5. Repeated model switching heap retention check
   const switchIds = CATALOG.models.slice(0, 15).map((m) => m.model_id);
@@ -158,14 +167,14 @@ async function run() {
       warmElkMs,
     },
     dualCanvasAndSvg: {
-      lensNodesA: Object.keys(lensA.nodes || {}).length,
-      lensNodesB: Object.keys(lensB.nodes || {}).length,
-      dualLensMs,
+      lensNodesFresh: Object.keys(lensFresh.nodes || {}).length,
+      lensNodesReused: Object.keys(lensReused.nodes || {}).length,
+      freshCompareMs,
+      reuseCompareMs,
+      freshHeapDeltaMiB: +(afterFreshHeapMiB - beforeFreshHeapMiB).toFixed(2),
+      reuseHeapDeltaMiB: +(afterReuseHeapMiB - beforeReuseHeapMiB).toFixed(2),
       svgBytes: svg.length,
       svgMs,
-      beforeHeapMiB: beforeDualHeapMiB,
-      afterHeapMiB: afterDualHeapMiB,
-      deltaHeapMiB: +(afterDualHeapMiB - beforeDualHeapMiB).toFixed(2),
     },
     modelSwitching: {
       modelsSwitched: switchIds.length,
@@ -176,6 +185,19 @@ async function run() {
     },
   };
   console.log(JSON.stringify(report, null, 2));
+  if (process.argv.includes("--check-budgets")) {
+    const expectedScopeReads = accounting.pools.length + accounting.buffers.length;
+    const badPp = ppScaling.find((entry) => entry.scopeReads !== expectedScopeReads);
+    if (badPp) {
+      throw new Error(`PP=${badPp.pp} scopeReads=${badPp.scopeReads} !== ${expectedScopeReads}`);
+    }
+    if (report.dualCanvasAndSvg.lensNodesFresh !== report.dualCanvasAndSvg.lensNodesReused) {
+      throw new Error("Dual-pane chip reuse node count mismatch");
+    }
+    if (report.modelSwitching.gcAvailable && report.modelSwitching.deltaHeapMiB > 16) {
+      throw new Error(`Model switching retained heap delta ${report.modelSwitching.deltaHeapMiB} MiB > 16 MiB`);
+    }
+  }
 }
 
 run().catch((err) => {

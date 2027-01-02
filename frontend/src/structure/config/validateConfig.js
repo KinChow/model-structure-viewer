@@ -2,7 +2,7 @@
 // normalizeConfig() + resolveArchitecture() and before forward analysis.
 import { archRecipe } from "../archs/index.js";
 import { attentionKindOf, attentionScheduleOf, validateLayerSchedules } from "./schedule.js";
-import { collectCompressedTensorGroups, quantizationConfigOf } from "../../shared/quantization.js";
+import { parseQuantizationSpec, quantizationConfigOf } from "../../shared/quantization.js";
 import {
   EXPERTS_PER_TOKEN_KEYS,
   EXPERT_KEYS,
@@ -267,68 +267,105 @@ function validateLinearAttention(normalized, recipe, sources, issues, missingFie
 function validateQuantizationConfig(normalized, issues, invalidFields) {
   const quant = quantizationConfigOf(normalized);
   if (!quant || typeof quant !== "object") return;
-  const checkBits = (field, raw) => {
-    if (raw === undefined || raw === null) return;
-    const num = parseRawNumber(raw);
-    if (!isPositiveInt(num) || num > 32) {
-      invalidFields.push(field);
-      issues.push(invalidIssue(field, raw, `Quantization ${field} must be an integer in [1, 32], got ${raw}`));
-    }
-  };
-  const checkGroupSize = (field, raw, { allowPerChannel = false } = {}) => {
-    if (raw === undefined || raw === null) return;
-    const num = parseRawNumber(raw);
-    if (!(isPositiveInt(num) || (allowPerChannel && num === -1))) {
-      invalidFields.push(field);
-      issues.push(invalidIssue(field, raw, `Quantization ${field} must be a positive integer, got ${raw}`));
-    }
-  };
-  const checkBlockSize = (field, raw) => {
-    if (raw === undefined || raw === null) return;
-    if (!Array.isArray(raw) || raw.length !== 2 || !raw.every((d) => isPositiveInt(parseRawNumber(d)))) {
-      invalidFields.push(field);
-      issues.push(invalidIssue(field, JSON.stringify(raw), `Quantization ${field} must be [positiveInt, positiveInt]`));
-    }
-  };
-  const isGptq = String(quant.quant_method || "").toLowerCase() === "gptq";
-  checkBits("quantization_config.bits", quant.bits);
-  checkBits("quantization_config.num_bits", quant.num_bits);
-  checkGroupSize("quantization_config.group_size", quant.group_size, { allowPerChannel: isGptq });
-  checkBlockSize("quantization_config.weight_block_size", quant.weight_block_size);
-  for (const group of collectCompressedTensorGroups(quant)) {
-    const weights = group.weights || {};
-    checkBits(`quantization_config.${group.key}.num_bits`, weights.num_bits);
-    checkGroupSize(`quantization_config.${group.key}.group_size`, weights.group_size);
-    checkBlockSize(`quantization_config.${group.key}.block_structure`, weights.block_structure);
+  const spec = parseQuantizationSpec(quant);
+  if (!spec.valid) {
+    invalidFields.push(...spec.invalidFields);
+    issues.push(...spec.issues);
   }
 }
 
-function validateSecondaryFields(sources, issues, invalidFields) {
-  const positiveOptionalFields = [
-    ["sliding_window", ["sliding_window", "window_size"]],
-    ["linear_conv_kernel_dim", ["linear_conv_kernel_dim", "linear_conv_kernel_size", "short_conv_kernel_size"]],
-    ["max_position_embeddings", ["max_position_embeddings", "seq_length", "max_sequence_length"]],
+function validateBranchAttentionDimensions(sources, issues, invalidFields) {
+  const dsaCfg = sources.find((s) => s?.dsa_config && typeof s.dsa_config === "object")?.dsa_config || null;
+  const sparseCfg = sources.find((s) => s?.sparse_attention_config && typeof s.sparse_attention_config === "object")?.sparse_attention_config || null;
+  const dsaSources = dsaCfg ? [...sources, dsaCfg] : sources;
+  const sparseSources = sparseCfg ? [...sources, sparseCfg] : sources;
+
+  const positiveFields = [
+    ["kv_lora_rank", ["kv_lora_rank", "kv_lora_dim"], sources],
+    ["q_lora_rank", ["q_lora_rank", "q_lora_dim"], sources],
+    ["o_lora_rank", ["o_lora_rank", "o_lora_dim"], sources],
+    ["o_groups", ["o_groups", "output_groups"], sources],
+    ["v_head_dim", ["v_head_dim", "value_head_dim"], sources],
+    ["index_n_heads", ["index_n_heads", "index_heads", "index_num_heads"], dsaSources],
+    ["index_head_dim", ["index_head_dim"], dsaSources],
+    ["index_topk", ["index_topk"], dsaSources],
+    ["index_kpool", ["index_kpool"], dsaSources],
+    ["index_compress_ratio", ["index_compress_ratio", "compressed_indexer_compress_ratio"], dsaSources],
+    ["indexer_n_heads", ["indexer_n_heads"], sources],
+    ["indexer_kv_heads", ["indexer_kv_heads"], sources],
+    ["indexer_head_dim", ["indexer_head_dim"], sources],
+    ["indexer_budget", ["indexer_budget"], sources],
+    ["indexer_compress_ratio", ["indexer_compress_ratio"], sources],
+    ["sparse_num_index_heads", ["sparse_num_index_heads"], sparseSources],
+    ["sparse_index_dim", ["sparse_index_dim"], sparseSources],
+    ["sparse_topk_blocks", ["sparse_topk_blocks"], sparseSources],
+    ["sparse_block_size", ["sparse_block_size"], sparseSources],
+    ["hybrid_mla_num_attention_heads", ["hybrid_mla_num_attention_heads"], sources],
+    ["hybrid_mla_num_key_value_heads", ["hybrid_mla_num_key_value_heads"], sources],
+    ["hybrid_mla_q_lora_rank", ["hybrid_mla_q_lora_rank"], sources],
+    ["hybrid_mla_kv_lora_rank", ["hybrid_mla_kv_lora_rank"], sources],
+    ["hybrid_mla_v_head_dim", ["hybrid_mla_v_head_dim"], sources],
   ];
-  for (const [field, keys] of positiveOptionalFields) {
-    const lookup = findRawField(sources, keys);
+  for (const [field, keys, fieldSources] of positiveFields) {
+    const lookup = findRawField(fieldSources, keys);
     if (lookup.present && !isPositiveInt(lookup.numeric)) {
       invalidFields.push(field);
       issues.push(invalidIssue(field, lookup.raw, `Config field "${field}" must be a positive integer, got ${lookup.raw}`));
     }
   }
-  const sharedLookup = findRawField(sources, [
-    "shared_expert_intermediate_size",
-    "shared_expert_hidden_size",
-    "shared_intermediate_size",
-    "moe_shared_expert_intermediate_size",
-  ]);
-  if (sharedLookup.present && !isNonNegativeInt(sharedLookup.numeric)) {
-    invalidFields.push("shared_expert_intermediate_size");
-    issues.push(invalidIssue(
+
+  const nonNegativeFields = [
+    ["qk_nope_head_dim", ["qk_nope_head_dim"], sources],
+    ["qk_rope_head_dim", ["qk_rope_head_dim", "rope_head_dim"], sources],
+    ["index_rope_dim", ["index_rope_dim"], dsaSources],
+    ["sparse_init_block", ["sparse_init_block"], sparseSources],
+    ["sparse_local_block", ["sparse_local_block"], sparseSources],
+    ["hybrid_mla_qk_nope_head_dim", ["hybrid_mla_qk_nope_head_dim"], sources],
+    ["hybrid_mla_qk_rope_head_dim", ["hybrid_mla_qk_rope_head_dim"], sources],
+  ];
+  for (const [field, keys, fieldSources] of nonNegativeFields) {
+    const lookup = findRawField(fieldSources, keys);
+    if (lookup.present && !isNonNegativeInt(lookup.numeric)) {
+      invalidFields.push(field);
+      issues.push(invalidIssue(field, lookup.raw, `Config field "${field}" must be a non-negative integer, got ${lookup.raw}`));
+    }
+  }
+}
+
+function validateSecondaryFields(sources, issues, invalidFields) {
+  const linearCfg = sources.find((s) => s?.linear_attn_config && typeof s.linear_attn_config === "object")?.linear_attn_config || null;
+  const linearSources = linearCfg ? [...sources, linearCfg] : sources;
+  const positiveOptionalFields = [
+    ["sliding_window", ["sliding_window", "window_size"], sources],
+    ["linear_conv_kernel_dim", ["linear_conv_kernel_dim", "linear_conv_kernel_size", "short_conv_kernel_size"], linearSources],
+    ["max_position_embeddings", ["max_position_embeddings", "seq_length", "max_sequence_length"], sources],
+  ];
+  for (const [field, keys, fieldSources] of positiveOptionalFields) {
+    const lookup = findRawField(fieldSources, keys);
+    if (lookup.present && !isPositiveInt(lookup.numeric)) {
+      invalidFields.push(field);
+      issues.push(invalidIssue(field, lookup.raw, `Config field "${field}" must be a positive integer, got ${lookup.raw}`));
+    }
+  }
+  const nonNegativeOptionalFields = [
+    ["n_shared_experts", ["num_shared_experts", "n_shared_experts"]],
+    ["shared_expert_intermediate_size", [
       "shared_expert_intermediate_size",
-      sharedLookup.raw,
-      `Config field "shared_expert_intermediate_size" must be a non-negative integer, got ${sharedLookup.raw}`,
-    ));
+      "shared_expert_hidden_size",
+      "shared_intermediate_size",
+      "moe_shared_expert_intermediate_size",
+    ]],
+  ];
+  for (const [field, keys] of nonNegativeOptionalFields) {
+    const lookup = findRawField(sources, keys);
+    if (lookup.present && !isNonNegativeInt(lookup.numeric)) {
+      invalidFields.push(field);
+      issues.push(invalidIssue(
+        field,
+        lookup.raw,
+        `Config field "${field}" must be a non-negative integer, got ${lookup.raw}`,
+      ));
+    }
   }
   const tieLookup = findRawField(sources, ["tie_word_embeddings"]);
   if (tieLookup.present && typeof tieLookup.raw !== "boolean") {
@@ -486,8 +523,9 @@ export function validateNormalizedConfig(normalized, resolved) {
   // Vision encoder dimensions when vision_config is declared.
   validateVisionDimensions(normalized, issues, missingFields, invalidFields);
 
-  // Quantization parameters and optional secondary dimensions / strict booleans.
+  // Quantization parameters, branch attention dimensions, and optional secondary fields.
   validateQuantizationConfig(normalized, issues, invalidFields);
+  validateBranchAttentionDimensions(sources, issues, invalidFields);
   validateSecondaryFields(sources, issues, invalidFields);
 
   // Loop Transformer geometry checks (only when layers is present to avoid duplicate errors).

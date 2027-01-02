@@ -9,6 +9,8 @@ import { formulaForOperator } from "../frontend/src/structure/operators/formulas
 import { prepareNodeLensRows } from "../frontend/src/cost/nodeLens.js";
 import { projectPlan } from "../frontend/src/cost/parallel.js";
 import { aggregateCost } from "../frontend/src/cost/aggregate.js";
+import { analyzeModel, buildWorkspaceMemoryContext } from "../frontend/src/cost/analyzeModel.js";
+import { PUBLIC_CHIPS } from "../frontend/src/cost/chips/public.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const catalog = JSON.parse(await fs.readFile(path.join(repoRoot, "models", "catalog.json"), "utf8"));
@@ -125,12 +127,18 @@ for (const entry of catalog.models) {
     let evidenceMacParity = false;
     let weightParity = false;
     if (!checkpointOnly && template) {
+      const memCtx = buildWorkspaceMemoryContext(structure, { config: normalized });
+      if (!memCtx.checkpointCapacityUsable) {
+        errors.push(`built-in checkpoint trust unusable: ${structure.source?.checkpoint_trust?.reason || "unknown"}`);
+      }
       const liveCost = aggregateCost({
-        graph: structure.graph,
-        config: normalized,
-        parameterCount: structure.summary.parameters_by_dtype,
-        logicalParameterTotal: structure.summary.parameters_total,
-        storageBytes: structure.summary.parameters_storage_bytes,
+        graph: memCtx.graph,
+        config: memCtx.config,
+        parameterCount: memCtx.parameterCount,
+        logicalParameterTotal: memCtx.logicalParameterTotal,
+        storageBytes: memCtx.storageBytes,
+        checkpointTruthStatus: memCtx.checkpointTruthStatus,
+        checkpointCapacityUsable: memCtx.checkpointCapacityUsable,
         phase: "decode",
         batch: 1,
         sequence: 2048,
@@ -142,6 +150,16 @@ for (const entry of catalog.models) {
         batch: 1,
         sequence: 2048,
       });
+      const analyzed = analyzeModel({
+        structure,
+        machine: PUBLIC_CHIPS[0],
+        phase: "decode",
+        loads: { prefill: { batch: 1, sequence: 2048 }, decode: { batch: 1, sequence: 2048 } },
+        gpusPerNode: 8,
+      });
+      if (!analyzed.forwardSupported || analyzed.cost?.memory?.weightBytes !== liveCost.memory.weightBytes) {
+        errors.push("analyzeModel weight parity mismatch against aggregateCost");
+      }
       const lens = prepareNodeLensRows(structure, {
         phase: "decode", batch: 1, sequence: 2048, nodeCosts: liveCost.nodes, config: normalized,
       });

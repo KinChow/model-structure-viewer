@@ -24,7 +24,9 @@ import { canonicalModulePath } from "../shared/modulePath.js";
 import {
   collectCompressedTensorGroups,
   isExcludedByQuant,
+  parseQuantizationSpec,
   quantizationConfigOf,
+  quantMayVaryByLayer,
   logicalElementsFromHeader,
   logicalParameterSummaryFromTensors,
   logicalParameterTotalFromHeader,
@@ -34,7 +36,9 @@ import {
 export {
   collectCompressedTensorGroups,
   isExcludedByQuant,
+  parseQuantizationSpec,
   quantizationConfigOf,
+  quantMayVaryByLayer,
   logicalElementsFromHeader,
   logicalParameterSummaryFromTensors,
   logicalParameterTotalFromHeader,
@@ -53,24 +57,24 @@ function ceilDiv(a, b) {
 /** 一个 [out, in] 权重矩阵在给定量化方案下的精确字节（权重 + scale + zeros）。 */
 export function quantLinearWeightBytes({ out, inn, quant, path } = {}) {
   if (!quant || !Number.isFinite(out) || !Number.isFinite(inn) || out <= 0 || inn <= 0) return null;
-  const method = quant.quant_method;
+  const spec = parseQuantizationSpec(quant);
+  if (!spec.valid || !spec.supported) return null;
+  const method = spec.method;
   if (method === "fp8" || method === "mxfp8") {
-    if (String(quant.expert_dtype || "").toLowerCase() === "mxfp4"
+    if (spec.expertDtype === "mxfp4"
       && /(?:^|\.)(?:experts|expert_mlp)(?:\.|$)/.test(String(path || ""))
       && !/(?:^|\.)shared_experts(?:\.|$)/.test(String(path || ""))) {
       return out * inn * 0.5 + out * ceilDiv(inn, 32) * 1;
     }
-    const [b0, b1] = quant.weight_block_size || [];
+    const [b0, b1] = spec.weightBlockSize || [];
     if (!b0 || !b1) return null;
-    const scaleBytes = method === "mxfp8" || quant.scale_fmt === "ue8m0" ? 1 : FP32;
+    const scaleBytes = method === "mxfp8" || spec.scaleFmt === "ue8m0" ? 1 : FP32;
     return out * inn * FP8 + ceilDiv(out, b0) * ceilDiv(inn, b1) * scaleBytes;
   }
   if (method === "gptq") {
-    const rawBits = quant.bits;
-    const bits = rawBits === undefined ? 4 : rawBits;
+    const bits = spec.bits;
     if (!Number.isSafeInteger(bits) || bits <= 0 || bits > 32) return null;
-    const rawGroup = quant.group_size;
-    const groupSize = rawGroup === undefined ? 128 : (rawGroup === -1 ? inn : rawGroup);
+    const groupSize = spec.groupSize === -1 ? inn : spec.groupSize;
     if (!Number.isSafeInteger(groupSize) || groupSize <= 0) return null;
     const groups = ceilDiv(inn, groupSize);
     return out * inn * (bits / 8) + out * groups * (FP16 + (bits / 8));

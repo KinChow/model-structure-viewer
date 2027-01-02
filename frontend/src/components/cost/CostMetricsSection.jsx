@@ -269,7 +269,7 @@ export default function CostMetricsSection({
 function metricRows({ cost, language, english, rCompute, rMem, rComm, pd }) {
   const memoryBreakdownRows = [
     [t(language, "cost.weights"), cost.memory.weightBytes],
-    [t(language, "cost.buffers"), cost.memory.bufferBytes || 0],
+    [t(language, "cost.buffers"), cost.memory.bufferBytes],
     [t(language, "cost.kv"), cost.memory.kvBytes],
     [t(language, "cost.kdaState"), cost.memory.stateBytes],
     ...(cost.memory.speculativeStateBytes > 0

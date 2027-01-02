@@ -63,12 +63,29 @@ const traversalPlanByNodes = new WeakMap();
 
 function buildTraversalPlan(graph) {
   const entries = [];
+  const nodeById = new Map();
+  const childrenById = new Map();
+  // Convert each graph node at most once and link shared child references.
+  function projectNode(nodeId) {
+    let node = nodeById.get(nodeId);
+    if (node) return node;
+    const graphNode = graphNodeAt(graph, nodeId);
+    if (!graphNode) return null;
+    node = graphNodeToNode(graphNode);
+    nodeById.set(nodeId, node);
+    const children = graphChildren(graph, nodeId);
+    childrenById.set(nodeId, children);
+    if (children.length) {
+      node.children = children.map((child) => projectNode(child.id)).filter(Boolean);
+    }
+    return node;
+  }
+
   function walk(nodeId, multiplier = 1, resident = 1, weightResident = 1, parentIdx = -1, parentDiagnostic = false) {
     const graphNode = graphNodeAt(graph, nodeId);
     if (!graphNode) return;
-    const children = graphChildren(graph, nodeId);
-    const node = graphNodeToNode(graphNode);
-    if (children.length) node.children = children.map(graphNodeToNode);
+    const node = projectNode(nodeId);
+    const children = childrenById.get(nodeId) || [];
     const ownDiagnostic = parentDiagnostic || isDiagnosticNode(node);
     const ownMultiplier = ownDiagnostic || node.attributes?.compute_multiplier === 0 ? 0 : multiplier;
     const ownResident = ownDiagnostic ? 0 : resident;

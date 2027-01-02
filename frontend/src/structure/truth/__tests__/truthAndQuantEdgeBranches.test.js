@@ -127,7 +127,7 @@ test("assessCheckpointCompleteness: provenance, version binding, bit-packed vs s
   const gptqSummary = assessCheckpointCompleteness({
     graph,
     normalized: { ...normalized, quantization_config: { quant_method: "gptq", bits: 4 } },
-    truth: { storageBytes: 500000, parameterTotal: 100000, parameterCount: { I32: 50000 }, method: "header-truth" },
+    truth: { storageBytes: 200000, parameterTotal: 50000, parameterCount: { I32: 50000 }, method: "header-truth" },
     truthEndpoint: "built-in",
   });
   assert.equal(gptqSummary.provenance, "builtin-manifest");

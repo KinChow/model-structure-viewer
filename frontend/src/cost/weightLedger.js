@@ -2,10 +2,12 @@
 import { paramBytes } from "../structure/operators/formulas/paramDtypes.js";
 import { walkStructure } from "./traverse.js";
 import { graphNodeAt } from "../structure/graph/selectors.js";
+import { layerSpanForNode } from "./stagePlacement.js";
 import {
   isExcludedByQuant,
   isQuantizedPath,
   quantLinearWeightBytes,
+  quantMayVaryByLayer,
   quantizationConfigOf,
 } from "./quantBytes.js";
 
@@ -91,23 +93,65 @@ export function cachePathSets(graph) {
   return paths;
 }
 
-function declaredGroupBytes(group, nodePath, nodeExcluded, fallbackBytes, quant) {
+function substituteLayerIndex(path, fromIndex, toIndex) {
+  if (!path || fromIndex === toIndex) return path;
+  return String(path).replace(
+    new RegExp(`(^|\\.)(layers|decoder)\\.${fromIndex}(?=\\.|$)`),
+    `$1$2.${toIndex}`,
+  );
+}
+
+function declaredGroupBytes(group, nodePath, nodeExcluded, fallbackBytes, quant, fromLayer = null, toLayer = null) {
   if (!quant || nodeExcluded || group.quantizable === false) {
     return groupBytes(group, fallbackBytes);
   }
-  const targetPath = group.physical_target || nodePath;
+  const rawTarget = group.physical_target || nodePath;
+  const targetPath = fromLayer != null && toLayer != null
+    ? substituteLayerIndex(rawTarget, fromLayer, toLayer)
+    : rawTarget;
   if (!isQuantizedPath(targetPath, quant)) {
     return groupBytes(group, fallbackBytes);
   }
   const perMatrix = quantLinearWeightBytes({ out: group.out, inn: group.in, quant, path: targetPath });
-  if (perMatrix == null) return groupBytes(group, fallbackBytes);
+  if (perMatrix == null) return null;
   return perMatrix * (group.count ?? 1) * (group.matrices ?? 1);
+}
+
+function computeFoldedLayerSpans(declaration, nodePath, layerSpan, fallbackBytes, quant) {
+  const spans = [];
+  let totalResidentBytes = 0;
+  let totalElementsPerLayer = 0;
+  for (const group of declaration) {
+    if (!group.shared) totalElementsPerLayer += groupElements(group);
+  }
+  for (let layerIdx = layerSpan.start; layerIdx <= layerSpan.end; layerIdx += 1) {
+    const layerNodePath = substituteLayerIndex(nodePath, layerSpan.start, layerIdx);
+    const layerNodeExcluded = isExcludedByQuant(layerNodePath, quant, { expandFused: false });
+    let layerBytes = 0;
+    for (const group of declaration) {
+      if (group.shared) continue;
+      const bytes = declaredGroupBytes(
+        group, layerNodePath, layerNodeExcluded, fallbackBytes, quant, layerSpan.start, layerIdx,
+      );
+      if (bytes == null) return { incomplete: true, spans: [], totalResidentBytes: 0, totalElementsPerLayer };
+      layerBytes += bytes;
+    }
+    totalResidentBytes += layerBytes;
+    const prev = spans.at(-1);
+    if (prev && prev.bytesPerLayer === layerBytes && prev.end + 1 === layerIdx) {
+      prev.end = layerIdx;
+    } else {
+      spans.push({ start: layerIdx, end: layerIdx, bytesPerLayer: layerBytes });
+    }
+  }
+  return { incomplete: false, spans, totalResidentBytes, totalElementsPerLayer };
 }
 
 function buildWeightLedger(graph, fallbackBytes = 2, quant = null) {
   const withMtp = { elements: 0, bytes: 0 };
   const withoutMtp = { elements: 0, bytes: 0 };
   const byPath = new Map();
+  const byPathSpans = new Map();
   const { draft } = cachePathSets(graph);
   const containersWithChildWeights = new Set();
   for (const rawNode of graph?.nodes || []) {
@@ -119,18 +163,22 @@ function buildWeightLedger(graph, fallbackBytes = 2, quant = null) {
       parentId = graphNodeAt(graph, parentId)?.parent_id ?? null;
     }
   }
+  const perLayerQuant = Boolean(quant && quantMayVaryByLayer(quant));
   let shapedBytes = 0;
   let bufferElements = 0;
   let draftBytes = 0;
   let graphBytes = 0;
   let unattributedBytes = 0;
-  walkStructure(graph, ({ node, path, weightResident, diagnostic }) => {
+  let quantEstimateIncomplete = false;
+  walkStructure(graph, ({ node, path, weightResident, diagnostic, parentContext }) => {
+    const ownLayerSpan = layerSpanForNode(node);
+    const layerSpan = ownLayerSpan || parentContext || null;
     if (diagnostic) {
       const gapBytes = nodeWeightBytes(node);
       if (gapBytes > 0) unattributedBytes += gapBytes;
-      return;
+      return layerSpan;
     }
-    if (weightResident === 0) return;
+    if (weightResident === 0) return layerSpan;
     bufferElements += (node.attributes.buffer_elements || 0) * weightResident;
     const isDraft = draft.has(node.id);
     const includeInBackbone = !isDraft;
@@ -139,35 +187,72 @@ function buildWeightLedger(graph, fallbackBytes = 2, quant = null) {
       && containersWithChildWeights.has(path);
     const shaped = isContainerShadowedByChildren ? 0 : nodeWeightBytes(node);
     let ownBytes = shaped;
+    let residentBytes = shaped * weightResident;
     if (shaped > 0) {
-      const bytes = shaped * weightResident;
-      shapedBytes += bytes;
-      withMtp.bytes += bytes;
-      if (includeInBackbone) withoutMtp.bytes += bytes;
+      shapedBytes += residentBytes;
+      withMtp.bytes += residentBytes;
+      if (includeInBackbone) withoutMtp.bytes += residentBytes;
     } else {
       ownBytes = 0;
+      residentBytes = 0;
       const declaration = node.attributes.weightMatrices;
       const nodePath = String(node.id || "");
-      const nodeExcluded = quant ? isExcludedByQuant(nodePath, quant, { expandFused: false }) : false;
-      for (const group of Array.isArray(declaration) ? declaration : []) {
-        if (group.shared) continue;
-        const elements = groupElements(group) * weightResident;
-        const bytes = declaredGroupBytes(group, nodePath, nodeExcluded, fallbackBytes, quant);
-        ownBytes += bytes;
+      const hasDeclaration = Array.isArray(declaration) && declaration.length > 0;
+      const canResolvePerPhysicalLayer = hasDeclaration
+        && perLayerQuant
+        && layerSpan
+        && layerSpan.end > layerSpan.start
+        && weightResident === (layerSpan.end - layerSpan.start + 1);
+      if (canResolvePerPhysicalLayer) {
+        const folded = computeFoldedLayerSpans(declaration, nodePath, layerSpan, fallbackBytes, quant);
+        const elements = folded.totalElementsPerLayer * weightResident;
         withMtp.elements += elements;
-        withMtp.bytes += bytes * weightResident;
-        if (includeInBackbone) {
-          withoutMtp.elements += elements;
-          withoutMtp.bytes += bytes * weightResident;
+        if (includeInBackbone) withoutMtp.elements += elements;
+        if (folded.incomplete) {
+          quantEstimateIncomplete = true;
+        } else {
+          residentBytes = folded.totalResidentBytes;
+          ownBytes = residentBytes / weightResident;
+          withMtp.bytes += residentBytes;
+          if (includeInBackbone) withoutMtp.bytes += residentBytes;
+          if (folded.spans.length > 1) byPathSpans.set(path, folded.spans);
+        }
+      } else if (hasDeclaration) {
+        const nodeExcluded = quant ? isExcludedByQuant(nodePath, quant, { expandFused: false }) : false;
+        for (const group of declaration) {
+          if (group.shared) continue;
+          const elements = groupElements(group) * weightResident;
+          withMtp.elements += elements;
+          if (includeInBackbone) withoutMtp.elements += elements;
+          const bytes = declaredGroupBytes(group, nodePath, nodeExcluded, fallbackBytes, quant);
+          if (bytes == null) {
+            quantEstimateIncomplete = true;
+            continue;
+          }
+          ownBytes += bytes;
+          residentBytes += bytes * weightResident;
+          withMtp.bytes += bytes * weightResident;
+          if (includeInBackbone) withoutMtp.bytes += bytes * weightResident;
         }
       }
     }
     if (ownBytes !== 0) byPath.set(path, ownBytes);
-    const residentBytes = ownBytes * weightResident;
     graphBytes += residentBytes;
     if (isDraft) draftBytes += residentBytes;
+    return layerSpan;
   });
-  return { withMtp, withoutMtp, byPath, shapedBytes, bufferElements, draftBytes, graphBytes, unattributedBytes };
+  return {
+    withMtp,
+    withoutMtp,
+    byPath,
+    byPathSpans,
+    shapedBytes,
+    bufferElements,
+    draftBytes,
+    graphBytes,
+    unattributedBytes,
+    quantEstimateIncomplete,
+  };
 }
 
 const EMPTY_WEIGHT_LEDGER = buildWeightLedger();
